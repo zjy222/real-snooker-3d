@@ -1,0 +1,304 @@
+import { describe, expect, it } from 'vitest';
+import {
+  BALL_POINTS,
+  BALL_RADIUS,
+  createStandardRack,
+  DEFAULT_CUE_MASS,
+  HALF_LENGTH,
+  SNOOKER_TABLE,
+} from '../src/core/constants';
+import type { BallColor, BallState, ShotInput } from '../src/core/types';
+import { AdvancedPhysicsEngine, defaultPhysicsEngine } from '../src/physics';
+
+function ball(id: string, color: BallColor, x: number, y: number): BallState {
+  return {
+    id,
+    color,
+    points: BALL_POINTS[color],
+    pos: { x, y, z: BALL_RADIUS },
+    vel: { x: 0, y: 0, z: 0 },
+    omega: { x: 0, y: 0, z: 0 },
+    status: 'on_table',
+    motionState: 'stationary',
+  };
+}
+
+function makeShot(overrides: Partial<ShotInput> = {}): ShotInput {
+  return {
+    aimAngle: 0,
+    elevation: 0.04,
+    tipOffsetX: 0,
+    tipOffsetY: 0,
+    cueSpeed: 1.5,
+    cueMass: DEFAULT_CUE_MASS,
+    chalkLevel: 1.0,
+    lateralErrorRad: 0,
+    ...overrides,
+  };
+}
+
+describe('Snooker Physics Acceptance Criteria (SPEC v0.1)', () => {
+  it('1. Soft Push (轻推): transitions quickly from sliding to rolling and glides smoothly', () => {
+    const balls = [ball('cue', 'cue', -0.5, 0)];
+    const res = defaultPhysicsEngine.simulateShot(
+      balls,
+      makeShot({ cueSpeed: 0.45, tipOffsetY: 0 }),
+    );
+    const finalCue = res.finalBalls.find((b) => b.id === 'cue')!;
+    expect(res.telemetry.miscued).toBe(false);
+    expect(res.telemetry.firstRollingTime).not.toBeNull();
+    expect(res.telemetry.firstRollingTime!).toBeLessThan(0.25);
+    expect(finalCue.pos.x).toBeGreaterThan(-0.1);
+    expect(finalCue.pos.x).toBeLessThan(1.5);
+  });
+
+  it('2. Pure Stun (斯登定杆): straight shot stops cue ball near impact point', () => {
+    const balls = [ball('cue', 'cue', -0.45, 0), ball('red_1', 'red', 0.15, 0)];
+    const res = defaultPhysicsEngine.simulateShot(
+      balls,
+      makeShot({ cueSpeed: 1.85, tipOffsetY: -0.24 * BALL_RADIUS }),
+    );
+    const finalCue = res.finalBalls.find((b) => b.id === 'cue')!;
+    const finalRed = res.finalBalls.find((b) => b.id === 'red_1')!;
+    const impactX = 0.15 - 2 * BALL_RADIUS;
+    expect(Math.abs(finalCue.pos.x - impactX)).toBeLessThan(0.14);
+    expect(finalRed.pos.x).toBeGreaterThan(0.8);
+  });
+
+  it('3. Stun Cut 90° Separation Angle (斯登角度球分离角)', () => {
+    // 30-degree cut: object ball center offset by sin(30deg)*2R = R in +Y
+    const balls = [
+      ball('cue', 'cue', -0.45, 0),
+      ball('red_1', 'red', 0.15, BALL_RADIUS),
+    ];
+    const res = defaultPhysicsEngine.simulateShot(
+      balls,
+      makeShot({ aimAngle: 0, cueSpeed: 1.9, tipOffsetY: -0.22 * BALL_RADIUS }),
+    );
+    expect(res.telemetry.firstHitSeparationAngleDeg).not.toBeNull();
+    expect(res.telemetry.firstHitSeparationAngleDeg!).toBeGreaterThan(84);
+    expect(res.telemetry.firstHitSeparationAngleDeg!).toBeLessThan(95);
+  });
+
+  it('4. Backspin Draw / Screw (低杆拉回): cue ball draws cleanly backward after straight hit', () => {
+    const balls = [ball('cue', 'cue', -0.45, 0), ball('red_1', 'red', 0.15, 0)];
+    const res = defaultPhysicsEngine.simulateShot(
+      balls,
+      makeShot({ cueSpeed: 2.6, tipOffsetY: -0.52 * BALL_RADIUS }),
+    );
+    const finalCue = res.finalBalls.find((b) => b.id === 'cue')!;
+    const impactX = 0.15 - 2 * BALL_RADIUS;
+    expect(finalCue.pos.x).toBeLessThan(impactX - 0.35);
+  });
+
+  it('5. Topspin Follow (高杆跟进): cue ball follows forward well past impact point', () => {
+    const balls = [ball('cue', 'cue', -0.45, 0), ball('red_1', 'red', 0.15, 0)];
+    const res = defaultPhysicsEngine.simulateShot(
+      balls,
+      makeShot({ cueSpeed: 2.2, tipOffsetY: 0.5 * BALL_RADIUS }),
+    );
+    const finalCue = res.finalBalls.find((b) => b.id === 'cue')!;
+    const impactX = 0.15 - 2 * BALL_RADIUS;
+    expect(finalCue.pos.x).toBeGreaterThan(impactX + 0.45);
+  });
+
+  it('6. Side Spin Off Cushion (加塞吃库变线): right vs left English rebound opposite ways', () => {
+    const balls = [ball('cue', 'cue', 0.9, 0)];
+    const rightSide = defaultPhysicsEngine.simulateShot(
+      balls,
+      makeShot({ aimAngle: 0, cueSpeed: 2.0, tipOffsetX: 0.45 * BALL_RADIUS }),
+    );
+    const leftSide = defaultPhysicsEngine.simulateShot(
+      balls,
+      makeShot({ aimAngle: 0, cueSpeed: 2.0, tipOffsetX: -0.45 * BALL_RADIUS }),
+    );
+    const finalR = rightSide.finalBalls[0];
+    const finalL = leftSide.finalBalls[0];
+    // Facing +X (top cushion), right English rebounds toward -Y (right), left English toward +Y (left)
+    expect(finalR.pos.y).toBeLessThan(-0.15);
+    expect(finalL.pos.y).toBeGreaterThan(0.15);
+  });
+
+  it('7. Swerve / Massé (扎杆弧线): elevated cue with side spin curves toward side of English', () => {
+    const balls = [ball('cue', 'cue', -0.8, 0)];
+    const swerveRight = defaultPhysicsEngine.simulateShot(
+      balls,
+      makeShot({
+        aimAngle: 0,
+        elevation: 0.45,
+        cueSpeed: 1.8,
+        tipOffsetX: 0.45 * BALL_RADIUS,
+      }),
+    );
+    // Right English (+X offset) with elevated cue curves toward player's right (-Y)
+    expect(swerveRight.finalBalls[0].pos.y).toBeLessThan(-0.04);
+  });
+
+  it('8. Miscue (滑杆): extreme tip offset triggers miscue event', () => {
+    const balls = [ball('cue', 'cue', -0.5, 0)];
+    const res = defaultPhysicsEngine.simulateShot(
+      balls,
+      makeShot({ cueSpeed: 2.2, tipOffsetX: 0.78 * BALL_RADIUS }),
+    );
+    expect(res.telemetry.miscued).toBe(true);
+    expect(res.events.some((e) => e.type === 'miscue')).toBe(true);
+  });
+
+  it('9. Corner Pocket Drop (底袋进球): accurately aimed ball drops cleanly into top_left pocket', () => {
+    const balls = [ball('cue', 'cue', 1.2, 0.35)];
+    // Aim straight at top_left pocket (+1.7845, +0.889)
+    const angle = Math.atan2(0.889 - 0.35, 1.7845 - 1.2);
+    const res = defaultPhysicsEngine.simulateShot(
+      balls,
+      makeShot({ aimAngle: angle, cueSpeed: 1.4 }),
+    );
+    const finalCue = res.finalBalls[0];
+    expect(finalCue.status).toBe('potted');
+    expect(finalCue.pocketedIn).toBe('top_left');
+  });
+
+  it('10. Determinism (确定性): identical inputs produce bit-identical outcomes', () => {
+    const balls = [
+      ball('cue', 'cue', -0.5, 0.02),
+      ball('red_1', 'red', 0.3, 0.05),
+      ball('red_2', 'red', 0.36, 0.02),
+    ];
+    const shot = makeShot({ cueSpeed: 2.8, tipOffsetX: 0.25 * BALL_RADIUS, tipOffsetY: -0.3 * BALL_RADIUS });
+    const a = defaultPhysicsEngine.simulateShot(balls, shot);
+    const b = defaultPhysicsEngine.simulateShot(balls, shot);
+    expect(a.finalBalls).toEqual(b.finalBalls);
+    expect(a.events).toEqual(b.events);
+  });
+});
+
+describe('Sprint 2 continuous physics', () => {
+  const losslessCloth = { muSlide: 0, muRoll: 0, napBias: 0, spinDecayZ: 0 };
+
+  it('breaks a dense mirrored rack symmetrically, independently of ball order', () => {
+    const rack = createStandardRack();
+    const cue = rack.find((b) => b.id === 'cue')!;
+    cue.pos = { ...cue.pos, x: 0.45, y: 0 };
+    const pink = rack.find((b) => b.id === 'pink')!;
+    pink.pos.y = 0.5;
+    // Tighten the reds into one touching contact network.
+    const redsInRack = rack.filter((b) => b.color === 'red');
+    let index = 0;
+    for (let row = 0; row < 5; row++) {
+      for (let col = 0; col <= row; col++) {
+        const red = redsInRack[index++];
+        red.pos.x = 0.95 + Math.sqrt(3) * BALL_RADIUS * row;
+        red.pos.y = (2 * col - row) * BALL_RADIUS;
+      }
+    }
+    const engine = new AdvancedPhysicsEngine({ ...losslessCloth, maxSimTime: 0.07 });
+    const shot = makeShot({ cueSpeed: 5.5, elevation: 0 });
+    const result = engine.simulateShot(rack, shot);
+    expect(result.telemetry.firstHitBallId).toBe('red_1');
+    expect(result.events.filter((e) => e.type === 'ball_ball').length).toBeGreaterThan(15);
+    expect(engine.simulateShot([...rack].reverse(), shot).events).toEqual(result.events);
+    const reds = result.finalBalls.filter((b) => b.color === 'red');
+    for (let row = 0; row < 5; row++) {
+      const first = (row * (row + 1)) / 2;
+      for (let col = 0; col <= row; col++) {
+        const left = reds[first + col];
+        const right = reds[first + row - col];
+        expect(left.vel.x).toBeCloseTo(right.vel.x, 7);
+        expect(left.vel.y).toBeCloseTo(-right.vel.y, 7);
+      }
+    }
+    const energyPerHalfMass = result.finalBalls.reduce((sum, b) => sum + Math.hypot(b.vel.x, b.vel.y, b.vel.z) ** 2 +
+      0.4 * BALL_RADIUS ** 2 * Math.hypot(b.omega.x, b.omega.y, b.omega.z) ** 2, 0);
+    expect(energyPerHalfMass).toBeLessThanOrEqual(result.telemetry.cueBallInitialSpeed ** 2 * (1 + 1e-9));
+  });
+
+  it('throws a slow cut more than a fast cut and cancels throw near the gearing offset', () => {
+    const engine = new AdvancedPhysicsEngine({ ...losslessCloth, maxSimTime: 0.22 });
+    const cutAngle = Math.asin(0.6);
+    const rack = [ball('cue', 'cue', 0, 0), ball('red_1', 'red', 0.12, 2 * BALL_RADIUS * 0.6)];
+    const throwAt = (cueSpeed: number, offset = 0) => {
+      const result = engine.simulateShot(rack, makeShot({ cueSpeed, elevation: 0, tipOffsetX: offset * BALL_RADIUS,
+        aimAngle: offset * engine.config.squirtFactor }));
+      const red = result.finalBalls[1];
+      expect(result.telemetry.firstHitBallId).toBe('red_1');
+      return { angle: Math.atan2(red.vel.y, red.vel.x) - cutAngle, spin: red.omega.z };
+    };
+    const slow = throwAt(0.6);
+    const fast = throwAt(3.5);
+    const gearing = throwAt(0.6, 0.24);
+    const aboveGearing = throwAt(0.6, 0.48);
+    expect(Math.abs(slow.angle)).toBeGreaterThan(Math.abs(fast.angle));
+    expect(Math.abs(gearing.angle)).toBeLessThan(Math.abs(slow.angle) * 0.1);
+    expect(slow.spin).toBeGreaterThan(0);
+    expect(aboveGearing.spin).toBeLessThan(0);
+  });
+
+  it('detects close head-on tip recontact and does not flag an elevated or thin hit', () => {
+    const engine = new AdvancedPhysicsEngine({ maxSimTime: 0.08 });
+    const level = makeShot({ cueSpeed: 1.8, elevation: 0.03 });
+    const rack = [ball('cue', 'cue', 0, 0), ball('red_1', 'red', 2 * BALL_RADIUS + 0.02, 0)];
+    const straight = engine.simulateShot(rack, level);
+    const first = straight.events.find((e) => e.type === 'ball_ball')!;
+    const repeated = straight.events.filter((e) => e.type === 'double_hit');
+    expect(repeated).toHaveLength(1);
+    expect(repeated[0]).toMatchObject({ ballId: 'cue', otherBallId: 'red_1' });
+    expect(repeated[0].time).toBeGreaterThan(first.time);
+    expect(repeated[0].time).toBeLessThan(0.04);
+    const touching = engine.simulateShot([rack[0], ball('red_1', 'red', 2 * BALL_RADIUS, 0)], level);
+    expect(touching.events.find((e) => e.type === 'double_hit')?.time).toBe(0);
+
+    const elevated = engine.simulateShot(rack, { ...level, elevation: 0.32 });
+    const thin = engine.simulateShot([rack[0], ball('red_1', 'red', 0.041, 0.9 * 2 * BALL_RADIUS)], level);
+    for (const legal of [elevated, thin]) {
+      expect(legal.telemetry.firstHitBallId).toBe('red_1');
+      expect(legal.events.some((e) => e.type === 'double_hit')).toBe(false);
+    }
+  });
+
+  it('preserves analytic TOI below the integration step and across playback cadences', () => {
+    const config = { ...losslessCloth, fixedDt: 0.025, maxSimTime: 0.10 };
+    const engine = new AdvancedPhysicsEngine({ ...config, recordInterval: 0.017 });
+    const rack = [ball('cue', 'cue', 0, 0), ball('red_1', 'red', 0.65, 0)];
+    const shot = makeShot({ cueSpeed: 24, elevation: 0 });
+    const result = engine.simulateShot(rack, shot);
+    const expected = (0.65 - 2 * BALL_RADIUS) / result.telemetry.cueBallInitialSpeed;
+    expect(result.events.find((e) => e.type === 'ball_ball')?.time).toBeCloseTo(expected, 9);
+    expect(new AdvancedPhysicsEngine({ ...config, recordInterval: 0.003 }).simulateShot(rack, shot).events).toEqual(result.events);
+  });
+
+  it('reports the analytic impact time and position of a cushion, jaw and pocket', () => {
+    const config = { ...losslessCloth, fixedDt: 0.05, maxSimTime: 0.1 };
+    const shot = makeShot({ cueSpeed: 3, elevation: 0 });
+    const cushion = new AdvancedPhysicsEngine(config).simulateShot([ball('cue', 'cue', 1.5, 0.2)], shot);
+    const speed = cushion.telemetry.cueBallInitialSpeed;
+    expect(cushion.events.find((e) => e.type === 'ball_cushion')?.time).toBeCloseTo((HALF_LENGTH - BALL_RADIUS - 1.5) / speed, 9);
+
+    const jaw = { ...SNOOKER_TABLE.jaws[0], center: { x: 0.25, y: 0 } };
+    const pocket = { ...SNOOKER_TABLE.pockets[0], dropCenter: { x: 0.25, y: 0 }, dropRadius: 0.04 };
+    const isolatedTable = { ...SNOOKER_TABLE, cushions: [], jaws: [], pockets: [] };
+    const start = [ball('cue', 'cue', 0, 0)];
+    const jawHit = new AdvancedPhysicsEngine(config, { ...isolatedTable, jaws: [jaw] }).simulateShot(start, shot);
+    const jawEvent = jawHit.events.find((e) => e.type === 'ball_jaw');
+    expect(jawEvent?.time).toBeCloseTo((0.25 - jaw.radius - BALL_RADIUS) / speed, 9);
+    expect(jawEvent?.position.x).toBeCloseTo(0.25 - jaw.radius, 9);
+
+    const drop = new AdvancedPhysicsEngine(config, { ...isolatedTable, pockets: [pocket] }).simulateShot(start, shot);
+    const pocketEvent = drop.events.find((e) => e.type === 'ball_pocket');
+    expect(pocketEvent?.time).toBeCloseTo((0.25 - pocket.dropRadius) / speed, 9);
+    expect(pocketEvent?.position.x).toBeCloseTo(0.25 - pocket.dropRadius, 9);
+    expect(drop.finalBalls[0].status).toBe('potted');
+  });
+
+  it('drifts slowly across the table with the nap and settles without residual velocity', () => {
+    const roller = ball('red_1', 'red', 0, -0.4);
+    roller.vel.y = 0.31;
+    roller.omega.x = -roller.vel.y / BALL_RADIUS;
+    const rack = [ball('cue', 'cue', -0.9, 0), roller];
+    const shot = makeShot({ cueSpeed: 0 });
+    const plain = new AdvancedPhysicsEngine({ napBias: 0 }).simulateShot(rack, shot).finalBalls[1];
+    const nap = defaultPhysicsEngine.simulateShot(rack, shot).finalBalls[1];
+    expect(plain.pos.x).toBe(0);
+    expect(nap.pos.x).toBeGreaterThan(0.001);
+    expect(nap.pos.x).toBeLessThan(0.015);
+    expect(nap.vel).toEqual({ x: 0, y: 0, z: 0 });
+  });
+});

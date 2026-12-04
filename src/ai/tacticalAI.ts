@@ -1,0 +1,974 @@
+import { computeCueClearance } from '../controls/cueClearance';
+import { BALL_POINTS, DEFAULT_CUE_MASS } from '../core/constants';
+import type {
+  BallColor, BallState, CushionSegment, IPhysicsEngine, PocketDefinition, ShotInput, ShotSimulationResult,
+  TableGeometry, TouchingBallInfo, Vec2,
+} from '../core/types';
+import { AdvancedPhysicsEngine } from '../physics/advancedEngine';
+import {
+  applyFoulDecision, declareFreeBall, evaluateShot, isSnookeredOnAllTargets, nominateColor, placeCueBallInD,
+} from '../rules/snookerRules';
+import type { ColorBall, FoulDecision, ShotEvaluation, SnookerMatchState } from '../rules/types';
+import type { AIAction, AIDifficulty, AIShotIntent, ISnookerAI } from './types';
+
+const COLORS: readonly ColorBall[] = ['yellow', 'green', 'brown', 'blue', 'pink', 'black'];
+const COLOR_NAMES: Record<BallColor, string> = {
+  cue: '白球', red: '红球', yellow: '黄球', green: '绿球', brown: '棕球', blue: '蓝球', pink: '粉球', black: '黑球',
+};
+const SKILL = {
+  amateur: { aim: 0.015, pace: 0.12, next: 10, risk: 18, trials: 6, potStrokes: 2 },
+  club: { aim: 0.008, pace: 0.07, next: 19, risk: 26, trials: 7, potStrokes: 2 },
+  pro: { aim: 0.0032, pace: 0.035, next: 29, risk: 39, trials: 8, potStrokes: 3 },
+  master: { aim: 0.0012, pace: 0.015, next: 37, risk: 39, trials: 9, potStrokes: 3 },
+} satisfies Record<AIDifficulty, { aim: number; pace: number; next: number; risk: number; trials: number; potStrokes: number }>;
+
+const EPS = 1e-8;
+const FULL_TURN = 2 * Math.PI;
+const NORMAL_ELEVATION = 0.04;
+const COLOR_STROKES = [
+  { tip: -0.19, pace: 1.03, name: '斯登' },
+  { tip: 0.28, pace: 0.97, name: '轻推跟进' },
+  { tip: -0.43, pace: 1.24, name: '低杆回拉' },
+] as const;
+
+interface Position {
+  state: SnookerMatchState;
+  cue: BallState;
+  placement?: Vec2;
+  objects: BallState[];
+  targets: BallState[];
+  touching: TouchingBallInfo[];
+}
+
+interface Option {
+  ball: BallState;
+  free: boolean;
+}
+
+interface PotRoute {
+  position: Position;
+  option: Option;
+  pocket: PocketDefinition;
+  objectDirection: Vec2;
+  cueDirection: Vec2;
+  cueDistance: number;
+  objectDistance: number;
+  cut: number;
+  quality: number;
+}
+
+interface Rail {
+  surface: CushionSegment;
+  point: Vec2;
+  tangent: Vec2;
+  length: number;
+}
+
+interface BankRoute {
+  position: Position;
+  option: Option;
+  rails: readonly Rail[];
+  points: Vec2[];
+  length: number;
+  quality: number;
+}
+
+interface Candidate {
+  position: Position;
+  option: Option;
+  action: AIAction;
+  quality: number;
+  pot?: PotRoute;
+  bank?: BankRoute;
+}
+
+interface Trial {
+  candidate: Candidate;
+  result: ShotSimulationResult;
+  nextState: SnookerMatchState;
+  score: number;
+  legal: boolean;
+  scored: boolean;
+  intendedPot: boolean;
+  snooker: boolean;
+  baulk: boolean;
+  cushionCount: number;
+}
+
+function clamp(value: number, low: number, high: number): number {
+  return Math.max(low, Math.min(high, value));
+}
+
+function delta(from: Vec2, to: Vec2): Vec2 {
+  return { x: to.x - from.x, y: to.y - from.y };
+}
+
+function along(start: Vec2, direction: Vec2, distance: number): Vec2 {
+  return { x: start.x + direction.x * distance, y: start.y + direction.y * distance };
+}
+
+function dot(a: Vec2, b: Vec2): number {
+  return a.x * b.x + a.y * b.y;
+}
+
+function cross(a: Vec2, b: Vec2): number {
+  return a.x * b.y - a.y * b.x;
+}
+
+function direction(angle: number): Vec2 {
+  return { x: Math.cos(angle), y: Math.sin(angle) };
+}
+
+function length(vector: Vec2): number {
+  return Math.hypot(vector.x, vector.y);
+}
+
+function unit(vector: Vec2): Vec2 {
+  const magnitude = length(vector);
+  return magnitude > EPS ? { x: vector.x / magnitude, y: vector.y / magnitude } : { x: 0, y: 0 };
+}
+
+function angleOf(vector: Vec2): number {
+  return Math.atan2(vector.y, vector.x);
+}
+
+function isColor(color: BallColor): color is ColorBall {
+  return color !== 'cue' && color !== 'red';
+}
+
+function onTableObjects(balls: readonly BallState[]): BallState[] {
+  return balls.filter((ball) => ball.status === 'on_table' && ball.color !== 'cue');
+}
+
+function liveTargets(state: SnookerMatchState, objects: readonly BallState[]): BallState[] {
+  if (state.targetMode === 'red') return objects.filter((ball) => ball.color === 'red');
+  if (state.targetMode === 'color') return objects.filter((ball) => isColor(ball.color));
+  for (const color of COLORS) {
+    const on = objects.find((ball) => ball.color === color);
+    if (on) return [on];
+  }
+  return [];
+}
+
+function makePosition(state: SnookerMatchState, physics: IPhysicsEngine, placement?: Vec2): Position | undefined {
+  const cue = state.balls.find((ball) => ball.color === 'cue' && ball.status === 'on_table');
+  if (!cue) return undefined;
+  const objects = onTableObjects(state.balls);
+  return { state, cue, placement, objects, targets: liveTargets(state, objects), touching: physics.detectTouchingBalls(state.balls) };
+}
+
+function positions(state: SnookerMatchState, physics: IPhysicsEngine): Position[] {
+  if (!state.cueBallInHand) {
+    const item = makePosition(state, physics);
+    return item ? [item] : [];
+  }
+  const { baulkLineX, dRadius } = physics.table;
+  const tryPosition = (back: number, sideways: number): Position | undefined => {
+    const point = { x: baulkLineX - back * dRadius, y: sideways * dRadius };
+    if (!physics.isValidDPosition(point, state.balls)) return undefined;
+    const placed = placeCueBallInD(state, point);
+    return placed === state ? undefined : makePosition(placed, physics, point);
+  };
+  const options = [[0.34, 0.62], [0.34, -0.62], [0.45, 0.69], [0.45, -0.69],
+    [0.38, 0.80], [0.38, -0.80], [0.62, 0]] as const;
+  const spots = options.flatMap(([back, side]) => {
+    const placed = tryPosition(back, side);
+    return placed ? [placed] : [];
+  });
+  if (spots.length > 0) return spots;
+
+  // Crowded D: fall back to a small deterministic polar scan.
+  for (const fraction of [0.18, 0.40, 0.62, 0.85, 0.98]) {
+    for (let index = -4; index <= 4; index++) {
+      const angle = index * Math.PI / 8;
+      const placed = tryPosition(fraction * Math.cos(angle), fraction * Math.sin(angle));
+      if (placed) return [placed];
+    }
+  }
+  return [];
+}
+
+function ballOptions(position: Position): Option[] {
+  const { state, objects, targets } = position;
+  if (state.freeBallId) {
+    return objects.filter((ball) => ball.id === state.freeBallId).map((ball) => ({ ball, free: true }));
+  }
+  const options = targets.map((ball) => ({ ball, free: false }));
+  if (!state.freeBallAvailable || state.phase !== 'playing') return options;
+  const targetIds = new Set(targets.map((ball) => ball.id));
+  for (const ball of objects) {
+    if (targetIds.has(ball.id)) continue;
+    options.push({ ball, free: true });
+  }
+  return options;
+}
+
+function shotState(candidate: Candidate): SnookerMatchState {
+  const { action, position } = candidate;
+  let state = position.state;
+  // Match the front-end's placement, free-ball and colour nomination order.
+  if (action.freeBallId) state = declareFreeBall(state, action.freeBallId);
+  if (action.nominatedColor) state = nominateColor(state, action.nominatedColor);
+  return state;
+}
+
+function pathClear(start: Vec2, end: Vec2, balls: readonly BallState[], ignoreId: string, clearance: number): boolean {
+  const ray = delta(start, end);
+  const lengthSquared = dot(ray, ray);
+  if (lengthSquared <= EPS) return true;
+  for (const ball of balls) {
+    if (ball.id === ignoreId) continue;
+    const offset = delta(start, ball.pos);
+    const forward = dot(offset, ray);
+    // A touching ball behind the cue does not obstruct a stroke played away.
+    if (forward <= 0) continue;
+    const t = Math.min(1, forward / lengthSquared);
+    const dx = offset.x - ray.x * t;
+    const dy = offset.y - ray.y * t;
+    if (dx * dx + dy * dy < clearance * clearance) return false;
+  }
+  return true;
+}
+
+function segmentDistance(point: Vec2, a: Vec2, b: Vec2): number {
+  const line = delta(a, b);
+  const squared = dot(line, line);
+  const raw = delta(a, point);
+  const t = squared > EPS ? clamp(dot(raw, line) / squared, 0, 1) : 0;
+  return Math.hypot(raw.x - t * line.x, raw.y - t * line.y);
+}
+
+function mouthClear(from: Vec2, entry: Vec2, table: TableGeometry): boolean {
+  const line = delta(from, entry);
+  for (const cushion of table.cushions) {
+    const fromFace = dot(delta(cushion.a, from), cushion.normal) - table.ballRadius;
+    const change = dot(line, cushion.normal);
+    if (change >= -EPS || fromFace < -0.001 || fromFace + change > 0) continue;
+    const hit = along(from, line, Math.max(0, -fromFace / change));
+    const side = delta(cushion.a, cushion.b);
+    const projection = dot(delta(cushion.a, hit), side);
+    if (projection >= 0 && projection <= dot(side, side)) return false;
+  }
+  return table.jaws.every((jaw) => segmentDistance(jaw.center, from, entry) >= jaw.radius + table.ballRadius - 0.0002);
+}
+
+function awayFromTouching(aim: number, touching: readonly TouchingBallInfo[], margin = 0): boolean {
+  if (touching.length === 0) return true;
+  const forward = direction(aim);
+  return touching.every((ball) => dot(forward, ball.direction) <= -margin + EPS);
+}
+
+function inPlayingArea(point: Vec2, table: TableGeometry): boolean {
+  return Math.abs(point.x) <= table.halfLength - table.ballRadius + 0.001 &&
+    Math.abs(point.y) <= table.halfWidth - table.ballRadius + 0.001;
+}
+
+function potRoutes(position: Position, options: readonly Option[], table: TableGeometry): PotRoute[] {
+  const routes: PotRoute[] = [];
+  const diameter = 2 * table.ballRadius;
+  for (const option of options) {
+    const ball = option.ball;
+    if (position.touching.some((touching) => touching.ballId === ball.id)) continue;
+    for (const pocket of table.pockets) {
+      const objectLine = delta(ball.pos, pocket.dropCenter);
+      const objectDistance = length(objectLine);
+      if (objectDistance <= pocket.dropRadius) continue;
+      const objectDirection = unit(objectLine);
+      const ghost = along(ball.pos, objectDirection, -diameter);
+      if (!inPlayingArea(ghost, table)) continue;
+      const line = delta(position.cue.pos, ghost);
+      const cueDistance = length(line);
+      if (cueDistance < 0.006) continue;
+      const cueDirection = unit(line);
+      const cut = dot(cueDirection, objectDirection);
+      if (cut < 0.32 || !awayFromTouching(angleOf(line), position.touching)) continue;
+      const entry = along(pocket.dropCenter, objectDirection, -pocket.dropRadius + 0.0005);
+      if (!pathClear(position.cue.pos, ghost, position.objects, ball.id, diameter + 0.001) ||
+          !pathClear(ball.pos, entry, position.objects, ball.id, diameter + 0.001) ||
+          !mouthClear(ball.pos, entry, table)) continue;
+      const quality = cut ** 1.35 / (1 + 0.50 * cueDistance + 0.75 * objectDistance);
+      routes.push({ position, option, pocket, objectDirection, cueDirection, cueDistance, objectDistance, cut, quality });
+    }
+  }
+  return routes;
+}
+
+function potValue(route: PotRoute, favorColor: boolean): number {
+  return route.quality * (favorColor ? 0.75 + 0.25 * BALL_POINTS[route.option.ball.color] / 7 : 1);
+}
+
+function aimWindow(route: PotRoute, radius: number): number {
+  // At contact, angular error is magnified by cue travel, then again by the
+  // object ball's distance to the pocket. A thin cut further narrows the window.
+  const contact = 2 * radius * route.cut;
+  const mouth = Math.min(route.pocket.dropRadius, 1.15 * radius);
+  return (mouth / Math.max(0.10, route.objectDistance)) * contact / (contact + route.cueDistance);
+}
+
+function makeCandidate(position: Position, option: Option, physics: IPhysicsEngine, intent: AIShotIntent,
+  shot: Pick<ShotInput, 'aimAngle' | 'cueSpeed' | 'tipOffsetX' | 'tipOffsetY' | 'elevation'>,
+  quality: number, summary: string): Candidate {
+  const { ball, free } = option;
+  const elevation = Math.max(shot.elevation, computeCueClearance(position.state.balls, shot.aimAngle, shot.tipOffsetY).minElevation);
+  const nominatedColor = position.state.targetMode === 'color' && !free && isColor(ball.color) ? ball.color : undefined;
+  const action: AIAction = {
+    shot: { ...shot, elevation, cueMass: DEFAULT_CUE_MASS, chalkLevel: 1, lateralErrorRad: 0 },
+    intent: free ? 'free_ball' : intent, nominatedColor, freeBallId: free ? ball.id : undefined,
+    cueBallPlacement: position.placement, targetBallId: ball.id, thoughtSummary: summary,
+  };
+  action.shot.cueSpeed = clamp(shot.cueSpeed, 0.14, 4.8);
+  // Transform desired initial heading into an aim angle using the same cue kernel.
+  if (shot.tipOffsetX !== 0) {
+    const impact = physics.computeCueImpact(action.shot);
+    const actualAngle = angleOf(impact.vel);
+    const correction = Math.atan2(Math.sin(shot.aimAngle - actualAngle), Math.cos(shot.aimAngle - actualAngle));
+    action.shot.aimAngle += correction;
+    action.shot.elevation = Math.max(action.shot.elevation,
+      computeCueClearance(position.state.balls, action.shot.aimAngle, shot.tipOffsetY).minElevation);
+  }
+  return { position, option, action, quality };
+}
+
+function potCandidate(route: PotRoute, physics: IPhysicsEngine, stroke: typeof COLOR_STROKES[number], correctionScale = 1): Candidate {
+  const { table, config } = physics;
+  const { position, option, objectDirection, cueDirection, cueDistance, objectDistance, cut } = route;
+  const roll = Math.max(0.01, config.muRoll) * config.gravity;
+  const objectSpeed = 1.40 * Math.sqrt(2 * roll * (objectDistance + 0.08)) + 0.14;
+  const strikeSpeed = objectSpeed / (0.96 * cut);
+  const speed = clamp(Math.sqrt(strikeSpeed ** 2 + 0.98 * cueDistance) * stroke.pace, 0.48, 4.0);
+  const impactSpeed = Math.max(0.35, speed * (cueDistance > 0.7 ? 0.97 : 1.17));
+  const slip = cross(objectDirection, cueDirection) * impactSpeed;
+  // At a cut, translate the intended pocket line back to a line of centres
+  // using the same slip/stick impulse limits as the ball collision model.
+  const normalSpeed = impactSpeed * cut;
+  const mu = config.muBallBall * (0.36 + 1.12 / (1 + Math.abs(slip) / 0.40 + normalSpeed / 2.4));
+  const impulse = normalSpeed * (1 + config.eBallBall) * 0.5;
+  const throwAngle = Math.atan2(clamp(slip / 7, -mu * impulse, mu * impulse), impulse);
+  const ghost = along(option.ball.pos, direction(angleOf(objectDirection) - correctionScale * throwAngle), -2 * table.ballRadius);
+  const aimAngle = angleOf(delta(position.cue.pos, ghost));
+  const color = COLOR_NAMES[option.ball.color];
+  const result = makeCandidate(position, option, physics, 'pot', {
+    aimAngle, cueSpeed: speed, tipOffsetX: 0, tipOffsetY: stroke.tip * table.ballRadius,
+    elevation: cueDistance < 0.041 ? 0.25 : NORMAL_ELEVATION,
+  }, route.quality, option.free ? `指定${color}为自由球，${stroke.name}走位` : `${stroke.name}进攻${color}，兼顾下一杆走位`);
+  result.pot = route;
+  result.action.targetPocketId = route.pocket.id;
+  return result;
+}
+
+function contactPoint(cue: Vec2, ball: Vec2, aim: number, diameter: number): Vec2 | undefined {
+  const ray = direction(aim);
+  const relative = delta(cue, ball);
+  const side = cross(ray, relative);
+  if (Math.abs(side) >= diameter) return undefined;
+  const travel = dot(relative, ray) - Math.sqrt(diameter * diameter - side * side);
+  return travel >= 0 ? along(cue, ray, travel) : undefined;
+}
+
+/** Rough stop estimate for sorting safety candidates before the full physics pass. */
+function predictLeave(start: Vec2, heading: Vec2, speed: number, physics: IPhysicsEngine): Vec2 {
+  const { table, config } = physics;
+  const xLimit = table.halfLength - table.ballRadius;
+  const yLimit = table.halfWidth - table.ballRadius;
+  const drag = 2 * config.gravity * Math.max(0.010, config.muRoll);
+  let travel = speed * speed / drag;
+  let point = start;
+  let ray = heading;
+  for (let rebound = 0; rebound < 4; rebound++) {
+    const xRail = Math.abs(ray.x) > EPS ? Math.max(0, (Math.sign(ray.x) * xLimit - point.x) / ray.x) : Infinity;
+    const yRail = Math.abs(ray.y) > EPS ? Math.max(0, (Math.sign(ray.y) * yLimit - point.y) / ray.y) : Infinity;
+    const stop = Math.min(xRail, yRail, travel);
+    point = along(point, ray, stop);
+    if (stop === travel) break;
+    const bounce = xRail < yRail ? { x: -ray.x * config.eCushion, y: ray.y * 0.86 } :
+      { x: ray.x * 0.86, y: -ray.y * config.eCushion };
+    travel = (travel - stop) * dot(bounce, bounce);
+    ray = unit(bounce);
+  }
+  return point;
+}
+
+function safetyCandidates(position: Position, options: readonly Option[], physics: IPhysicsEngine): Candidate[] {
+  const { table, config } = physics;
+  const diameter = 2 * table.ballRadius;
+  const candidates: Candidate[] = [];
+  for (const option of options) {
+    const cue = position.cue.pos;
+    const relative = delta(cue, option.ball.pos);
+    const distance = length(relative);
+    if (distance <= diameter + 0.001) continue;
+    const center = angleOf(relative);
+    const edge = Math.asin(diameter / distance);
+    for (const fraction of [0.87, -0.87, 0.70, -0.70, 0.43, -0.43, 0]) {
+      const aimAngle = center + fraction * edge;
+      if (!awayFromTouching(aimAngle, position.touching, 0.015)) continue;
+      const contact = contactPoint(cue, option.ball.pos, aimAngle, diameter);
+      if (!contact || !pathClear(cue, contact, position.objects, option.ball.id, diameter + 0.0003)) continue;
+      const ray = direction(aimAngle);
+      const normal = unit(delta(contact, option.ball.pos));
+      const transfer = (1 + config.eBallBall) * 0.5 * dot(ray, normal);
+      const residual = along(ray, normal, -transfer);
+      const incoming = length(delta(cue, contact));
+      for (const speed of [clamp(0.54 + 0.43 * incoming, 0.55, 1.72), 2.35, 3.45, 4.30]) {
+        const impact = Math.sqrt(Math.max(0, (1.16 * speed) ** 2 - 1.1 * incoming));
+        if (impact < 0.1) continue;
+        const leave = predictLeave(contact, unit(residual), 0.77 * impact * length(residual), physics);
+        const separation = length(delta(leave, option.ball.pos));
+        const cover = position.objects.some((ball) => ball.id !== option.ball.id && ball.color !== 'red' &&
+          segmentDistance(ball.pos, leave, option.ball.pos) <= diameter * 0.95);
+        const quality = 0.22 * separation + 0.30 * Number(leave.x < table.baulkLineX) + 0.36 * Number(cover) +
+          0.17 * Math.abs(fraction) - 0.045 * speed;
+        const tipOffsetY = (Math.abs(fraction) >= 0.7 ? 0.05 : -0.20) * table.ballRadius;
+        candidates.push(makeCandidate(position, option, physics, 'safety', {
+          aimAngle, cueSpeed: speed, tipOffsetX: 0, tipOffsetY,
+          elevation: incoming < 0.041 && Math.abs(fraction) < 0.7 ? 0.25 : NORMAL_ELEVATION,
+        }, quality, `薄碰${COLOR_NAMES[option.ball.color]}，争取把白球藏回开球区`));
+      }
+    }
+  }
+  return candidates;
+}
+
+function touchingCandidates(position: Position, options: readonly Option[], physics: IPhysicsEngine): Candidate[] {
+  if (position.touching.length === 0) return [];
+  const option = options.find((choice) => position.touching.some((touch) => touch.ballId === choice.ball.id));
+  if (!option) return [];
+  const { table } = physics;
+  const cues = [Math.PI];
+  for (const ball of position.objects) {
+    if (isColor(ball.color) && ball.pos.x < table.baulkLineX + 0.2) {
+      cues.push(angleOf(delta(position.cue.pos, { x: ball.pos.x - 0.14, y: ball.pos.y })));
+    }
+  }
+  for (let index = 0; index < 24; index++) cues.push(index * FULL_TURN / 24);
+  const safe: Candidate[] = [];
+  for (const aimAngle of cues) {
+    if (!awayFromTouching(aimAngle, position.touching, 0.02)) continue;
+    const ray = direction(aimAngle);
+    for (const speed of [0.61, 1.18]) {
+      const leave = predictLeave(position.cue.pos, ray, 0.81 * speed, physics);
+      const quality = 0.25 * length(delta(leave, option.ball.pos)) + 0.4 * Number(leave.x < table.baulkLineX);
+      safe.push(makeCandidate(position, option, physics, 'safety', {
+        aimAngle, cueSpeed: speed, tipOffsetX: 0, tipOffsetY: 0, elevation: NORMAL_ELEVATION,
+      }, quality, '白球贴活球，向远离贴球方向轻推防守'));
+    }
+  }
+  return safe;
+}
+
+function breakCandidates(allPositions: readonly Position[], physics: IPhysicsEngine, side: number): Candidate[] {
+  const { table } = physics;
+  const profiles = [
+    { position: 0, edge: 0.86, pace: 4.30, spin: 0.12 },
+    { position: 2, edge: 0.90, pace: 4.05, spin: 0.12 },
+    { position: 2, edge: 0.86, pace: 3.70, spin: -0.14 },
+    { position: 1, edge: 0.86, pace: 4.30, spin: 0.12 },
+    { position: 2, edge: 0.86, pace: 4.55, spin: 0.12 },
+  ];
+  const result: Candidate[] = [];
+  for (const profile of profiles) {
+    for (const wing of [side, -side]) {
+      const positionsOnWing = allPositions.filter(({ cue }) => cue.pos.y * wing > 0.05);
+      const position = positionsOnWing[profile.position] ?? positionsOnWing[0] ?? allPositions[0];
+      if (!position) continue;
+      const corner = position.targets.reduce<BallState | undefined>((best, ball) =>
+        !best || wing * ball.pos.y > wing * best.pos.y ? ball : best, undefined);
+      if (!corner) continue;
+      const line = delta(position.cue.pos, corner.pos);
+      if (length(line) <= table.ballRadius * 2) continue;
+      const aimAngle = angleOf(line) + wing * Math.asin(profile.edge * 2 * table.ballRadius / length(line));
+      if (!awayFromTouching(aimAngle, position.touching)) continue;
+      const contact = contactPoint(position.cue.pos, corner.pos, aimAngle, 2 * table.ballRadius);
+      if (!contact || !pathClear(position.cue.pos, contact, position.objects, corner.id, 2 * table.ballRadius)) continue;
+      result.push(makeCandidate(position, { ball: corner, free: false }, physics, 'break_off', {
+        aimAngle, cueSpeed: profile.pace, tipOffsetX: profile.spin * wing * table.ballRadius,
+        tipOffsetY: -0.10 * table.ballRadius, elevation: NORMAL_ELEVATION,
+      }, 0.7, '从 D 区薄擦红堆外角，带塞两库回防'));
+    }
+  }
+  return result;
+}
+
+function railsFor(table: TableGeometry): Rail[] {
+  return table.cushions.flatMap((surface) => {
+    const side = delta(surface.a, surface.b);
+    const size = length(side);
+    return size < EPS ? [] : [{ surface, point: along(surface.a, surface.normal, table.ballRadius),
+      tangent: unit(side), length: size }];
+  });
+}
+
+function bankPath(start: Vec2, target: Vec2, rails: readonly Rail[], reflection: number, radius: number): Vec2[] | undefined {
+  const aims: Vec2[] = [];
+  let mirrored = target;
+  for (let index = rails.length - 1; index >= 0; index--) {
+    const rail = rails[index];
+    const distance = dot(delta(rail.point, mirrored), rail.surface.normal);
+    mirrored = along(mirrored, rail.surface.normal, -(1 + reflection) * distance);
+    aims[index] = mirrored;
+  }
+  const points: Vec2[] = [start];
+  let origin = start;
+  for (let index = 0; index < rails.length; index++) {
+    const rail = rails[index];
+    const normal = rail.surface.normal;
+    const ray = delta(origin, aims[index]);
+    const denominator = dot(ray, normal);
+    if (denominator > -EPS) return undefined;
+    const t = dot(delta(origin, rail.point), normal) / denominator;
+    if (t <= EPS || t >= 1 - EPS) return undefined;
+    const hit = along(origin, ray, t);
+    const projection = dot(delta(rail.point, hit), rail.tangent);
+    if (projection < 0.7 * radius || projection > rail.length - 0.7 * radius) return undefined;
+    points.push(hit);
+    origin = hit;
+  }
+  points.push(target);
+  return points;
+}
+
+function bankRoutes(position: Position, options: readonly Option[], rails: readonly Rail[], physics: IPhysicsEngine): BankRoute[] {
+  const { table, config } = physics;
+  const sequences: Rail[][] = [];
+  for (const rail of rails) {
+    sequences.push([rail]);
+    for (const second of rails) {
+      if (rail !== second && dot(rail.surface.normal, second.surface.normal) < 0.9) sequences.push([rail, second]);
+    }
+  }
+  const routes: BankRoute[] = [];
+  const radius = table.ballRadius;
+  // A rolling ball retains its pre-cushion horizontal spin. The subsequent skid
+  // reduces its rebound normal speed, so the apparent mirror is deeper than an
+  // elastic reflection. Keep elastic and intermediate paths for sliding arrivals.
+  const rollingNormal = Math.max(0.19, (2.5 * (config.eCushion - 0.04) - 1) / 3.5);
+  const rollingMirror = clamp(0.67 / rollingNormal, 1, 3.4);
+  for (const option of options) {
+    for (const sequence of sequences) {
+      for (const reflection of [rollingMirror, rollingMirror * 1.14, rollingMirror * 0.78, 1.45, 1]) {
+        const points = bankPath(position.cue.pos, option.ball.pos, sequence, reflection, radius);
+        if (!points || !awayFromTouching(angleOf(delta(points[0], points[1])), position.touching)) continue;
+        let routeLength = 0;
+        let open = true;
+        for (let i = 1; i < points.length; i++) {
+          if (!inPlayingArea(points[i], table) ||
+              !pathClear(points[i - 1], points[i], position.objects, i === points.length - 1 ? option.ball.id : '', 2 * radius)) {
+            open = false;
+            break;
+          }
+          routeLength += length(delta(points[i - 1], points[i]));
+        }
+        if (!open) continue;
+        const quality = 1 / (1 + 0.23 * routeLength + 0.20 * (sequence.length - 1)) - 0.12 * Math.abs(reflection - rollingMirror);
+        routes.push({ position, option, rails: sequence, points, length: routeLength, quality });
+      }
+    }
+  }
+  return routes;
+}
+
+function bankCandidate(route: BankRoute, physics: IPhysicsEngine): Candidate {
+  const { table, config } = physics;
+  const { position, option, points, rails } = route;
+  let required = 0.35;
+  for (let i = points.length - 1; i > 0; i--) {
+    const leg = delta(points[i - 1], points[i]);
+    required = Math.sqrt(required ** 2 + 2 * Math.max(0.21, config.muRoll * config.gravity * 1.5) * length(leg));
+    if (i > 1) {
+      const incoming = unit(delta(points[i - 2], points[i - 1]));
+      const n = dot(incoming, rails[i - 2].surface.normal);
+      required /= Math.hypot(Math.max(0.57, config.eCushion - 0.045) * n, 0.83 * Math.sqrt(Math.max(0, 1 - n * n)));
+    }
+  }
+  const cushionLabel = rails.length === 1 ? '单库' : '两库';
+  const result = makeCandidate(position, option, physics, 'snooker_escape', {
+    aimAngle: angleOf(delta(points[0], points[1])), cueSpeed: required / 1.08 + 0.43,
+    tipOffsetX: 0, tipOffsetY: 0.12 * table.ballRadius, elevation: NORMAL_ELEVATION,
+  }, route.quality, `${cushionLabel}反射解球，优先合法命中${COLOR_NAMES[option.ball.color]}`);
+  result.bank = route;
+  return result;
+}
+
+function swerveCandidates(position: Position, options: readonly Option[], physics: IPhysicsEngine): Candidate[] {
+  const radius = physics.table.ballRadius;
+  const result: Candidate[] = [];
+  for (const option of [...options].sort((a, b) => length(delta(position.cue.pos, a.ball.pos)) - length(delta(position.cue.pos, b.ball.pos))).slice(0, 3)) {
+    const ray = delta(position.cue.pos, option.ball.pos);
+    const heading = angleOf(ray);
+    for (const side of [-1, 1]) {
+      const aimAngle = heading + side * clamp(0.045 / length(ray), 0.022, 0.18);
+      if (!awayFromTouching(aimAngle, position.touching)) continue;
+      result.push(makeCandidate(position, option, physics, 'snooker_escape', {
+        aimAngle, cueSpeed: clamp(0.90 + 0.48 * length(ray), 1.05, 2.10),
+        tipOffsetX: side * 0.43 * radius, tipOffsetY: -0.13 * radius, elevation: 0.40,
+      }, 0.22, '稍抬杆尾，尝试弧线绕障解球'));
+    }
+  }
+  return result;
+}
+
+function routeRank(routes: PotRoute[], forPosition = false): PotRoute[] {
+  return routes.sort((a, b) => potValue(b, forPosition) - potValue(a, forPosition));
+}
+
+function bestPotQuality(state: SnookerMatchState, physics: IPhysicsEngine): number {
+  const position = makePosition(state, physics);
+  if (!position) return 0;
+  let best = 0;
+  for (const route of potRoutes(position, position.targets.map((ball) => ({ ball, free: false })), physics.table)) {
+    best = Math.max(best, potValue(route, state.targetMode === 'color'));
+  }
+  return best;
+}
+
+function forward(physics: IPhysicsEngine, balls: readonly BallState[], shot: ShotInput): ShotSimulationResult {
+  return physics instanceof AdvancedPhysicsEngine ? physics.simulateShot(balls, shot, false) : physics.simulateShot(balls, shot);
+}
+
+function rateTrial(candidate: Candidate, physics: IPhysicsEngine, skill: typeof SKILL[AIDifficulty], needsSnookers: boolean): Trial {
+  const state = shotState(candidate);
+  const result = forward(physics, state.balls, candidate.action.shot);
+  const evaluation: ShotEvaluation = evaluateShot(state, result);
+  const { nextState, foul } = evaluation;
+  const cue = nextState.balls.find((ball) => ball.color === 'cue' && ball.status === 'on_table');
+  const scored = !foul && evaluation.pointsAwarded > 0;
+  const actualTarget = result.finalBalls.find((ball) => ball.id === candidate.option.ball.id);
+  const potEvent = result.events.find((event) => event.type === 'ball_pocket' && event.ballId === candidate.option.ball.id);
+  const intendedPot = scored && candidate.pot !== undefined && actualTarget?.status === 'potted' &&
+    (actualTarget.pocketedIn ?? potEvent?.pocketId) === candidate.pot.pocket.id;
+  const baulk = cue !== undefined && cue.pos.x <= physics.table.baulkLineX;
+  const cushionCount = result.events.filter((event) => event.ballId === 'cue' && event.type === 'ball_cushion').length;
+  const summary = { candidate, result, nextState, legal: !foul, scored, intendedPot, baulk, cushionCount };
+  if (foul) {
+    const contacted = result.telemetry.firstHitBallId === candidate.option.ball.id;
+    return { ...summary, snooker: false, score: -180 - 9 * foul.penaltyPoints + 9 * Number(contacted) -
+      8 * Number(foul.reasons.includes('in_off')) - 5 * Number(foul.reasons.includes('push_shot')) };
+  }
+  if (nextState.winner !== null) return { ...summary, snooker: false, score: nextState.winner === state.activePlayer ? 500 : -500 };
+  const opportunities = bestPotQuality(nextState, physics);
+  const objects = onTableObjects(nextState.balls);
+  const on = liveTargets(nextState, objects);
+  const snooker = !scored && isSnookeredOnAllTargets(nextState.balls, on.map((ball) => ball.id));
+  const separation = cue && on.length > 0 ? Math.min(...on.map((ball) => length(delta(cue.pos, ball.pos)))) : 0;
+  const railSafety = cue ? clamp((physics.table.halfLength - Math.abs(cue.pos.x)) / 0.22, 0, 1) : 0;
+  let score: number;
+  if (candidate.action.intent === 'break_off') {
+    const distanceFromEnd = cue ? Math.abs(cue.pos.x + physics.table.halfLength - 0.14) : physics.table.length;
+    score = 40 * Number(baulk) + 16 * Number(cushionCount === 2) + 13 * Number(snooker) -
+      10 * distanceFromEnd - 32 * opportunities + 3 * separation - 20 * Number(scored);
+  } else if (scored) {
+    const reliability = candidate.pot ? clamp(aimWindow(candidate.pot, physics.table.ballRadius) / (2 * skill.aim), 0, 1) : 0.4;
+    score = (needsSnookers ? 16 : 72) + 2.6 * evaluation.pointsAwarded + 18 * Number(intendedPot) +
+      skill.next * opportunities + 25 * candidate.quality + 2 * railSafety - skill.risk * (1 - reliability);
+  } else {
+    score = 23 + (needsSnookers ? 82 : 36) * Number(snooker) + 10 * Number(baulk) + 5 * separation -
+      39 * opportunities + 3 * candidate.quality;
+    if (candidate.bank) {
+      const firstCueContact = result.events.find((event) => event.type === 'ball_ball' &&
+        (event.ballId === 'cue' || event.otherBallId === 'cue'));
+      const preContactRails = result.events.filter((event) => event.ballId === 'cue' &&
+        event.type === 'ball_cushion' && event.time < (firstCueContact?.time ?? 0)).length;
+      score += preContactRails > 0 ? 3 : 0;
+    }
+  }
+  return { ...summary, score, snooker };
+}
+
+function confirmPosition(trial: Trial, physics: IPhysicsEngine): boolean {
+  const { nextState } = trial;
+  if (nextState.phase !== 'playing' || nextState.activePlayer !== trial.candidate.position.state.activePlayer) return false;
+  const position = makePosition(nextState, physics);
+  if (!position) return false;
+  const routes = potRoutes(position, position.targets.map((ball) => ({ ball, free: false })), physics.table);
+  const route = routeRank(routes, nextState.targetMode === 'color')[0];
+  if (!route) return false;
+  const follow = potCandidate(route, physics, COLOR_STROKES[0]);
+  const state = shotState(follow);
+  const result = forward(physics, state.balls, follow.action.shot);
+  const evaluation = evaluateShot(state, result);
+  return !evaluation.foul && evaluation.pointsAwarded > 0 &&
+    result.finalBalls.some((ball) => ball.id === route.option.ball.id && ball.pocketedIn === route.pocket.id);
+}
+
+function alterAim(candidate: Candidate, aim: number, speed: number): Candidate {
+  const { shot } = candidate.action;
+  const aimAngle = Math.atan2(Math.sin(aim), Math.cos(aim));
+  const elevation = Math.max(shot.elevation,
+    computeCueClearance(candidate.position.state.balls, aimAngle, shot.tipOffsetY).minElevation);
+  return { ...candidate, action: { ...candidate.action, shot: { ...shot, aimAngle, elevation, cueSpeed: clamp(speed, 0.14, 4.8) } } };
+}
+
+function refineBank(trial: Trial, physics: IPhysicsEngine): Candidate | undefined {
+  const { candidate, result } = trial;
+  const { bank, action, position, option } = candidate;
+  if (!bank || trial.legal) return undefined;
+  const planned = bank.rails;
+  const actual = result.events.filter((event) => event.type === 'ball_cushion' && event.ballId === 'cue').slice(0, planned.length);
+  if (actual.length !== planned.length || actual.some((event, index) => event.cushionId !== planned[index].surface.id)) return undefined;
+  const last = actual[actual.length - 1];
+  const rail = planned[planned.length - 1];
+  const lastPoint = along(last.position, rail.surface.normal, physics.table.ballRadius);
+  const nextEvent = result.events.find((event) => event.time > last.time + EPS &&
+    (event.ballId === 'cue' || event.otherBallId === 'cue'));
+  const end = nextEvent?.position ?? result.finalBalls.find((ball) => ball.color === 'cue')?.pos;
+  if (!end) return undefined;
+  const heading = delta(lastPoint, end);
+  const goal = delta(lastPoint, option.ball.pos);
+  if (length(heading) < 0.045 || dot(heading, goal) <= 0) return undefined;
+  const miss = cross(unit(heading), goal);
+  const factor = planned.length === 1 ? -1 : 1;
+  const adjust = clamp(factor * miss / bank.length, -0.14, 0.14);
+  const aim = action.shot.aimAngle + adjust;
+  if (!awayFromTouching(aim, position.touching) || Math.abs(adjust) < 0.0005) return undefined;
+  const speed = nextEvent || length(heading) > length(goal) ? action.shot.cueSpeed : action.shot.cueSpeed * 1.12;
+  return alterAim(candidate, aim, speed);
+}
+
+/** Deterministic Box-Muller samples. Pace is a practical two-sigma error band. */
+function gaussianPair(seed: number): [number, number] {
+  let bits = seed >>> 0;
+  const next = (): number => {
+    bits = (bits + 0x6D2B79F5) >>> 0;
+    let value = Math.imul(bits ^ (bits >>> 15), 1 | bits);
+    value ^= value + Math.imul(value ^ (value >>> 7), 61 | value);
+    return (((value ^ (value >>> 14)) >>> 0) + 0.5) / 0x100000000;
+  };
+  const distance = Math.sqrt(-2 * Math.log(next()));
+  const angle = FULL_TURN * next();
+  return [distance * Math.cos(angle), distance * Math.sin(angle)];
+}
+
+function playability(state: SnookerMatchState, physics: IPhysicsEngine): { pot: number; free: number; snookered: boolean; direct: boolean } {
+  let pot = 0;
+  let free = 0;
+  let direct = false;
+  let snookered = true;
+  const { table } = physics;
+  for (const position of positions(state, physics)) {
+    const options = ballOptions(position);
+    const targetIds = position.targets.map((ball) => ball.id);
+    snookered &&= isSnookeredOnAllTargets(position.state.balls, targetIds);
+    for (const route of potRoutes(position, options, table)) {
+      if (route.option.free) free = Math.max(free, route.quality);
+      else pot = Math.max(pot, route.quality);
+    }
+    for (const option of options) {
+      const ball = option.ball;
+      if (position.touching.some((item) => item.ballId === ball.id)) {
+        direct = true;
+        break;
+      }
+      const ray = delta(position.cue.pos, ball.pos);
+      const distance = length(ray);
+      const center = angleOf(ray);
+      const edge = Math.asin(Math.min(1, 2 * table.ballRadius / Math.max(distance, EPS)));
+      if ([0, -0.82, 0.82].some((offset) => {
+        const aim = center + edge * offset;
+        const contact = contactPoint(position.cue.pos, ball.pos, aim, 2 * table.ballRadius);
+        return contact !== undefined && awayFromTouching(aim, position.touching) &&
+          pathClear(position.cue.pos, contact, position.objects, ball.id, 2 * table.ballRadius);
+      })) direct = true;
+    }
+  }
+  return { pot, free, snookered, direct };
+}
+
+export class TacticalSnookerAI implements ISnookerAI {
+  readonly name = 'TacticalSnookerAI-v1';
+
+  chooseShot(state: SnookerMatchState, physics: IPhysicsEngine, difficulty: AIDifficulty, rngSeed = 0): AIAction {
+    const allPositions = positions(state, physics);
+    const primary = allPositions[0];
+    if (!primary) throw new Error('A tactical decision requires a cue ball in play or in hand');
+    const skill = SKILL[difficulty];
+    const [aimNoise, paceNoise] = gaussianPair(rngSeed);
+    const enemy = state.activePlayer === 0 ? 1 : 0;
+    const needsSnookers = state.scores[enemy] - state.scores[state.activePlayer] > state.remainingPointsOnTable;
+    const trials: Trial[] = [];
+    const tried = new Set<string>();
+    const test = (candidate: Candidate, limit = skill.trials): Trial | undefined => {
+      if (trials.length >= limit) return undefined;
+      const shot = candidate.action.shot;
+      const { x, y } = candidate.position.cue.pos;
+      const key = [x, y, shot.aimAngle, shot.cueSpeed, shot.elevation, shot.tipOffsetX, shot.tipOffsetY,
+        candidate.action.nominatedColor, candidate.action.freeBallId].join('|');
+      if (tried.has(key)) return undefined;
+      tried.add(key);
+      const trial = rateTrial(candidate, physics, skill, needsSnookers);
+      trials.push(trial);
+      return trial;
+    };
+    const best = (): Trial | undefined => trials.reduce<Trial | undefined>((top, trial) =>
+      !top || top.score < trial.score ? trial : top, undefined);
+
+    if (state.phase === 'break_off') {
+      for (const plan of breakCandidates(allPositions, physics, aimNoise < 0 ? -1 : 1)) {
+        const trial = test(plan, Math.min(6, skill.trials - 1));
+        if (trials.length >= 2 && trial?.legal && trial.baulk && trial.cushionCount === 2 && trial.score >= 36) break;
+        if (trials.length >= Math.min(6, skill.trials - 1)) break;
+      }
+      const opening = best();
+      if (opening?.legal && opening.baulk) {
+        const ideal = opening.candidate;
+        const angle = ideal.action.shot.aimAngle + clamp(aimNoise * skill.aim, -0.00135, 0.00135);
+        const speed = ideal.action.shot.cueSpeed * (1 + clamp(paceNoise * skill.pace * 0.5, -0.025, 0.025));
+        const adjusted = alterAim(ideal, angle, speed);
+        const rehearsal = test(adjusted);
+        return rehearsal?.legal && rehearsal.baulk && rehearsal.cushionCount >= 2 ? adjusted.action : ideal.action;
+      }
+    }
+
+    const positionOptions = allPositions.map((position) => ({ position, options: ballOptions(position) }));
+    const rankedPots = routeRank(positionOptions.flatMap(({ position, options }) => potRoutes(position, options, physics.table)));
+    const geometryKeys = new Set<string>();
+    const shortlist = rankedPots.filter((route) => {
+      const id = `${route.option.ball.id}:${route.pocket.id}`;
+      if (geometryKeys.has(id)) return false;
+      geometryKeys.add(id);
+      return true;
+    }).slice(0, 4);
+
+    if (state.phase !== 'break_off' && !needsSnookers) {
+      const potLimit = Math.min(skill.trials - 2, 6);
+      const prime = shortlist[0];
+      if (prime) {
+        for (const stroke of COLOR_STROKES.slice(0, skill.potStrokes)) test(potCandidate(prime, physics, stroke), potLimit);
+      }
+      for (const route of shortlist.slice(1)) test(potCandidate(route, physics, COLOR_STROKES[0]), potLimit);
+      if (prime && !trials.some((trial) => trial.intendedPot)) {
+        const alternative = rankedPots.find((route) => route !== prime && route.option.ball.id === prime.option.ball.id &&
+          route.pocket.id === prime.pocket.id && route.position !== prime.position);
+        if (alternative) test(potCandidate(alternative, physics, COLOR_STROKES[0]), skill.trials - 2);
+        test(potCandidate(prime, physics, COLOR_STROKES[0], 0.68), skill.trials - 2);
+      }
+      const scoring = best();
+      if (scoring?.intendedPot) {
+        let selection = scoring;
+        if (difficulty === 'pro' || difficulty === 'master') {
+          const alternatives = trials.filter((trial) => trial.intendedPot).sort((a, b) => b.score - a.score)
+            .slice(0, Math.min(2, skill.trials - trials.length));
+          let highest = -Infinity;
+          for (const alternative of alternatives) {
+            if (alternative.nextState.phase === 'frame_over') break;
+            const score = alternative.score + (confirmPosition(alternative, physics) ? 14 : 0);
+            if (score > highest) {
+              highest = score;
+              selection = alternative;
+            }
+          }
+        }
+        return this.executeWithError(selection, skill, aimNoise, paceNoise);
+      }
+    }
+
+    const touching = positionOptions.flatMap(({ position, options }) => touchingCandidates(position, options, physics));
+    const safeties = positionOptions.flatMap(({ position, options }) => safetyCandidates(position, options, physics));
+    const solidDirect = safeties.length > 0 || touching.length > 0;
+    const covered = positionOptions.every(({ position }) =>
+      isSnookeredOnAllTargets(position.state.balls, position.targets.map((ball) => ball.id)));
+    const rankedSafety = [...touching, ...safeties].sort((a, b) => b.quality - a.quality);
+    const usedTargets = new Set<string>();
+    const directLimit = Math.min(skill.trials - (covered || needsSnookers ? 2 : 1), trials.length + (solidDirect ? 3 : 0));
+    const attemptSafety = (limit: number): void => {
+      for (const candidate of rankedSafety) {
+        if (trials.length >= limit) break;
+        const angle = Math.round(candidate.action.shot.aimAngle * 30);
+        const key = `${candidate.option.ball.id}:${angle}`;
+        if (usedTargets.has(key)) continue;
+        usedTargets.add(key);
+        test(candidate, limit);
+      }
+    };
+    if (touching.length > 0) test(touching.sort((a, b) => b.quality - a.quality)[0]);
+    if (solidDirect) attemptSafety(directLimit);
+
+    if (trials.length < skill.trials && (covered || !best()?.legal || (needsSnookers && !best()?.snooker))) {
+      const rails = railsFor(physics.table);
+      const bankSpots = positionOptions.slice(0, 3);
+      const banks = bankSpots.flatMap(({ position, options }) => bankRoutes(position, options, rails, physics))
+        .sort((a, b) => b.quality - a.quality);
+      const seen = new Set<string>();
+      let checked = 0;
+      const bankLimit = Math.max(trials.length + 1, skill.trials - 2);
+      for (const bank of banks) {
+        if (trials.length >= bankLimit || trials.length >= skill.trials) break;
+        const key = `${bank.option.ball.id}:${bank.rails.map((rail) => rail.surface.id).join('/')}`;
+        if (seen.has(key) && checked < 3) continue;
+        seen.add(key);
+        const trial = test(bankCandidate(bank, physics));
+        if (!trial) continue;
+        checked++;
+        if (trial.legal && (!needsSnookers || trial.snooker) && (checked >= 2 || trials.length >= skill.trials - 1)) break;
+        if (checked <= 2 && !trial.legal) {
+          const refined = refineBank(trial, physics);
+          if (refined) test(refined, bankLimit);
+        }
+      }
+      if (!best()?.legal) {
+        for (const { position, options } of bankSpots) {
+          for (const plan of swerveCandidates(position, options, physics)) test(plan);
+          if (trials.length >= skill.trials) break;
+        }
+      }
+    }
+
+    if (solidDirect) attemptSafety(skill.trials);
+    if (needsSnookers && !best()?.legal) {
+      for (const route of shortlist) test(potCandidate(route, physics, COLOR_STROKES[0]));
+    }
+    const selected = best();
+    if (selected) return this.executeWithError(selected, skill, aimNoise, paceNoise);
+
+    // Only degenerate positions reach here, such as coincident blockers on all candidate rays.
+    const option = positionOptions[0].options[0];
+    if (!option) throw new Error('A tactical decision requires a ball on');
+    const angle = Array.from({ length: 48 }, (_, i) => i * FULL_TURN / 48)
+      .filter((aim) => awayFromTouching(aim, primary.touching))
+      .sort((a, b) => dot(direction(b), unit(delta(primary.cue.pos, option.ball.pos))) -
+        dot(direction(a), unit(delta(primary.cue.pos, option.ball.pos))))[0] ?? Math.PI;
+    return makeCandidate(primary, option, physics, 'snooker_escape', {
+      aimAngle: angle, cueSpeed: 1.2, elevation: 0.25, tipOffsetX: 0, tipOffsetY: 0,
+    }, 0, '局面受限，尝试轻力解围').action;
+  }
+
+  private executeWithError(trial: Trial, skill: typeof SKILL[AIDifficulty], aimNoise: number, paceNoise: number): AIAction {
+    const { candidate } = trial;
+    const ideal = candidate.action.shot;
+    const { touching } = candidate.position;
+    let perturbation = clamp(aimNoise, -2.5, 2.5) * skill.aim;
+    if (candidate.bank && trial.legal) {
+      const limit = 0.020 / candidate.bank.length;
+      perturbation = clamp(perturbation, -limit, limit);
+    }
+    const noisyAim = ideal.aimAngle + perturbation;
+    const aimAngle = awayFromTouching(noisyAim, touching) ? noisyAim : ideal.aimAngle;
+    const pace = 1 + clamp(paceNoise * 0.5, -1, 1) * skill.pace;
+    const { action } = alterAim(candidate, aimAngle, ideal.cueSpeed * pace);
+    if (!trial.legal) {
+      action.intent = candidate.option.free ? 'free_ball' : 'snooker_escape';
+      action.targetPocketId = undefined;
+      action.thoughtSummary = '可行线路受限，尝试降低解球风险';
+    } else if (trial.snooker) {
+      action.thoughtSummary = candidate.option.free ? '选自由球防守，争取给对手留下斯诺克' : '主动防守，争取做成斯诺克';
+    } else if (candidate.pot && !trial.intendedPot && !trial.scored) {
+      action.intent = candidate.option.free ? 'free_ball' : 'safety';
+      action.targetPocketId = undefined;
+      action.thoughtSummary = '当前下球把握不足，优先控制白球落点';
+    }
+    return action;
+  }
+
+  chooseFoulDecision(state: SnookerMatchState, physics: IPhysicsEngine, difficulty: AIDifficulty): FoulDecision {
+    const foul = state.pendingFoul;
+    if (!foul || state.phase !== 'awaiting_foul_decision') return 'play_on';
+    const left = playability(applyFoulDecision(state, 'play_on'), physics);
+    const openThreshold = difficulty === 'amateur' ? 0.43 : 0.37;
+    if (left.free >= 0.32 || left.pot >= openThreshold) return 'play_on';
+    if (foul.isMiss && state.preShotSnapshot) {
+      const replay = playability(applyFoulDecision(state, 'reset_and_replay'), physics);
+      if (!left.direct || left.snookered || !replay.direct || replay.snookered || left.pot < 0.29) return 'reset_and_replay';
+    }
+    if (!left.direct || (left.snookered && left.pot < 0.18)) return 'force_opponent_play';
+    return 'play_on';
+  }
+}
