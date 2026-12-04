@@ -1,3 +1,5 @@
+import Peer, { type DataConnection } from 'peerjs';
+import { SnookerRoomManager, type ClientTransport } from '../../server/roomManager';
 import type { ShotInput, Vec2 } from '../core/types';
 import type { ColorBall, FoulDecision, PlayerIndex, SnookerMatchState } from '../rules/types';
 import type {
@@ -19,18 +21,49 @@ export interface OnlineClientCallbacks {
 }
 
 const TOKEN_STORAGE_PREFIX = 'real_snooker_token_';
+const PEER_PREFIX = 'realsnooker3d-v1-';
 
-export function resolveWebSocketUrl(): string {
+const ICE_SERVERS: RTCIceServer[] = [
+  { urls: 'stun:stun.l.google.com:19302' },
+  { urls: 'stun:stun1.l.google.com:19302' },
+  { urls: 'stun:stun.cloudflare.com:3478' },
+];
+
+export function resolveWebSocketUrl(): string | null {
   const envUrl = (import.meta as unknown as { env?: Record<string, string> }).env?.VITE_WS_URL;
   if (envUrl && envUrl.trim().length > 0) {
     return envUrl.trim();
   }
-  const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-  return `${proto}//${window.location.host}/ws`;
+  const host = window.location.hostname;
+  const isLocal =
+    host === 'localhost' ||
+    host === '127.0.0.1' ||
+    host.startsWith('192.168.') ||
+    host.startsWith('10.');
+  if (isLocal) {
+    const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+    return `${proto}//${window.location.host}/ws`;
+  }
+  // On static free hosts (Vercel / Cloudflare Pages / GitHub Pages / HF Static),
+  // automatically use Zero-Server PeerJS P2P mode!
+  return null;
 }
 
+/**
+ * Dual-Mode Online 1v1 Client:
+ * 1. Dedicated WebSocket Server mode (when VITE_WS_URL is set or running locally with npm start)
+ * 2. Zero-Server Host-Authoritative PeerJS P2P mode (automatic on static free hosts like Vercel
+ *    or GitHub Pages — zero backend server, zero credit card, zero cold start!).
+ */
 export class SnookerOnlineClient {
   private ws: WebSocket | null = null;
+  private peer: Peer | null = null;
+  private hostManager: SnookerRoomManager | null = null;
+  private hostLocalTransport: ClientTransport | null = null;
+  private peerConns = new Map<string, DataConnection>();
+  private guestConn: DataConnection | null = null;
+  private mode: 'none' | 'ws' | 'p2p_host' | 'p2p_guest' = 'none';
+
   private status: OnlineConnectionStatus = 'disconnected';
   private callbacks: OnlineClientCallbacks;
 
@@ -56,23 +89,41 @@ export class SnookerOnlineClient {
   }
 
   createRoom(playerName: string): void {
-    this.connectAndSend({ type: 'create_room', playerName: playerName.trim() || '房主' });
+    const cleanName = playerName.trim() || '房主';
+    const wsUrl = resolveWebSocketUrl();
+    if (wsUrl) {
+      this.connectWebSocket(wsUrl, { type: 'create_room', playerName: cleanName }, () => {
+        // Automatic fallback to Zero-Server P2P if local WS server isn't running!
+        this.startP2PHost(cleanName);
+      });
+    } else {
+      this.startP2PHost(cleanName);
+    }
   }
 
   joinRoom(roomCode: string, playerName: string): void {
     const code = roomCode.trim().toUpperCase();
+    const cleanName = playerName.trim() || '挑战者';
     const savedToken = this.loadStoredToken(code) ?? undefined;
-    this.connectAndSend({
-      type: 'join_room',
-      roomCode: code,
-      playerName: playerName.trim() || '挑战者',
-      reconnectToken: savedToken,
-    });
+    const wsUrl = resolveWebSocketUrl();
+
+    if (wsUrl) {
+      this.connectWebSocket(
+        wsUrl,
+        { type: 'join_room', roomCode: code, playerName: cleanName, reconnectToken: savedToken },
+        () => {
+          this.startP2PGuest(code, cleanName, savedToken);
+        },
+      );
+    } else {
+      this.startP2PGuest(code, cleanName, savedToken);
+    }
   }
 
   disconnect(): void {
     window.clearInterval(this.pingTimer);
     this.pingTimer = 0;
+
     if (this.ws) {
       this.ws.onopen = null;
       this.ws.onmessage = null;
@@ -81,6 +132,37 @@ export class SnookerOnlineClient {
       this.ws.close();
       this.ws = null;
     }
+
+    for (const conn of this.peerConns.values()) {
+      try {
+        conn.close();
+      } catch {
+        // ignore
+      }
+    }
+    this.peerConns.clear();
+
+    if (this.guestConn) {
+      try {
+        this.guestConn.close();
+      } catch {
+        // ignore
+      }
+      this.guestConn = null;
+    }
+
+    if (this.peer) {
+      try {
+        this.peer.destroy();
+      } catch {
+        // ignore
+      }
+      this.peer = null;
+    }
+
+    this.hostManager = null;
+    this.hostLocalTransport = null;
+    this.mode = 'none';
     this.roomCode = null;
     this.seat = null;
     this.setStatus('disconnected');
@@ -88,7 +170,7 @@ export class SnookerOnlineClient {
 
   sendAimUpdate(payload: LiveAimPayload): void {
     const now = performance.now();
-    if (now - this.lastAimSentMs < 65) return; // ~15 Hz throttle
+    if (now - this.lastAimSentMs < 65) return;
     this.lastAimSentMs = now;
     this.send({ type: 'aim_update', ...payload });
   }
@@ -121,16 +203,24 @@ export class SnookerOnlineClient {
     this.send({ type: 'request_rematch' });
   }
 
-  private connectAndSend(initialMsg: ClientMessage): void {
-    this.disconnect();
-    const url = resolveWebSocketUrl();
-    this.setStatus('connecting', `连接中 ${url}`);
+  // ==================== Mode 1: WebSocket Server ====================
 
+  private connectWebSocket(
+    url: string,
+    initialMsg: ClientMessage,
+    onInitialConnectFailure: () => void,
+  ): void {
+    this.disconnect();
+    this.mode = 'ws';
+    this.setStatus('connecting', '连接联机房间服务中...');
+
+    let opened = false;
     try {
       const ws = new WebSocket(url);
       this.ws = ws;
 
       ws.onopen = () => {
+        opened = true;
         this.setStatus('connected');
         this.send(initialMsg);
         this.pingTimer = window.setInterval(() => {
@@ -143,25 +233,191 @@ export class SnookerOnlineClient {
           const msg = JSON.parse(String(ev.data)) as ServerMessage;
           this.handleMessage(msg);
         } catch {
-          // ignore malformed frames
+          // ignore
         }
       };
 
       ws.onerror = () => {
-        this.setStatus('error', '无法连接联机服务器（请先启动 npm run server 或配置 VITE_WS_URL）');
+        if (!opened) {
+          ws.onclose = null;
+          ws.close();
+          this.ws = null;
+          onInitialConnectFailure();
+        } else {
+          this.setStatus('error', '联机连接异常断开');
+        }
       };
 
       ws.onclose = () => {
         window.clearInterval(this.pingTimer);
         this.pingTimer = 0;
-        if (this.status !== 'error') {
+        if (!opened) {
+          onInitialConnectFailure();
+        } else if (this.status !== 'error') {
           this.setStatus('disconnected', '连接已断开');
         }
       };
     } catch {
-      this.setStatus('error', 'WebSocket 初始化失败');
+      onInitialConnectFailure();
     }
   }
+
+  // ==================== Mode 2: Zero-Server PeerJS Host ====================
+
+  private startP2PHost(playerName: string): void {
+    this.disconnect();
+    this.mode = 'p2p_host';
+    this.setStatus('connecting', '正在创建免服务器 P2P 好友房...');
+
+    const mgr = new SnookerRoomManager();
+    this.hostManager = mgr;
+
+    let initialJoined: Extract<ServerMessage, { type: 'room_joined' }> | null = null;
+    const hostTransport: ClientTransport = {
+      id: 'local_host',
+      send: (msg: ServerMessage) => {
+        if (msg.type === 'room_joined' && !initialJoined) {
+          initialJoined = msg;
+          return;
+        }
+        // Async microtask keeps host UI event ordering identical to network clients
+        queueMicrotask(() => this.handleMessage(msg));
+      },
+    };
+    this.hostLocalTransport = hostTransport;
+    mgr.handleMessage(hostTransport, { type: 'create_room', playerName });
+
+    if (!initialJoined) {
+      this.setStatus('error', '创建本地房间失败');
+      return;
+    }
+
+    const joinedSnapshot = initialJoined as Extract<ServerMessage, { type: 'room_joined' }>;
+    const peerId = `${PEER_PREFIX}${joinedSnapshot.roomCode}`;
+
+    const peer = new Peer(peerId, {
+      config: { iceServers: ICE_SERVERS },
+    });
+    this.peer = peer;
+
+    peer.on('open', () => {
+      this.setStatus('connected');
+      this.handleMessage(joinedSnapshot);
+    });
+
+    peer.on('connection', (conn) => {
+      const clientId = `peer_${conn.peer}_${Date.now()}`;
+      this.peerConns.set(clientId, conn);
+
+      const remoteTransport: ClientTransport = {
+        id: clientId,
+        send: (msg: ServerMessage) => {
+          if (conn.open) {
+            conn.send(JSON.stringify(msg));
+          }
+        },
+      };
+
+      conn.on('data', (raw) => {
+        try {
+          const parsed = (
+            typeof raw === 'string' ? JSON.parse(raw) : raw
+          ) as ClientMessage;
+          mgr.handleMessage(remoteTransport, parsed);
+        } catch {
+          // ignore malformed payload
+        }
+      });
+
+      conn.on('close', () => {
+        this.peerConns.delete(clientId);
+        mgr.handleDisconnect(clientId);
+      });
+
+      conn.on('error', () => {
+        this.peerConns.delete(clientId);
+        mgr.handleDisconnect(clientId);
+      });
+    });
+
+    peer.on('error', (err) => {
+      this.setStatus('error', `P2P 建房失败：${err.message || err.type}`);
+    });
+  }
+
+  // ==================== Mode 3: Zero-Server PeerJS Guest ====================
+
+  private startP2PGuest(
+    roomCode: string,
+    playerName: string,
+    reconnectToken?: string,
+  ): void {
+    this.disconnect();
+    this.mode = 'p2p_guest';
+    this.setStatus('connecting', `正在连接房主房间 ${roomCode}...`);
+
+    const peer = new Peer({
+      config: { iceServers: ICE_SERVERS },
+    });
+    this.peer = peer;
+
+    peer.on('open', () => {
+      const hostPeerId = `${PEER_PREFIX}${roomCode}`;
+      const conn = peer.connect(hostPeerId, { reliable: true });
+      this.guestConn = conn;
+
+      const connectTimeout = window.setTimeout(() => {
+        if (!conn.open) {
+          this.setStatus(
+            'error',
+            `连接房间 ${roomCode} 超时（请确认房主页面仍处于打开状态，或让房主重新建房）`,
+          );
+        }
+      }, 12000);
+
+      conn.on('open', () => {
+        window.clearTimeout(connectTimeout);
+        this.setStatus('connected');
+        this.send({
+          type: 'join_room',
+          roomCode,
+          playerName,
+          reconnectToken,
+        });
+      });
+
+      conn.on('data', (raw) => {
+        try {
+          const msg = (
+            typeof raw === 'string' ? JSON.parse(raw) : raw
+          ) as ServerMessage;
+          this.handleMessage(msg);
+        } catch {
+          // ignore
+        }
+      });
+
+      conn.on('close', () => {
+        window.clearTimeout(connectTimeout);
+        this.setStatus('disconnected', '与房主的连接已断开');
+      });
+
+      conn.on('error', (err) => {
+        window.clearTimeout(connectTimeout);
+        this.setStatus('error', `连接房主失败：${err.message}`);
+      });
+    });
+
+    peer.on('error', (err) => {
+      if (err.type === 'peer-unavailable') {
+        this.setStatus('error', `未找到房间 ${roomCode}（可能房主已关闭页面）`);
+      } else {
+        this.setStatus('error', `P2P 连接异常：${err.message || err.type}`);
+      }
+    });
+  }
+
+  // ==================== Shared Message Dispatch ====================
 
   private handleMessage(msg: ServerMessage): void {
     switch (msg.type) {
@@ -189,8 +445,23 @@ export class SnookerOnlineClient {
   }
 
   private send(msg: ClientMessage): void {
-    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
-    this.ws.send(JSON.stringify(msg));
+    if (this.mode === 'ws') {
+      if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+        this.ws.send(JSON.stringify(msg));
+      }
+      return;
+    }
+    if (this.mode === 'p2p_host') {
+      if (this.hostManager && this.hostLocalTransport) {
+        this.hostManager.handleMessage(this.hostLocalTransport, msg);
+      }
+      return;
+    }
+    if (this.mode === 'p2p_guest') {
+      if (this.guestConn && this.guestConn.open) {
+        this.guestConn.send(JSON.stringify(msg));
+      }
+    }
   }
 
   private setStatus(status: OnlineConnectionStatus, detail?: string): void {
@@ -202,7 +473,7 @@ export class SnookerOnlineClient {
     try {
       sessionStorage.setItem(`${TOKEN_STORAGE_PREFIX}${code}`, token);
     } catch {
-      // ignore storage restriction
+      // ignore
     }
   }
 

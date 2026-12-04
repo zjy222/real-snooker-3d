@@ -1,4 +1,3 @@
-import { randomBytes } from 'node:crypto';
 import { BAULK_LINE_X, D_RADIUS } from '../src/core/constants';
 import type { IPhysicsEngine } from '../src/core/types';
 import type {
@@ -42,8 +41,14 @@ interface RoomState {
 const ROOM_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const IDLE_TTL_MS = 30 * 60 * 1000;
 
+function getRandomBytes(length: number): Uint8Array {
+  const bytes = new Uint8Array(length);
+  globalThis.crypto.getRandomValues(bytes);
+  return bytes;
+}
+
 function generateRoomCode(): string {
-  const bytes = randomBytes(6);
+  const bytes = getRandomBytes(6);
   let out = '';
   for (let i = 0; i < 6; i++) {
     out += ROOM_ALPHABET[bytes[i] % ROOM_ALPHABET.length];
@@ -52,7 +57,12 @@ function generateRoomCode(): string {
 }
 
 function generateToken(): string {
-  return randomBytes(16).toString('hex');
+  const bytes = getRandomBytes(16);
+  let hex = '';
+  for (let i = 0; i < bytes.length; i++) {
+    hex += bytes[i].toString(16).padStart(2, '0');
+  }
+  return hex;
 }
 
 function sanitizeName(raw: string, fallback: string): string {
