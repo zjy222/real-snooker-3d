@@ -142,12 +142,18 @@ export class BaselinePhysicsEngine implements IPhysicsEngine {
     const pz = b;
 
     // Torque impulse: L = r x (J * d_cue)
+    // Scale vertical-impulse lateral roll coupling by elevation so flat shots stay straight
+    // while elevated Swerve / Massé shots retain full curve.
     const Jx = J * dx;
     const Jy = J * dy;
     const Jz = J * dz;
+    const swerveScale =
+      alpha < 0.12
+        ? 0.18 * (alpha / 0.12)
+        : Math.min(1, 0.18 + 0.82 * ((alpha - 0.12) / 0.16));
 
-    const Lx = py * Jz - pz * Jy;
-    const Ly = pz * Jx - px * Jz;
+    const Lx = (-c * uy + a * ry * swerveScale) * Jz - pz * Jy;
+    const Ly = pz * Jx - (-c * ux + a * rx * swerveScale) * Jz;
     const Lz = px * Jy - py * Jx;
 
     // Slight vertical hop only on deliberate steep jump strokes (> ~30 deg, hard center-ish strike)

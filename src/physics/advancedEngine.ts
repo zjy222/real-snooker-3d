@@ -9,6 +9,7 @@ import { BaselinePhysicsEngine } from './baselineEngine';
 const TIME_EPS = 1e-10;
 const CLUSTER_WINDOW = 1e-6;
 const CONTACT_SLOP = 2e-8;
+const CLUSTER_BRIDGE_GAP = 0.00022; // 0.22 mm physical Hertzian contact compression reach
 const SPEED_EPS = 1e-7;
 const STOP_SPEED = 0.004;
 const STOP_SPIN = 0.15;
@@ -61,6 +62,7 @@ interface Contact {
   ty: number;
   spinArm: number;
   initialClosing: number;
+  eRest: number;
   reboundSpeed: number;
   mu: number;
   muVertical: number;
@@ -491,12 +493,21 @@ function contactFor(hit: SolidHit, table: TableGeometry, config: PhysicsConfig):
     : Math.max(Math.min(0.45, config.eJaw), config.eJaw - 0.04 * speed);
   const slip = vx * tx + vy * ty + radius * horizontal * (a.omega.z + (b?.ball.omega.z ?? 0)) +
     radius * nz * (-ty * (a.omega.x + (b?.ball.omega.x ?? 0)) + tx * (a.omega.y + (b?.ball.omega.y ?? 0)));
-  // Slip speed makes ball-ball throw strongest on slow cuts. The normal-speed
-  // term tempers the high-speed end without changing the zero-slip gearing point.
-  const mu = hit.kind === 'pair' ? config.muBallBall * (0.36 + 1.12 / (1 + Math.abs(slip) / 0.40 + speed / 2.4))
-    : config.muCushion * (hit.kind === 'jaw' ? 0.9 : 1);
+  // Slip speed makes ball-ball throw strongest on slow cuts. On cushions/jaws, rubber
+  // pocket-bite & spin-grab activate cleanly beyond a micro-spin deadzone (keeping
+  // 0..0.28 spinRatio at flat muCushion while giving authentic Check Side braking).
+  let mu: number;
+  if (hit.kind === 'pair') {
+    mu = config.muBallBall * (0.36 + 1.12 / (1 + Math.abs(slip) / 0.40 + speed / 2.4));
+  } else {
+    const spinSpeed = Math.abs(radius * a.omega.z);
+    const spinRatio = spinSpeed / (speed + 0.35);
+    const excessSpin = Math.max(0, spinRatio - 0.28);
+    const spinBite = 0.23 * Math.tanh(excessSpin * 0.95);
+    mu = (config.muCushion + spinBite) * (hit.kind === 'jaw' ? 0.9 : 1);
+  }
   const muVertical = hit.kind === 'pair' ? 0 : hit.kind === 'cushion' ? 0.28 : 0.22;
-  return { hit, b, nx, ny, nz, tx, ty, spinArm: horizontal, initialClosing: closing,
+  return { hit, b, nx, ny, nz, tx, ty, spinArm: horizontal, initialClosing: closing, eRest: e,
     reboundSpeed: e * speed, mu, muVertical, normalImpulse: 0, tangentImpulse: 0,
     verticalImpulse: 0, penetration, position };
 }
@@ -508,7 +519,7 @@ function collectContacts(hits: readonly Hit[], first: number, bodies: readonly B
   const surfaces = new Set<string>();
   const queued = new Set<Body>();
   const queue: Body[] = [];
-  const touchDistance = 2 * table.ballRadius + CONTACT_SLOP;
+  const touchDistance = 2 * table.ballRadius + CLUSTER_BRIDGE_GAP;
   const add = (hit: SolidHit): void => {
     if (hit.kind === 'pair') {
       const key = hit.a.index * bodies.length + hit.b.index;
@@ -586,6 +597,247 @@ function accumulate(body: SolverBody, contact: Contact, normal: number, tangent:
   body.dw.z -= spin * contact.spinArm;
 }
 
+function applyPassivityAndPenetration(
+  members: readonly SolverBody[],
+  contacts: readonly Contact[],
+  radius: number,
+): void {
+  // In a constrained cluster Newton restitution targets can conflict. Scale the
+  // whole resulting impulse vector to the passive kinetic-energy bound if needed.
+  const inertia = 0.4 * radius * radius;
+  let linear = 0;
+  let quadratic = 0;
+  for (const { ball, beforeV, beforeW, dv, dw } of members) {
+    dv.x = ball.vel.x - beforeV.x;
+    dv.y = ball.vel.y - beforeV.y;
+    dv.z = ball.vel.z - beforeV.z;
+    dw.x = ball.omega.x - beforeW.x;
+    dw.y = ball.omega.y - beforeW.y;
+    dw.z = ball.omega.z - beforeW.z;
+    linear += 2 * (beforeV.x * dv.x + beforeV.y * dv.y + beforeV.z * dv.z +
+      inertia * (beforeW.x * dw.x + beforeW.y * dw.y + beforeW.z * dw.z));
+    quadratic += dv.x * dv.x + dv.y * dv.y + dv.z * dv.z + inertia * (dw.x * dw.x + dw.y * dw.y + dw.z * dw.z);
+  }
+  if (linear + quadratic > 1e-12 && quadratic > 0) {
+    const scale = Math.max(0, -linear / quadratic);
+    for (const { ball, beforeV, beforeW, dv, dw } of members) {
+      ball.vel = { x: beforeV.x + scale * dv.x, y: beforeV.y + scale * dv.y, z: beforeV.z + scale * dv.z };
+      ball.omega = { x: beforeW.x + scale * dw.x, y: beforeW.y + scale * dw.y, z: beforeW.z + scale * dw.z };
+    }
+    for (const contact of contacts) contact.normalImpulse *= scale;
+  }
+
+  for (const contact of contacts) {
+    if (contact.penetration <= CONTACT_SLOP) continue;
+    const shift = (contact.penetration - CONTACT_SLOP) * (contact.b ? 0.5 : 1);
+    const { pos } = contact.hit.a.ball;
+    pos.x -= shift * contact.nx;
+    pos.y -= shift * contact.ny;
+    pos.z -= shift * contact.nz;
+    if (contact.b) {
+      const other = contact.b.ball.pos;
+      other.x += shift * contact.nx;
+      other.y += shift * contact.ny;
+      other.z += shift * contact.nz;
+    }
+  }
+}
+
+/**
+ * 3D Velocity-Verlet Hertzian compression-wave solver (delta^(3/2)) with simultaneous
+ * Jacobi Coulomb friction for multi-ball / pack clusters. Eliminates both Newton's-cradle
+ * dead packs and e=0 welded-block bounces.
+ */
+function solveHertzWaveCluster(
+  contacts: readonly Contact[],
+  members: readonly SolverBody[],
+  byBody: ReadonlyMap<Body, SolverBody>,
+  radius: number,
+): void {
+  let vScale = 0;
+  for (const c of contacts) {
+    if (c.initialClosing > vScale) vScale = c.initialClosing;
+  }
+  if (vScale <= SPEED_EPS) return;
+
+  const uniqueBodies = [...byBody.keys()].sort((a, b) => a.index - b.index);
+  const bodyIdx = new Map<Body, number>();
+  uniqueBodies.forEach((b, idx) => bodyIdx.set(b, idx));
+
+  const n = uniqueBodies.length;
+  const kAcc = 3.8e9; // Hertzian contact stiffness / m_ball for 52.5mm phenolic spheres
+  const tauContact = 2.87 * Math.pow(kAcc * kAcc * vScale, -0.2);
+  const dt = tauContact / 48;
+  const maxSteps = 480;
+  const spinScale = 2.5 / radius;
+
+  const dx = new Float64Array(n);
+  const dy = new Float64Array(n);
+  const dz = new Float64Array(n);
+  const ax = new Float64Array(n);
+  const ay = new Float64Array(n);
+  const az = new Float64Array(n);
+  const dvx = new Float64Array(n);
+  const dvy = new Float64Array(n);
+  const dvz = new Float64Array(n);
+  const dwx = new Float64Array(n);
+  const dwy = new Float64Array(n);
+  const dwz = new Float64Array(n);
+
+  const count = contacts.length;
+  const iaArr = new Int32Array(count);
+  const ibArr = new Int32Array(count);
+  const gap0 = new Float64Array(count);
+  const e2 = new Float64Array(count);
+  const accImp = new Float64Array(count);
+  const prevImp = new Float64Array(count);
+
+  for (let k = 0; k < count; k++) {
+    const c = contacts[k];
+    iaArr[k] = bodyIdx.get(c.hit.a)!;
+    ibArr[k] = c.b ? bodyIdx.get(c.b)! : -1;
+    gap0[k] = Math.max(0, -c.penetration);
+    const e = c.initialClosing > SPEED_EPS ? c.reboundSpeed / c.initialClosing : c.eRest;
+    e2[k] = e * e;
+    c.normalImpulse = 0;
+  }
+
+  const evalNormals = (): number => {
+    ax.fill(0);
+    ay.fill(0);
+    az.fill(0);
+    let active = 0;
+    for (let k = 0; k < count; k++) {
+      const c = contacts[k];
+      const ia = iaArr[k];
+      const ib = ibArr[k];
+      const relDisp =
+        ((ib >= 0 ? dx[ib] : 0) - dx[ia]) * c.nx +
+        ((ib >= 0 ? dy[ib] : 0) - dy[ia]) * c.ny +
+        ((ib >= 0 ? dz[ib] : 0) - dz[ia]) * c.nz;
+      const delta = -gap0[k] - relDisp;
+      if (delta > 0) {
+        active++;
+        const ba = uniqueBodies[ia].ball;
+        const bb = ib >= 0 ? uniqueBodies[ib].ball : null;
+        const rvx = ba.vel.x - (bb ? bb.vel.x : 0);
+        const rvy = ba.vel.y - (bb ? bb.vel.y : 0);
+        const rvz = ba.vel.z - (bb ? bb.vel.z : 0);
+        const closing = rvx * c.nx + rvy * c.ny + rvz * c.nz;
+        const fAcc = (closing >= 0 ? kAcc : kAcc * e2[k]) * delta * Math.sqrt(delta);
+        accImp[k] += fAcc;
+        ax[ia] -= fAcc * c.nx;
+        ay[ia] -= fAcc * c.ny;
+        az[ia] -= fAcc * c.nz;
+        if (ib >= 0) {
+          ax[ib] += fAcc * c.nx;
+          ay[ib] += fAcc * c.ny;
+          az[ib] += fAcc * c.nz;
+        }
+      }
+    }
+    return active;
+  };
+
+  evalNormals();
+  accImp.fill(0);
+
+  let hadActive = false;
+  for (let step = 0; step < maxSteps; step++) {
+    for (let i = 0; i < n; i++) {
+      const v = uniqueBodies[i].ball.vel;
+      dx[i] += v.x * dt + 0.5 * ax[i] * dt * dt;
+      dy[i] += v.y * dt + 0.5 * ay[i] * dt * dt;
+      dz[i] += v.z * dt + 0.5 * az[i] * dt * dt;
+      v.x += 0.5 * ax[i] * dt;
+      v.y += 0.5 * ay[i] * dt;
+      v.z += 0.5 * az[i] * dt;
+    }
+
+    prevImp.set(accImp);
+    const active = evalNormals();
+
+    for (let i = 0; i < n; i++) {
+      const v = uniqueBodies[i].ball.vel;
+      v.x += 0.5 * ax[i] * dt;
+      v.y += 0.5 * ay[i] * dt;
+      v.z += 0.5 * az[i] * dt;
+    }
+
+    // Simultaneous Jacobi tangential & vertical cushion friction bounded by incremental normal impulse
+    dvx.fill(0);
+    dvy.fill(0);
+    dvz.fill(0);
+    dwx.fill(0);
+    dwy.fill(0);
+    dwz.fill(0);
+
+    for (let k = 0; k < count; k++) {
+      const dn = (accImp[k] - prevImp[k]) * dt;
+      if (dn <= 0) continue;
+      const c = contacts[k];
+      c.normalImpulse += dn;
+
+      const ia = iaArr[k];
+      const ib = ibArr[k];
+      const ba = uniqueBodies[ia].ball;
+      const bb = ib >= 0 ? uniqueBodies[ib].ball : null;
+      const massFactor = bb ? 2 : 1;
+
+      const rvx = ba.vel.x - (bb ? bb.vel.x : 0);
+      const rvy = ba.vel.y - (bb ? bb.vel.y : 0);
+      const slip =
+        rvx * c.tx +
+        rvy * c.ty +
+        radius *
+          (c.spinArm * (ba.omega.z + (bb ? bb.omega.z : 0)) +
+            c.nz *
+              (c.tx * (ba.omega.y + (bb ? bb.omega.y : 0)) -
+                c.ty * (ba.omega.x + (bb ? bb.omega.x : 0))));
+      const maxJt = c.mu * dn;
+      const jt = Math.max(-maxJt, Math.min(maxJt, slip / (3.5 * massFactor)));
+
+      dvx[ia] -= jt * c.tx;
+      dvy[ia] -= jt * c.ty;
+      const spinImp = jt * spinScale;
+      dwx[ia] += spinImp * c.nz * c.ty;
+      dwy[ia] -= spinImp * c.nz * c.tx;
+      dwz[ia] -= spinImp * c.spinArm;
+
+      if (ib >= 0) {
+        dvx[ib] += jt * c.tx;
+        dvy[ib] += jt * c.ty;
+        dwx[ib] += spinImp * c.nz * c.ty;
+        dwy[ib] -= spinImp * c.nz * c.tx;
+        dwz[ib] -= spinImp * c.spinArm;
+      }
+
+      if (c.muVertical > 0) {
+        const maxVert = c.muVertical * dn;
+        const pitchSlip = radius * (c.tx * ba.omega.x + c.ty * ba.omega.y);
+        const jVert = Math.max(-maxVert, Math.min(maxVert, pitchSlip / 2.5));
+        dwx[ia] -= jVert * spinScale * c.tx;
+        dwy[ia] -= jVert * spinScale * c.ty;
+      }
+    }
+
+    for (let i = 0; i < n; i++) {
+      const b = uniqueBodies[i].ball;
+      b.vel.x += dvx[i];
+      b.vel.y += dvy[i];
+      b.vel.z += dvz[i];
+      b.omega.x += dwx[i];
+      b.omega.y += dwy[i];
+      b.omega.z += dwz[i];
+    }
+
+    if (active > 0) hadActive = true;
+    else if (hadActive && step > 16) break;
+  }
+
+  applyPassivityAndPenetration(members, contacts, radius);
+}
+
 function solveCluster(contacts: readonly Contact[], radius: number): void {
   const byBody = new Map<Body, SolverBody>();
   const use = (body: Body): SolverBody => {
@@ -600,11 +852,16 @@ function solveCluster(contacts: readonly Contact[], radius: number): void {
   };
   const constraints = contacts.map((contact) => ({ contact, a: use(contact.hit.a), b: contact.b ? use(contact.b) : null }));
   const members = [...byBody.values()];
+
+  if (contacts.length >= 2) {
+    solveHertzWaveCluster(contacts, members, byBody, radius);
+    return;
+  }
+
   const relaxation = Math.min(1, 1.65 / Math.max(...members.map((body) => body.degree)));
   const spinScale = 2.5 / radius;
 
-  // Jacobi iteration: every constraint sees the same pre-iteration velocities.
-  // The projection bounds friction by the accumulated compressive impulse.
+  // Jacobi iteration for exact single 2-ball / 1-cushion contact
   for (let iteration = 0; iteration < MAX_CLUSTER_ITERATIONS; iteration++) {
     let largestChange = 0;
     for (const { contact, a, b } of constraints) {
@@ -653,45 +910,7 @@ function solveCluster(contacts: readonly Contact[], radius: number): void {
     if (largestChange < 1e-9) break;
   }
 
-  // In a constrained cluster Newton restitution targets can conflict. Scale the
-  // whole resulting impulse vector to the passive kinetic-energy bound if needed.
-  const inertia = 0.4 * radius * radius;
-  let linear = 0;
-  let quadratic = 0;
-  for (const { ball, beforeV, beforeW, dv, dw } of members) {
-    dv.x = ball.vel.x - beforeV.x;
-    dv.y = ball.vel.y - beforeV.y;
-    dv.z = ball.vel.z - beforeV.z;
-    dw.x = ball.omega.x - beforeW.x;
-    dw.y = ball.omega.y - beforeW.y;
-    dw.z = ball.omega.z - beforeW.z;
-    linear += 2 * (beforeV.x * dv.x + beforeV.y * dv.y + beforeV.z * dv.z +
-      inertia * (beforeW.x * dw.x + beforeW.y * dw.y + beforeW.z * dw.z));
-    quadratic += dv.x * dv.x + dv.y * dv.y + dv.z * dv.z + inertia * (dw.x * dw.x + dw.y * dw.y + dw.z * dw.z);
-  }
-  if (linear + quadratic > 1e-12 && quadratic > 0) {
-    const scale = Math.max(0, -linear / quadratic);
-    for (const { ball, beforeV, beforeW, dv, dw } of members) {
-      ball.vel = { x: beforeV.x + scale * dv.x, y: beforeV.y + scale * dv.y, z: beforeV.z + scale * dv.z };
-      ball.omega = { x: beforeW.x + scale * dw.x, y: beforeW.y + scale * dw.y, z: beforeW.z + scale * dw.z };
-    }
-    for (const contact of contacts) contact.normalImpulse *= scale;
-  }
-
-  for (const contact of contacts) {
-    if (contact.penetration <= CONTACT_SLOP) continue;
-    const shift = (contact.penetration - CONTACT_SLOP) * (contact.b ? 0.5 : 1);
-    const { pos } = contact.hit.a.ball;
-    pos.x -= shift * contact.nx;
-    pos.y -= shift * contact.ny;
-    pos.z -= shift * contact.nz;
-    if (contact.b) {
-      const other = contact.b.ball.pos;
-      other.x += shift * contact.nx;
-      other.y += shift * contact.ny;
-      other.z += shift * contact.nz;
-    }
-  }
+  applyPassivityAndPenetration(members, contacts, radius);
 }
 
 function solveContacts(contacts: readonly Contact[], radius: number): void {

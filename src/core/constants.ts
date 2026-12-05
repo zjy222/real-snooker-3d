@@ -211,7 +211,7 @@ export const DEFAULT_PHYSICS_CONFIG: PhysicsConfig = {
   muRoll: 0.0165,
   spinDecayZ: 10.0,
   napBias: 0.0014,
-  eBallBall: 0.95,
+  eBallBall: 0.955,
   muBallBall: 0.042,
   eCushion: 0.62,
   muCushion: 0.115,
@@ -288,8 +288,8 @@ export function createStandardRack(): BallState[] {
     balls.push(makeBall(c, c, SPOTS[c].x, SPOTS[c].y));
   }
 
-  // 15 Red balls triangle behind pink spot
-  const gap = 0.0004;
+  // 15 Red balls triangle behind pink spot (30 µm micro-gap: non-overlapping yet engages Hertzian pack wave)
+  const gap = 0.00003;
   const apexX = SPOTS.pink.x + BALL_DIAMETER + 0.0025;
   const rowDx = Math.sqrt(3) * BALL_RADIUS + gap;
   const colDy = BALL_DIAMETER + gap;

@@ -23,9 +23,9 @@ interface MotionSample {
 }
 
 const GEAR_SCALE: Record<PowerGear, number> = {
-  soft: 0.55,
+  soft: 0.52,
   normal: 1.0,
-  power: 1.38,
+  power: 1.42,
 };
 
 /**
@@ -44,7 +44,7 @@ export class MouseStrokeController {
   aimPitch = 0.22; // radians above horizontal (0.05 low chin-on-cue .. 1.25 high standing)
   private targetAimPitch = 0.22;
   aimDistance = 1.22; // meters from cue ball center
-  elevation = 0.04; // natural cue elevation (~2.3 deg)
+  elevation = 0.028; // natural pro level cue elevation (~1.6 deg)
   tipOffsetX = 0;
   tipOffsetY = 0;
   chalkLevel = 1.0;
@@ -441,7 +441,7 @@ export class MouseStrokeController {
     this.liveSpeedMs = this.mapForwardSpeedToCueSpeed(forwardPxPerMs);
 
     if (prevPullback > 0 && this.cuePullback <= 0 && this.maxBackswingInStroke >= 0.032) {
-      const cueSpeed = Math.max(0.14, Math.min(5.4, this.liveSpeedMs));
+      const cueSpeed = Math.max(0.14, Math.min(7.2, this.liveSpeedMs));
       const lateralErrorRad = this.proStraightness
         ? Math.max(-0.045, Math.min(0.045, lateralRatio * 0.045))
         : 0;
@@ -460,8 +460,8 @@ export class MouseStrokeController {
         lateralErrorRad,
       };
 
-      const spinLoad = Math.hypot(this.tipOffsetX, this.tipOffsetY) / BALL_RADIUS;
-      this.chalkLevel = Math.max(0.15, this.chalkLevel - (0.04 + 0.1 * spinLoad));
+      // Pro auto-chalk between shots so spin shots never silently miscue mid-break
+      this.chalkLevel = 1.0;
 
       this.cancelStroke();
       this.onFireShot(shot);
@@ -472,12 +472,15 @@ export class MouseStrokeController {
     if (this.samples.length === 0) {
       return { forwardPxPerMs: 0, lateralRatio: 0 };
     }
-    // Walk backward from the latest sample to measure ONLY the contiguous forward delivery burst
-    // (so pausing cleanly after backswing never divides down your true forward cue speed!)
+    // Walk backward from the latest sample to measure BOTH the forward delivery burst
+    // and peak 20ms impact-window speed right before contact (avoids batched-event deceleration)
     const lastIdx = this.samples.length - 1;
+    const latestT = this.samples[lastIdx].t;
     let firstForwardIdx = lastIdx;
     let forwardPx = 0;
     let lateralPx = 0;
+    let peakWinPx = 0;
+    let firstPeakIdx = lastIdx;
 
     for (let i = lastIdx; i >= 0; i--) {
       const s = this.samples[i];
@@ -486,6 +489,10 @@ export class MouseStrokeController {
         forwardPx += -s.dy;
         lateralPx += s.dx;
         firstForwardIdx = i;
+        if (latestT - s.t <= 22) {
+          peakWinPx += -s.dy;
+          firstPeakIdx = i;
+        }
       }
     }
 
@@ -493,10 +500,18 @@ export class MouseStrokeController {
       return { forwardPxPerMs: 0, lateralRatio: 0 };
     }
 
-    // Use the sample immediately before the forward burst (if available) as start timestamp
     const startIdx = Math.max(0, firstForwardIdx - 1);
-    const dt = Math.max(8, this.samples[lastIdx].t - this.samples[startIdx].t);
-    const forwardPxPerMs = forwardPx / dt;
+    const dt = Math.max(8, latestT - this.samples[startIdx].t);
+    const burstPxPerMs = forwardPx / dt;
+
+    let peakWindowPxPerMs = 0;
+    if (peakWinPx > 0.5) {
+      const peakStartIdx = Math.max(0, firstPeakIdx - 1);
+      const peakDt = Math.max(6, latestT - this.samples[peakStartIdx].t);
+      peakWindowPxPerMs = peakWinPx / peakDt;
+    }
+
+    const forwardPxPerMs = Math.max(burstPxPerMs, peakWindowPxPerMs * 0.92);
     const lateralRatio = forwardPx > 4 ? lateralPx / forwardPx : 0;
     return { forwardPxPerMs, lateralRatio };
   }
@@ -504,8 +519,8 @@ export class MouseStrokeController {
   private mapForwardSpeedToCueSpeed(pxPerMs: number): number {
     if (pxPerMs <= 0.01) return 0;
     const gear = GEAR_SCALE[this.powerGear] * this.powerSensitivity;
-    const backswingBonus = 0.82 + Math.min(0.48, this.maxBackswingInStroke * 1.4);
-    const raw = (0.12 + 0.80 * Math.pow(pxPerMs, 1.0)) * gear * backswingBonus;
-    return Math.min(5.4, raw);
+    const backswingBonus = 0.85 + Math.min(0.62, this.maxBackswingInStroke * 1.75);
+    const raw = (0.14 + 1.08 * Math.pow(pxPerMs, 1.08)) * gear * backswingBonus;
+    return Math.min(7.2, raw);
   }
 }

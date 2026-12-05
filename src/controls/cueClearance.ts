@@ -24,7 +24,7 @@ export function computeCueClearance(
 ): CueClearanceInfo {
   const cue = balls.find((b) => b.id === 'cue' && b.status === 'on_table');
   if (!cue) {
-    return { minElevation: 0.035, obstructedBy: 'none', restType: 'none' };
+    return { minElevation: 0.028, obstructedBy: 'none', restType: 'none' };
   }
 
   const ux = Math.cos(aimAngle);
@@ -35,7 +35,7 @@ export function computeCueClearance(
 
   const tipZ = BALL_RADIUS + tipOffsetY;
   const shaftRadius = 0.0055;
-  let minElev = 0.035; // ~2 deg natural stance
+  let minElev = 0.028; // ~1.6 deg natural pro bridge
   let obstructedBy: 'none' | 'ball' | 'cushion' = 'none';
 
   // 1. Check obstructing balls behind cue ball

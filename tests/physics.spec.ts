@@ -380,4 +380,91 @@ describe('Sprint 2 continuous physics', () => {
     const maxCueZ = Math.max(...res.frames.map((f) => f.balls.find((b) => b.id === 'cue')!.pos.z));
     expect(maxCueZ).toBeLessThanOrEqual(BALL_RADIUS + 1e-4);
   });
+
+  it('disperses the 15-red pack realistically via Hertzian wave propagation without eating speed', () => {
+    const rack = createStandardRack().filter((b) => b.color === 'cue' || b.color === 'red');
+    rack[0].pos = { x: 0.55, y: 0, z: BALL_RADIUS };
+    const red1 = rack.find((b) => b.id === 'red_1')!;
+    const aimAngle = Math.atan2(red1.pos.y - rack[0].pos.y, red1.pos.x - rack[0].pos.x);
+    const res = defaultPhysicsEngine.simulateShot(
+      rack,
+      makeShot({ aimAngle, elevation: 0.028, cueSpeed: 5.2, tipOffsetX: 0, tipOffsetY: 0 }),
+    );
+
+    const hitT = res.events.find((e) => e.type === 'ball_ball')?.time ?? 0;
+    const preFrame = res.frames.filter((f) => f.time < hitT).pop()!;
+    const postFrame = res.frames.find((f) => f.time > hitT)!;
+    const ke = (ballsToSum: typeof preFrame.balls) =>
+      ballsToSum.reduce(
+        (sum, b) =>
+          b.status === 'on_table'
+            ? sum +
+              b.vel.x ** 2 +
+              b.vel.y ** 2 +
+              b.vel.z ** 2 +
+              0.4 * BALL_RADIUS ** 2 * (b.omega.x ** 2 + b.omega.y ** 2 + b.omega.z ** 2)
+            : sum,
+        0,
+      );
+
+    expect(ke(postFrame.balls) / ke(preFrame.balls)).toBeGreaterThan(0.75);
+    const redsMoved = res.finalBalls.filter((b, idx) => {
+      if (b.color !== 'red') return false;
+      const orig = rack[idx];
+      return Math.hypot(b.pos.x - orig.pos.x, b.pos.y - orig.pos.y) > 0.1;
+    }).length;
+    expect(redsMoved).toBeGreaterThanOrEqual(10);
+  });
+
+  it('produces authentic Running Side widening and Check Side braking on a 45-degree cushion bounce', () => {
+    const measureOutDeg = (tipXNorm: number) => {
+      const balls = [ball('cue', 'cue', 0, 0.2)];
+      const res = defaultPhysicsEngine.simulateShot(
+        balls,
+        makeShot({
+          aimAngle: Math.PI / 4,
+          elevation: 0.028,
+          cueSpeed: 2.4,
+          tipOffsetX: tipXNorm * BALL_RADIUS,
+        }),
+      );
+      const hitT = res.events.find((e) => e.type === 'ball_cushion')?.time ?? 0;
+      const fPost = res.frames.find((f) => f.time >= hitT + 0.02)!.balls[0];
+      return Math.atan2(-fPost.vel.y, fPost.vel.x) * (180 / Math.PI);
+    };
+
+    const runningDeg = measureOutDeg(0.5);
+    const plainDeg = measureOutDeg(0);
+    const checkDeg = measureOutDeg(-0.5);
+    expect(runningDeg).toBeLessThan(30);
+    expect(plainDeg).toBeGreaterThan(30);
+    expect(plainDeg).toBeLessThan(38);
+    expect(checkDeg).toBeGreaterThan(43);
+    expect(checkDeg - plainDeg).toBeGreaterThan(9);
+  });
+
+  it('keeps level-cue side-spin shots straight over 2m while preserving elevated swerve curve', () => {
+    const levelRes = defaultPhysicsEngine.simulateShot(
+      [ball('cue', 'cue', -1.2, 0)],
+      makeShot({
+        aimAngle: 0,
+        elevation: 0.028,
+        cueSpeed: 2.6,
+        tipOffsetX: 0.5 * BALL_RADIUS,
+      }),
+    );
+    const at2m = levelRes.frames.find((f) => f.balls[0].pos.x >= 0.8)!.balls[0];
+    expect(Math.abs(at2m.pos.y)).toBeLessThan(0.018);
+
+    const swerveRes = defaultPhysicsEngine.simulateShot(
+      [ball('cue', 'cue', -0.8, 0)],
+      makeShot({
+        aimAngle: 0,
+        elevation: 0.45,
+        cueSpeed: 1.8,
+        tipOffsetX: 0.5 * BALL_RADIUS,
+      }),
+    );
+    expect(Math.abs(swerveRes.finalBalls[0].pos.y)).toBeGreaterThan(0.04);
+  });
 });

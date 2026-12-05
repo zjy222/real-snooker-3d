@@ -1731,7 +1731,7 @@ class SnookerApp {
     this.elStrokeFilament.classList.toggle('active', readout.isStroking && !this.isPlayingShot);
     if (readout.isStroking) {
       this.elFilamentText.textContent = `拉杆 ${(Math.max(0, readout.cuePullback) * 100).toFixed(1)} cm · ${readout.liveSpeedMs.toFixed(2)} m/s`;
-      this.elMeterFill.style.width = `${Math.min(100, (readout.liveSpeedMs / 4.6) * 100)}%`;
+      this.elMeterFill.style.width = `${Math.min(100, (readout.liveSpeedMs / 6.8) * 100)}%`;
     }
     this.syncGearButton();
   };
