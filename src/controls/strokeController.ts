@@ -58,6 +58,8 @@ export class MouseStrokeController {
   private isSelectingTip = false;
   private isShiftDown = false;
   private keysHeld = new Set<string>();
+  private rawTipNx = 0;
+  private rawTipNy = 0;
   private cuePullback = 0.025;
   private maxBackswingInStroke = 0.025;
   private cueLateralOffset = 0;
@@ -156,8 +158,12 @@ export class MouseStrokeController {
   setTipNormalized(nx: number, ny: number): void {
     const r = Math.hypot(nx, ny);
     const clamped = r > 0.85 ? 0.85 / r : 1;
-    this.tipOffsetX = nx * clamped * BALL_RADIUS;
-    this.tipOffsetY = ny * clamped * BALL_RADIUS;
+    const physNx = nx * clamped;
+    const physNy = ny * clamped;
+    this.tipOffsetX = physNx * BALL_RADIUS;
+    this.tipOffsetY = physNy * BALL_RADIUS;
+    this.rawTipNx = this.invertCurveHorizontal(physNx);
+    this.rawTipNy = physNy;
   }
 
   getTipNormalized(): { nx: number; ny: number } {
@@ -170,6 +176,30 @@ export class MouseStrokeController {
   resetTipCenter(): void {
     this.tipOffsetX = 0;
     this.tipOffsetY = 0;
+    this.rawTipNx = 0;
+    this.rawTipNy = 0;
+  }
+
+  /** Center-gentle, outer-steep horizontal English response curve inside the 0.85 radius disk */
+  private curveHorizontal(rawNx: number): number {
+    const maxR = 0.85;
+    const u = Math.max(-1, Math.min(1, rawNx / maxR));
+    const au = Math.abs(u);
+    return Math.sign(u) * maxR * (0.38 * au + 0.62 * Math.pow(au, 2.2));
+  }
+
+  private invertCurveHorizontal(physNx: number): number {
+    const maxR = 0.85;
+    const sign = Math.sign(physNx);
+    const target = Math.min(maxR, Math.abs(physNx));
+    let lo = 0;
+    let hi = maxR;
+    for (let i = 0; i < 14; i++) {
+      const mid = (lo + hi) * 0.5;
+      if (Math.abs(this.curveHorizontal(mid)) < target) lo = mid;
+      else hi = mid;
+    }
+    return sign * (lo + hi) * 0.5;
   }
 
   private bindEvents(): void {
@@ -324,9 +354,21 @@ export class MouseStrokeController {
   }
 
   private handleTipSelectMove(dx: number, dy: number): void {
-    const sens = this.isShiftDown ? 0.002 : 0.0068;
-    const { nx, ny } = this.getTipNormalized();
-    this.setTipNormalized(nx + dx * sens, ny - dy * sens);
+    const sensX = this.isShiftDown ? 0.0014 : 0.0046;
+    const sensY = this.isShiftDown ? 0.0018 : 0.0060;
+    const nextRawX = this.rawTipNx + dx * sensX;
+    const nextRawY = this.rawTipNy - dy * sensY;
+    const rawR = Math.hypot(nextRawX, nextRawY);
+    const rawClamp = rawR > 0.85 ? 0.85 / rawR : 1;
+    this.rawTipNx = nextRawX * rawClamp;
+    this.rawTipNy = nextRawY * rawClamp;
+
+    const physNx = this.curveHorizontal(this.rawTipNx);
+    const physNy = this.rawTipNy;
+    const physR = Math.hypot(physNx, physNy);
+    const physClamp = physR > 0.85 ? 0.85 / physR : 1;
+    this.tipOffsetX = physNx * physClamp * BALL_RADIUS;
+    this.tipOffsetY = physNy * physClamp * BALL_RADIUS;
   }
 
   private beginStroke(): void {

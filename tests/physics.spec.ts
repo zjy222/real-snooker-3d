@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { computeCueClearance } from '../src/controls/cueClearance';
 import {
   BALL_POINTS,
   BALL_RADIUS,
@@ -300,5 +301,83 @@ describe('Sprint 2 continuous physics', () => {
     expect(nap.pos.x).toBeGreaterThan(0.001);
     expect(nap.pos.x).toBeLessThan(0.015);
     expect(nap.vel).toEqual({ x: 0, y: 0, z: 0 });
+  });
+
+  it('tames micro-English cushion throw while preserving strong side-spin bite', () => {
+    expect(defaultPhysicsEngine.config.squirtFactor).toBeGreaterThanOrEqual(0.006);
+    expect(defaultPhysicsEngine.config.squirtFactor).toBeLessThanOrEqual(0.009);
+    expect(defaultPhysicsEngine.config.muCushion).toBeGreaterThanOrEqual(0.10);
+    expect(defaultPhysicsEngine.config.muCushion).toBeLessThanOrEqual(0.12);
+
+    const squirtImpact = defaultPhysicsEngine.computeCueImpact(
+      makeShot({ aimAngle: 0, cueSpeed: 2.0, tipOffsetX: 0.25 * BALL_RADIUS }),
+    );
+    const squirtDeg = Math.abs(Math.atan2(squirtImpact.vel.y, squirtImpact.vel.x)) * (180 / Math.PI);
+    expect(squirtDeg).toBeLessThan(0.15);
+
+    const balls = [ball('cue', 'cue', 0.9, 0)];
+    const microSide = defaultPhysicsEngine.simulateShot(
+      balls,
+      makeShot({ aimAngle: 0, cueSpeed: 2.0, tipOffsetX: 0.12 * BALL_RADIUS }),
+    );
+    const strongSide = defaultPhysicsEngine.simulateShot(
+      balls,
+      makeShot({ aimAngle: 0, cueSpeed: 2.0, tipOffsetX: 0.50 * BALL_RADIUS }),
+    );
+    const microY = Math.abs(microSide.finalBalls[0].pos.y);
+    const strongY = Math.abs(strongSide.finalBalls[0].pos.y);
+    expect(microY).toBeLessThan(0.16);
+    expect(strongY).toBeGreaterThan(0.22);
+    expect(strongY).toBeGreaterThan(2.5 * microY);
+  });
+
+  it('returns cleanly past the middle line on a firm topspin break-off off two cushions', () => {
+    const rack = createStandardRack();
+    const cue = rack[0];
+    const reds = rack.filter((b) => b.color === 'red');
+    const cornerRed = reds.reduce((best, b) => (b.pos.y < best.pos.y ? b : best), reds[0]);
+    const dx = cornerRed.pos.x - cue.pos.x;
+    const dy = cornerRed.pos.y - cue.pos.y;
+    const dist = Math.hypot(dx, dy);
+    const aimAngle = Math.atan2(dy, dx) - Math.asin((0.84 * 2 * BALL_RADIUS) / dist);
+    const res = defaultPhysicsEngine.simulateShot(
+      rack,
+      makeShot({
+        aimAngle,
+        cueSpeed: 3.6,
+        tipOffsetX: 0,
+        tipOffsetY: 0.35 * BALL_RADIUS,
+      }),
+    );
+    const cueCushions = res.events.filter((e) => e.type === 'ball_cushion' && e.ballId === 'cue');
+    expect(res.telemetry.firstHitBallId).toBe(cornerRed.id);
+    expect(cueCushions.length).toBeGreaterThanOrEqual(2);
+    expect(res.finalBalls[0].pos.x).toBeLessThan(-0.65);
+  });
+
+  it('keeps cue ball planted without jumping on firm hampered (后斯诺) shots and hides floating rest', () => {
+    const rack = [
+      ball('cue', 'cue', 0, 0),
+      ball('blocker', 'pink', -0.056, 0),
+      ball('red_1', 'red', 0.45, 0),
+    ];
+    const clearance = computeCueClearance(rack, 0, 0);
+    expect(clearance.restType).toBe('none');
+    expect(clearance.obstructedBy).toBe('ball');
+    expect(clearance.minElevation).toBeGreaterThan(0.2);
+    expect(clearance.minElevation).toBeLessThanOrEqual(0.45);
+
+    const res = defaultPhysicsEngine.simulateShot(
+      rack,
+      makeShot({
+        aimAngle: 0,
+        elevation: clearance.minElevation,
+        cueSpeed: 3.5,
+        tipOffsetX: 0,
+        tipOffsetY: 0,
+      }),
+    );
+    const maxCueZ = Math.max(...res.frames.map((f) => f.balls.find((b) => b.id === 'cue')!.pos.z));
+    expect(maxCueZ).toBeLessThanOrEqual(BALL_RADIUS + 1e-4);
   });
 });

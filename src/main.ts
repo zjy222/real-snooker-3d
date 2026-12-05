@@ -11,7 +11,14 @@ import {
   D_RADIUS,
   type PracticeDrillId,
 } from './core/constants';
-import type { BallColor, BallState, ShotInput, ShotSimulationResult } from './core/types';
+import type {
+  BallColor,
+  BallState,
+  PhysicsEvent,
+  ShotInput,
+  ShotSimulationResult,
+  Vec3,
+} from './core/types';
 import {
   SnookerOnlineClient,
   type OnlineConnectionStatus,
@@ -97,6 +104,8 @@ class SnookerApp {
     state: SnookerMatchState;
     announcement: string;
     prevActive: PlayerIndex;
+    prevBreak: number;
+    prevPhase: SnookerMatchState['phase'];
   } | null = null;
   private onlineWaitingShotAck = false;
   private remoteAim: LiveAimPayload = {
@@ -265,6 +274,8 @@ class SnookerApp {
           state: msg.authoritativeState,
           announcement: msg.refereeAnnouncement,
           prevActive: this.matchState.activePlayer,
+          prevBreak: this.matchState.currentBreak,
+          prevPhase: this.matchState.phase,
         };
         this.executeShotLocal(msg.shot);
       },
@@ -462,6 +473,10 @@ class SnookerApp {
             <button id="btnTelemetry" class="btn">关闭</button>
           </div>
           <div class="setting-row">
+            <span>赛场氛围 / 掌声</span>
+            <button id="btnAmbience" class="btn active">开启</button>
+          </div>
+          <div class="setting-row">
             <span>巧粉 / 音效</span>
             <div style="display:flex;gap:4px">
               <button id="btnChalk" class="btn" style="min-width:52px">擦粉</button>
@@ -649,6 +664,15 @@ class SnookerApp {
       this.elTelemetryPanel.classList.toggle('hidden', !this.showTelemetry);
     });
 
+    const btnAmbience = root.querySelector('#btnAmbience') as HTMLButtonElement;
+    btnAmbience.addEventListener('click', () => {
+      this.sound.unlock();
+      const next = !this.sound.isAmbienceEnabled();
+      this.sound.setAmbienceEnabled(next);
+      btnAmbience.classList.toggle('active', next);
+      btnAmbience.textContent = next ? '开启' : '关闭';
+    });
+
     root.querySelector('#btnChalk')!.addEventListener('click', () => {
       this.strokeCtrl.chalkLevel = 1.0;
       this.showToast('已擦巧粉 (100%)');
@@ -805,6 +829,7 @@ class SnookerApp {
 
   private startNewMatch(): void {
     this.cancelAITurn();
+    this.sceneMgr.clearPocketAnimations();
     this.isPlayingShot = false;
     this.activeResult = null;
     this.matchState = createNewFrame(0);
@@ -1238,6 +1263,7 @@ class SnookerApp {
 
   private loadDrill(drill: PracticeDrillId): void {
     this.cancelAITurn();
+    this.sceneMgr.clearPocketAnimations();
     this.isPlayingShot = false;
     this.activeResult = null;
     this.balls = createPracticeDrill(drill);
@@ -1260,6 +1286,7 @@ class SnookerApp {
 
   private retryPreviousShot(): void {
     if (this.preShotBalls.length === 0) return;
+    this.sceneMgr.clearPocketAnimations();
     this.isPlayingShot = false;
     this.balls = cloneBalls(this.preShotBalls);
     this.strokeCtrl.setAimAngleImmediate(this.preShotAimAngle);
@@ -1398,6 +1425,44 @@ class SnookerApp {
     }
   }
 
+  private triggerPocketVisualForEvent(ev: PhysicsEvent, res: ShotSimulationResult): void {
+    let preVel: Vec3 = { x: 0, y: 0, z: 0 };
+    let preOmega: Vec3 = { x: 0, y: 0, z: 0 };
+    for (let i = res.frames.length - 1; i >= 0; i--) {
+      const f = res.frames[i];
+      if (f.time >= ev.time) continue;
+      const snap = f.balls.find((b) => b.id === ev.ballId && b.status === 'on_table');
+      if (snap) {
+        preVel = { ...snap.vel };
+        preOmega = { ...snap.omega };
+        break;
+      }
+    }
+    if (Math.hypot(preVel.x, preVel.y) < 1e-4) {
+      const initBall = res.initialBalls.find((b) => b.id === ev.ballId);
+      if (initBall && Math.hypot(initBall.vel.x, initBall.vel.y) > 1e-4) {
+        preVel = { ...initBall.vel };
+        preOmega = { ...initBall.omega };
+      }
+    }
+    this.sceneMgr.triggerPocketDrop(ev, preVel, preOmega);
+  }
+
+  private maybeTriggerApplause(
+    prevBreak: number,
+    prevPhase: SnookerMatchState['phase'],
+    nextState: SnookerMatchState,
+  ): void {
+    if (prevPhase !== 'frame_over' && nextState.phase === 'frame_over') {
+      this.sound.playApplause('frame');
+    } else if (prevBreak < 100 && nextState.currentBreak >= 100) {
+      this.sound.playApplause('century');
+      this.showTurnBanner('单杆破百 (Century Break)!', `单杆 ${nextState.currentBreak} 分`);
+    } else if (prevBreak < 50 && nextState.currentBreak >= 50) {
+      this.sound.playApplause('fifty');
+    }
+  }
+
   private loop = (now: number): void => {
     requestAnimationFrame(this.loop);
     const dt = Math.min(0.05, (now - this.lastRafTime) / 1000);
@@ -1418,39 +1483,73 @@ class SnookerApp {
     }
 
     if (this.isPlayingShot && this.activeResult) {
-      this.playbackTime += dt;
       const res = this.activeResult;
+      const prevSimTime = Math.min(res.duration, this.playbackTime);
+      this.playbackTime += dt;
+      const clampedSimTime = Math.min(res.duration, this.playbackTime);
+      const simDt = Math.max(0, clampedSimTime - prevSimTime);
 
       while (
         this.playedEventIdx < res.events.length &&
         res.events[this.playedEventIdx].time <= this.playbackTime
       ) {
-        this.sound.playEvent(res.events[this.playedEventIdx]);
+        const ev = res.events[this.playedEventIdx];
+        this.sound.playEvent(ev, res.shot);
+        if (ev.type === 'ball_pocket') {
+          this.triggerPocketVisualForEvent(ev, res);
+        }
         this.playedEventIdx++;
       }
 
       while (
         this.playbackFrameIdx + 1 < res.frames.length &&
-        res.frames[this.playbackFrameIdx + 1].time <= this.playbackTime
+        res.frames[this.playbackFrameIdx + 1].time <= clampedSimTime
       ) {
         this.playbackFrameIdx++;
       }
 
-      const frame = res.frames[this.playbackFrameIdx];
-      this.sceneMgr.applyFrame(frame, dt);
+      const f0 = res.frames[this.playbackFrameIdx];
+      const f1 = res.frames[Math.min(this.playbackFrameIdx + 1, res.frames.length - 1)];
+      const span = f1.time - f0.time;
+      const alpha = span > 1e-6 ? Math.max(0, Math.min(1, (clampedSimTime - f0.time) / span)) : 0;
+      this.sceneMgr.applyInterpolatedFrames(f0, f1, alpha, simDt);
 
-      for (const snap of frame.balls) {
-        const b = this.balls.find((x) => x.id === snap.id);
+      for (let i = 0; i < f0.balls.length; i++) {
+        const snap0 = f0.balls[i];
+        const snap1 =
+          f1.balls[i]?.id === snap0.id
+            ? f1.balls[i]
+            : f1.balls.find((x) => x.id === snap0.id) ?? snap0;
+        const b = this.balls.find((x) => x.id === snap0.id);
         if (b) {
-          b.pos = { ...snap.pos };
-          b.vel = { ...snap.vel };
-          b.status = snap.status;
-          b.motionState = snap.motionState;
+          if (alpha > 0 && snap0.status === 'on_table' && snap1.status === 'on_table') {
+            b.pos = {
+              x: snap0.pos.x + (snap1.pos.x - snap0.pos.x) * alpha,
+              y: snap0.pos.y + (snap1.pos.y - snap0.pos.y) * alpha,
+              z: snap0.pos.z + (snap1.pos.z - snap0.pos.z) * alpha,
+            };
+            b.vel = {
+              x: snap0.vel.x + (snap1.vel.x - snap0.vel.x) * alpha,
+              y: snap0.vel.y + (snap1.vel.y - snap0.vel.y) * alpha,
+              z: snap0.vel.z + (snap1.vel.z - snap0.vel.z) * alpha,
+            };
+          } else {
+            b.pos = { ...snap0.pos };
+            b.vel = { ...snap0.vel };
+          }
+          b.status = alpha > 0.5 ? snap1.status : snap0.status;
+          b.motionState = snap0.motionState;
         }
       }
 
-      if (this.playbackTime >= res.duration) {
+      this.sceneMgr.updateAnimations(dt, {
+        onLeatherWallHit: (pos, speed) => this.sound.playPocketLeatherHit(pos, speed),
+        onNetCatch: (pos, speed) => this.sound.playPocketNetSettle(pos, speed),
+      });
+
+      if (this.playbackTime >= res.duration && !this.sceneMgr.hasActivePocketAnimations()) {
         this.isPlayingShot = false;
+        this.sound.updateRollingSound(this.balls, false);
         if (this.appMode === 'online_1v1' && this.onlinePendingAuthoritative) {
           const auth = this.onlinePendingAuthoritative;
           this.onlinePendingAuthoritative = null;
@@ -1459,6 +1558,7 @@ class SnookerApp {
           this.sceneMgr.applyBallStates(this.balls);
           this.showToast(auth.announcement);
           this.syncMatchHud();
+          this.maybeTriggerApplause(auth.prevBreak, auth.prevPhase, this.matchState);
 
           const turnChanged = this.matchState.activePlayer !== auth.prevActive;
           if (this.canLocalPlayerAct()) {
@@ -1479,6 +1579,8 @@ class SnookerApp {
           }
         } else if (this.isMatchMode() && this.appMode !== 'online_1v1') {
           const prevActive = this.matchState.activePlayer;
+          const prevBreak = this.matchState.currentBreak;
+          const prevPhase = this.matchState.phase;
           const evalRes = evaluateShot(this.matchState, res);
           this.matchState = evalRes.nextState;
           if (
@@ -1491,6 +1593,7 @@ class SnookerApp {
           this.sceneMgr.applyBallStates(this.balls);
           this.showToast(evalRes.refereeAnnouncement);
           this.syncMatchHud();
+          this.maybeTriggerApplause(prevBreak, prevPhase, this.matchState);
           if (
             this.canLocalPlayerAct() &&
             this.matchState.phase !== 'awaiting_foul_decision' &&
@@ -1527,6 +1630,9 @@ class SnookerApp {
           this.strokeCtrl.setEnabled(true);
         }
       }
+    } else {
+      this.sceneMgr.updateAnimations(dt);
+      this.sound.updateRollingSound(this.balls, false);
     }
 
     const readout = this.strokeCtrl.getReadout();
@@ -1591,6 +1697,12 @@ class SnookerApp {
       this.activeResult?.telemetry.firstHitBallId ?? null,
       dt,
     );
+    const cam = this.sceneMgr.camera;
+    const camElems = cam.matrixWorld.elements;
+    this.sound.setCameraListener(cam.position.x, cam.position.z, camElems[0], camElems[2]);
+    if (this.isPlayingShot) {
+      this.sound.updateRollingSound(this.balls, true);
+    }
     this.sceneMgr.render();
 
     // Sync ultra-clean HUD

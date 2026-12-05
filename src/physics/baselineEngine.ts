@@ -150,10 +150,12 @@ export class BaselinePhysicsEngine implements IPhysicsEngine {
     const Ly = pz * Jx - px * Jz;
     const Lz = px * Jy - py * Jx;
 
-    // Slight vertical hop only if elevated steeply and struck hard
+    // Slight vertical hop only on deliberate steep jump strokes (> ~30 deg, hard center-ish strike)
     let vz = 0;
-    if (alpha > 0.35 && shot.cueSpeed > 2.2) {
-      vz = Math.min(1.8, (J / m) * sinA * 0.45);
+    if (alpha > 0.52 && shot.cueSpeed > 3.2 && offsetDist < 0.48 * R) {
+      const elevExcess = Math.min(1, (alpha - 0.52) / 0.35);
+      const speedExcess = Math.min(1, (shot.cueSpeed - 3.2) / 1.4);
+      vz = Math.min(0.38, (J / m) * sinA * 0.12 * elevExcess * speedExcess);
     }
 
     return {

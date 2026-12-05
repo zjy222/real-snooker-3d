@@ -63,8 +63,10 @@ interface Contact {
   initialClosing: number;
   reboundSpeed: number;
   mu: number;
+  muVertical: number;
   normalImpulse: number;
   tangentImpulse: number;
+  verticalImpulse: number;
   penetration: number;
   position: Vec3;
 }
@@ -485,7 +487,7 @@ function contactFor(hit: SolidHit, table: TableGeometry, config: PhysicsConfig):
   const closing = vx * nx + vy * ny + (a.vel.z - bv.z) * nz;
   const speed = Math.max(0, closing);
   const e = hit.kind === 'pair' ? config.eBallBall : hit.kind === 'cushion'
-    ? Math.max(Math.min(0.58, config.eCushion), config.eCushion - 0.03 * speed)
+    ? Math.max(Math.min(0.48, config.eCushion), config.eCushion - 0.048 * speed)
     : Math.max(Math.min(0.45, config.eJaw), config.eJaw - 0.04 * speed);
   const slip = vx * tx + vy * ty + radius * horizontal * (a.omega.z + (b?.ball.omega.z ?? 0)) +
     radius * nz * (-ty * (a.omega.x + (b?.ball.omega.x ?? 0)) + tx * (a.omega.y + (b?.ball.omega.y ?? 0)));
@@ -493,8 +495,10 @@ function contactFor(hit: SolidHit, table: TableGeometry, config: PhysicsConfig):
   // term tempers the high-speed end without changing the zero-slip gearing point.
   const mu = hit.kind === 'pair' ? config.muBallBall * (0.36 + 1.12 / (1 + Math.abs(slip) / 0.40 + speed / 2.4))
     : config.muCushion * (hit.kind === 'jaw' ? 0.9 : 1);
+  const muVertical = hit.kind === 'pair' ? 0 : hit.kind === 'cushion' ? 0.28 : 0.22;
   return { hit, b, nx, ny, nz, tx, ty, spinArm: horizontal, initialClosing: closing,
-    reboundSpeed: e * speed, mu, normalImpulse: 0, tangentImpulse: 0, penetration, position };
+    reboundSpeed: e * speed, mu, muVertical, normalImpulse: 0, tangentImpulse: 0,
+    verticalImpulse: 0, penetration, position };
 }
 
 function collectContacts(hits: readonly Hit[], first: number, bodies: readonly Body[], rails: readonly Rail[],
@@ -625,6 +629,17 @@ function solveCluster(contacts: readonly Contact[], radius: number): void {
       largestChange = Math.max(largestChange, Math.abs(dn), Math.abs(dt));
       accumulate(a, contact, dn, dt, dt * spinScale);
       if (b) accumulate(b, contact, -dn, -dt, dt * spinScale);
+      if (contact.muVertical > 0) {
+        const maxVertical = contact.muVertical * nextNormal;
+        const pitchSlip = radius * (contact.tx * omega.x + contact.ty * omega.y);
+        const trialVertical = contact.verticalImpulse + relaxation * pitchSlip / 2.5;
+        const nextVertical = Math.max(-maxVertical, Math.min(maxVertical, trialVertical));
+        const dvVert = nextVertical - contact.verticalImpulse;
+        contact.verticalImpulse = nextVertical;
+        largestChange = Math.max(largestChange, Math.abs(dvVert));
+        a.dw.x -= dvVert * spinScale * contact.tx;
+        a.dw.y -= dvVert * spinScale * contact.ty;
+      }
     }
     for (const { ball, dv, dw } of members) {
       ball.vel.x += dv.x;
@@ -839,7 +854,21 @@ export class AdvancedPhysicsEngine implements IPhysicsEngine {
   }
 
   computeCueImpact(shot: ShotInput): { vel: Vec3; omega: Vec3; miscued: boolean } {
-    return this.baseline.computeCueImpact(shot);
+    const res = this.baseline.computeCueImpact(shot);
+    if (res.miscued || shot.tipOffsetX === 0) return res;
+    const normX = Math.abs(shot.tipOffsetX) / this.table.ballRadius;
+    if (normX < 0.23) {
+      const t = normX / 0.23;
+      const baseGain = 0.24 + 0.76 * t * t * t;
+      const powerCompression = Math.max(0, Math.min(1, (shot.cueSpeed - 2.8) / 0.8));
+      const sideGain = baseGain + (1 - baseGain) * powerCompression;
+      return {
+        vel: res.vel,
+        omega: { x: res.omega.x, y: res.omega.y, z: res.omega.z * sideGain },
+        miscued: false,
+      };
+    }
+    return res;
   }
 
   isValidDPosition(pos: Vec2, otherBalls: readonly BallState[]): boolean {
