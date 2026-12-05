@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import { DEFAULT_CUE_MASS } from '../src/core/constants';
 import type { ShotInput } from '../src/core/types';
+import {
+  buildConnectPacket,
+  buildPublishPacket,
+  MqttPacketStreamParser,
+} from '../src/net/mqttRelay';
 import type { ServerMessage } from '../src/net/protocol';
 import { SnookerRoomManager, type ClientTransport } from '../server/roomManager';
 
@@ -199,5 +204,53 @@ describe('Authoritative 1v1 Online Snooker RoomManager (Sprint 4)', () => {
     expect(restarted.matchState.phase).toBe('break_off');
     expect(restarted.matchState.activePlayer).toBe(1); // Alternated starter!
     expect(restarted.matchState.scores).toEqual([0, 0]);
+  });
+});
+
+describe('Zero-Server MQTT-over-WSS Packet Codec & Streaming Parser', () => {
+  it('1. encodes & decodes multi-byte Remaining Length and UTF-8 Chinese + 4KB payloads losslessly', () => {
+    const parser = new MqttPacketStreamParser();
+    const largeSummary = '斯诺克冠军测试—'.repeat(280); // > 4 KB UTF-8 JSON payload
+    const payload = JSON.stringify({
+      type: 'room_updated',
+      announcement: largeSummary,
+      players: [{ name: '奥沙利文·测试' }, { name: '丁俊晖·好友' }],
+    });
+    const topic = 'realsnooker3d/v1/room/ABC123/h2c/guest_1';
+    const packet = buildPublishPacket(topic, payload);
+    expect(packet.length).toBeGreaterThan(4096);
+
+    const parsed = parser.push(packet);
+    expect(parsed).toHaveLength(1);
+    expect(parsed[0].type).toBe('publish');
+    expect(parsed[0].topic).toBe(topic);
+    expect(parsed[0].payload).toBe(payload);
+  });
+
+  it('2. reassembles fragmented frames and splits coalesced multi-packet frames', () => {
+    const parser = new MqttPacketStreamParser();
+    const connack = new Uint8Array([0x20, 0x02, 0x00, 0x00]);
+    const suback = new Uint8Array([0x90, 0x03, 0x00, 0x01, 0x00]);
+    const pub = buildPublishPacket('realsnooker3d/v1/room/XYZ999/c2h/g1', '{"type":"ping","ts":42}');
+    const connectPkt = buildConnectPacket('test_client');
+    expect(connectPkt[0]).toBe(0x10);
+
+    // Feed coalesced CONNACK + SUBACK + first half of PUBLISH
+    const combined = new Uint8Array(connack.length + suback.length + pub.length);
+    combined.set(connack, 0);
+    combined.set(suback, connack.length);
+    combined.set(pub, connack.length + suback.length);
+
+    const cut = connack.length + suback.length + 9;
+    const part1 = parser.push(combined.subarray(0, cut));
+    expect(part1.map((p) => p.type)).toEqual(['connack', 'suback']);
+
+    const part2 = parser.push(combined.subarray(cut));
+    expect(part2).toHaveLength(1);
+    expect(part2[0]).toEqual({
+      type: 'publish',
+      topic: 'realsnooker3d/v1/room/XYZ999/c2h/g1',
+      payload: '{"type":"ping","ts":42}',
+    });
   });
 });

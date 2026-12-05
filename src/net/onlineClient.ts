@@ -2,6 +2,7 @@ import Peer, { type DataConnection } from 'peerjs';
 import { SnookerRoomManager, type ClientTransport } from '../../server/roomManager';
 import type { ShotInput, Vec2 } from '../core/types';
 import type { ColorBall, FoulDecision, PlayerIndex, SnookerMatchState } from '../rules/types';
+import { MqttWssClient } from './mqttRelay';
 import type {
   ClientMessage,
   LiveAimPayload,
@@ -22,11 +23,36 @@ export interface OnlineClientCallbacks {
 
 const TOKEN_STORAGE_PREFIX = 'real_snooker_token_';
 const PEER_PREFIX = 'realsnooker3d-v1-';
+const RELAY_TOPIC_PREFIX = 'realsnooker3d/v1/room';
 
-const ICE_SERVERS: RTCIceServer[] = [
+export const RELAY_BROKERS: readonly string[] = [
+  'wss://broker.emqx.io:8084/mqtt',
+  'wss://broker.hivemq.com:8884/mqtt',
+];
+
+export const ICE_SERVERS: RTCIceServer[] = [
+  { urls: 'stun:stun.miwifi.com:3478' },
+  { urls: 'stun:stun.qq.com:3478' },
+  { urls: 'stun:stun.chat.bilibili.com:3478' },
+  { urls: 'stun:stun.cloudflare.com:3478' },
   { urls: 'stun:stun.l.google.com:19302' },
   { urls: 'stun:stun1.l.google.com:19302' },
-  { urls: 'stun:stun.cloudflare.com:3478' },
+  { urls: 'stun:openrelay.metered.ca:80' },
+  {
+    urls: 'turn:openrelay.metered.ca:443?transport=tcp',
+    username: 'openrelayproject',
+    credential: 'openrelayproject',
+  },
+  {
+    urls: 'turn:openrelay.metered.ca:80',
+    username: 'openrelayproject',
+    credential: 'openrelayproject',
+  },
+  {
+    urls: 'turn:openrelay.metered.ca:443',
+    username: 'openrelayproject',
+    credential: 'openrelayproject',
+  },
 ];
 
 export function resolveWebSocketUrl(): string | null {
@@ -45,24 +71,32 @@ export function resolveWebSocketUrl(): string | null {
     return `${proto}//${window.location.host}/ws`;
   }
   // On static free hosts (Vercel / Cloudflare Pages / GitHub Pages / HF Static),
-  // automatically use Zero-Server PeerJS P2P mode!
+  // automatically use Zero-Server WSS Relay (with China STUN / TURN / PeerJS fallback)!
   return null;
 }
 
 /**
- * Dual-Mode Online 1v1 Client:
+ * Multi-Transport Online 1v1 Client:
  * 1. Dedicated WebSocket Server mode (when VITE_WS_URL is set or running locally with npm start)
- * 2. Zero-Server Host-Authoritative PeerJS P2P mode (automatic on static free hosts like Vercel
- *    or GitHub Pages — zero backend server, zero credit card, zero cold start!).
+ * 2. Zero-Server WSS Relay mode (MQTT 3.1.1 over TLS WebSocket — penetrates symmetric NAT, mobile
+ *    4G/5G, campus networks, and non-UDP proxies seamlessly without any backend server)
+ * 3. PeerJS WebRTC P2P mode (with China STUN + TCP/443 TURN relay) as automatic fallback.
  */
 export class SnookerOnlineClient {
   private ws: WebSocket | null = null;
+  private relayClient: MqttWssClient | null = null;
+  private relayRoomCode: string | null = null;
+  private relayGuestId: string | null = null;
+  private relayTransports = new Map<string, ClientTransport>();
+  private relayHostReplyReady = false;
+
   private peer: Peer | null = null;
   private hostManager: SnookerRoomManager | null = null;
   private hostLocalTransport: ClientTransport | null = null;
   private peerConns = new Map<string, DataConnection>();
   private guestConn: DataConnection | null = null;
-  private mode: 'none' | 'ws' | 'p2p_host' | 'p2p_guest' = 'none';
+  private mode: 'none' | 'ws' | 'relay_host' | 'relay_guest' | 'p2p_host' | 'p2p_guest' =
+    'none';
 
   private status: OnlineConnectionStatus = 'disconnected';
   private callbacks: OnlineClientCallbacks;
@@ -71,6 +105,8 @@ export class SnookerOnlineClient {
   private seat: PlayerIndex | null = null;
   private lastAimSentMs = 0;
   private pingTimer = 0;
+  private timers = new Set<number>();
+  private sessionSeq = 0;
 
   constructor(callbacks: OnlineClientCallbacks) {
     this.callbacks = callbacks;
@@ -93,11 +129,10 @@ export class SnookerOnlineClient {
     const wsUrl = resolveWebSocketUrl();
     if (wsUrl) {
       this.connectWebSocket(wsUrl, { type: 'create_room', playerName: cleanName }, () => {
-        // Automatic fallback to Zero-Server P2P if local WS server isn't running!
-        this.startP2PHost(cleanName);
+        void this.startRelayHost(cleanName);
       });
     } else {
-      this.startP2PHost(cleanName);
+      void this.startRelayHost(cleanName);
     }
   }
 
@@ -112,17 +147,19 @@ export class SnookerOnlineClient {
         wsUrl,
         { type: 'join_room', roomCode: code, playerName: cleanName, reconnectToken: savedToken },
         () => {
-          this.startP2PGuest(code, cleanName, savedToken);
+          void this.startRelayGuest(code, cleanName, savedToken);
         },
       );
     } else {
-      this.startP2PGuest(code, cleanName, savedToken);
+      void this.startRelayGuest(code, cleanName, savedToken);
     }
   }
 
   disconnect(): void {
+    this.sessionSeq++;
     window.clearInterval(this.pingTimer);
     this.pingTimer = 0;
+    this.clearManagedTimers();
 
     if (this.ws) {
       this.ws.onopen = null;
@@ -132,6 +169,21 @@ export class SnookerOnlineClient {
       this.ws.close();
       this.ws = null;
     }
+
+    if (this.relayClient) {
+      if (this.mode === 'relay_guest' && this.relayRoomCode && this.relayGuestId) {
+        this.relayClient.publish(
+          `${RELAY_TOPIC_PREFIX}/${this.relayRoomCode}/c2h/${this.relayGuestId}`,
+          JSON.stringify({ type: '__bye__' }),
+        );
+      }
+      this.relayClient.close();
+      this.relayClient = null;
+    }
+    this.relayRoomCode = null;
+    this.relayGuestId = null;
+    this.relayTransports.clear();
+    this.relayHostReplyReady = false;
 
     for (const conn of this.peerConns.values()) {
       try {
@@ -203,6 +255,22 @@ export class SnookerOnlineClient {
     this.send({ type: 'request_rematch' });
   }
 
+  private addTimer(fn: () => void, ms: number): number {
+    const id = window.setTimeout(() => {
+      this.timers.delete(id);
+      fn();
+    }, ms);
+    this.timers.add(id);
+    return id;
+  }
+
+  private clearManagedTimers(): void {
+    for (const id of this.timers) {
+      window.clearTimeout(id);
+    }
+    this.timers.clear();
+  }
+
   // ==================== Mode 1: WebSocket Server ====================
 
   private connectWebSocket(
@@ -262,12 +330,13 @@ export class SnookerOnlineClient {
     }
   }
 
-  // ==================== Mode 2: Zero-Server PeerJS Host ====================
+  // ==================== Mode 2: Zero-Server WSS Relay Host ====================
 
-  private startP2PHost(playerName: string): void {
+  private async startRelayHost(playerName: string): Promise<void> {
     this.disconnect();
-    this.mode = 'p2p_host';
-    this.setStatus('connecting', '正在创建免服务器 P2P 好友房...');
+    const seq = this.sessionSeq;
+    this.mode = 'relay_host';
+    this.setStatus('connecting', '正在连接云中继创建免服务器好友房...');
 
     const mgr = new SnookerRoomManager();
     this.hostManager = mgr;
@@ -280,8 +349,245 @@ export class SnookerOnlineClient {
           initialJoined = msg;
           return;
         }
-        // Async microtask keeps host UI event ordering identical to network clients
-        queueMicrotask(() => this.handleMessage(msg));
+        queueMicrotask(() => {
+          if (seq === this.sessionSeq) {
+            this.handleMessage(msg);
+          }
+        });
+      },
+    };
+    this.hostLocalTransport = hostTransport;
+    mgr.handleMessage(hostTransport, { type: 'create_room', playerName });
+
+    if (!initialJoined) {
+      this.setStatus('error', '创建本地房间失败');
+      return;
+    }
+
+    const joinedSnapshot = initialJoined as Extract<ServerMessage, { type: 'room_joined' }>;
+    const roomCode = joinedSnapshot.roomCode;
+    this.relayRoomCode = roomCode;
+    const c2hPrefix = `${RELAY_TOPIC_PREFIX}/${roomCode}/c2h/`;
+
+    for (let idx = 0; idx < RELAY_BROKERS.length; idx++) {
+      if (seq !== this.sessionSeq) return;
+      const brokerUrl = RELAY_BROKERS[idx];
+      this.setStatus(
+        'connecting',
+        idx === 0 ? '正在连接免服务器云中继创建房间...' : '正在切换备用云中继创建房间...',
+      );
+
+      const client = new MqttWssClient();
+      const hostMqttId = `snk_h_${roomCode}_${Math.random().toString(36).slice(2, 8)}`;
+
+      try {
+        await client.connect(brokerUrl, hostMqttId, 5500);
+        if (seq !== this.sessionSeq) {
+          client.close();
+          return;
+        }
+        await client.subscribe(`${c2hPrefix}+`, 4500);
+        if (seq !== this.sessionSeq) {
+          client.close();
+          return;
+        }
+
+        this.relayClient = client;
+
+        client.onMessage((topic, payload) => {
+          if (seq !== this.sessionSeq || !topic.startsWith(c2hPrefix)) return;
+          const guestId = topic.slice(c2hPrefix.length);
+          if (!guestId || guestId.includes('/')) return;
+
+          try {
+            const parsed = JSON.parse(payload) as ClientMessage | { type: '__bye__' };
+            if (parsed.type === '__bye__') {
+              mgr.handleDisconnect(guestId);
+              this.relayTransports.delete(guestId);
+              return;
+            }
+
+            let remoteTransport = this.relayTransports.get(guestId);
+            if (!remoteTransport) {
+              remoteTransport = {
+                id: guestId,
+                send: (msg: ServerMessage) => {
+                  client.publish(
+                    `${RELAY_TOPIC_PREFIX}/${roomCode}/h2c/${guestId}`,
+                    JSON.stringify(msg),
+                  );
+                },
+              };
+              this.relayTransports.set(guestId, remoteTransport);
+            }
+            mgr.handleMessage(remoteTransport, parsed);
+          } catch {
+            // ignore malformed payload
+          }
+        });
+
+        client.onClose(() => {
+          if (seq !== this.sessionSeq || this.mode !== 'relay_host') return;
+          this.setStatus('error', '云中继连接已断开，请重新创建房间');
+        });
+
+        this.setStatus('connected');
+        this.handleMessage(joinedSnapshot);
+        return;
+      } catch {
+        client.close();
+      }
+    }
+
+    if (seq !== this.sessionSeq) return;
+    // All WSS relay brokers failed -> fall back cleanly to PeerJS P2P
+    this.startP2PHost(playerName);
+  }
+
+  // ==================== Mode 3: Zero-Server WSS Relay Guest ====================
+
+  private async startRelayGuest(
+    roomCode: string,
+    playerName: string,
+    reconnectToken?: string,
+  ): Promise<void> {
+    this.disconnect();
+    const seq = this.sessionSeq;
+    this.mode = 'relay_guest';
+    this.relayRoomCode = roomCode;
+    const guestId = `g_${Math.random().toString(36).slice(2, 9)}_${Date.now().toString(36)}`;
+    this.relayGuestId = guestId;
+    this.relayHostReplyReady = false;
+
+    const c2hTopic = `${RELAY_TOPIC_PREFIX}/${roomCode}/c2h/${guestId}`;
+    const h2cTopic = `${RELAY_TOPIC_PREFIX}/${roomCode}/h2c/${guestId}`;
+
+    for (let idx = 0; idx < RELAY_BROKERS.length; idx++) {
+      if (seq !== this.sessionSeq) return;
+      const brokerUrl = RELAY_BROKERS[idx];
+      this.setStatus(
+        'connecting',
+        idx === 0
+          ? `正在通过云中继连接房间 ${roomCode}...`
+          : `主线路无响应，正在切换备用中继连接房间 ${roomCode}...`,
+      );
+
+      const client = new MqttWssClient();
+      const guestMqttId = `snk_g_${roomCode}_${Math.random().toString(36).slice(2, 8)}`;
+
+      try {
+        await client.connect(brokerUrl, guestMqttId, 5500);
+        if (seq !== this.sessionSeq) {
+          client.close();
+          return;
+        }
+        await client.subscribe(h2cTopic, 4500);
+        if (seq !== this.sessionSeq) {
+          client.close();
+          return;
+        }
+
+        this.relayClient = client;
+
+        const replyMatched = await new Promise<'ok' | 'timeout'>((resolve) => {
+          let finished = false;
+          const finish = (outcome: 'ok' | 'timeout') => {
+            if (finished) return;
+            finished = true;
+            this.clearManagedTimers();
+            resolve(outcome);
+          };
+
+          client.onMessage((topic, payload) => {
+            if (seq !== this.sessionSeq || topic !== h2cTopic) return;
+            try {
+              const msg = JSON.parse(payload) as ServerMessage;
+              if (msg.type === 'room_joined' || msg.type === 'error') {
+                this.relayHostReplyReady = true;
+                finish('ok');
+              }
+              this.handleMessage(msg);
+            } catch {
+              // ignore malformed JSON
+            }
+          });
+
+          client.onClose(() => {
+            if (seq !== this.sessionSeq) return;
+            if (!this.relayHostReplyReady) {
+              finish('timeout');
+            } else if (this.mode === 'relay_guest') {
+              this.setStatus('disconnected', '与房主的云中继连接已断开');
+            }
+          });
+
+          const joinPayload = JSON.stringify({
+            type: 'join_room',
+            roomCode,
+            playerName,
+            reconnectToken,
+          } satisfies ClientMessage);
+
+          client.publish(c2hTopic, joinPayload);
+
+          // Retry join_room once at +2.2s in case of transient publish drop
+          this.addTimer(() => {
+            if (seq === this.sessionSeq && !this.relayHostReplyReady) {
+              client.publish(c2hTopic, joinPayload);
+            }
+          }, 2200);
+
+          const waitMs = idx === 0 ? 5500 : 6500;
+          this.addTimer(() => finish('timeout'), waitMs);
+        });
+
+        if (seq !== this.sessionSeq) {
+          client.close();
+          return;
+        }
+
+        if (replyMatched === 'ok') {
+          this.setStatus('connected');
+          return;
+        }
+
+        // No reply from host on this broker; clean up before trying secondary or P2P
+        this.relayClient = null;
+        client.close();
+      } catch {
+        client.close();
+      }
+    }
+
+    if (seq !== this.sessionSeq) return;
+    // Neither WSS relay broker got a host reply -> fall back to upgraded PeerJS P2P
+    this.startP2PGuest(roomCode, playerName, reconnectToken);
+  }
+
+  // ==================== Mode 4: PeerJS Host Fallback ====================
+
+  private startP2PHost(playerName: string): void {
+    this.disconnect();
+    const seq = this.sessionSeq;
+    this.mode = 'p2p_host';
+    this.setStatus('connecting', '云中继不可用，正在尝试 P2P 直连建房...');
+
+    const mgr = new SnookerRoomManager();
+    this.hostManager = mgr;
+
+    let initialJoined: Extract<ServerMessage, { type: 'room_joined' }> | null = null;
+    const hostTransport: ClientTransport = {
+      id: 'local_host',
+      send: (msg: ServerMessage) => {
+        if (msg.type === 'room_joined' && !initialJoined) {
+          initialJoined = msg;
+          return;
+        }
+        queueMicrotask(() => {
+          if (seq === this.sessionSeq) {
+            this.handleMessage(msg);
+          }
+        });
       },
     };
     this.hostLocalTransport = hostTransport;
@@ -301,6 +607,7 @@ export class SnookerOnlineClient {
     this.peer = peer;
 
     peer.on('open', () => {
+      if (seq !== this.sessionSeq) return;
       this.setStatus('connected');
       this.handleMessage(joinedSnapshot);
     });
@@ -341,11 +648,12 @@ export class SnookerOnlineClient {
     });
 
     peer.on('error', (err) => {
+      if (seq !== this.sessionSeq) return;
       this.setStatus('error', `P2P 建房失败：${err.message || err.type}`);
     });
   }
 
-  // ==================== Mode 3: Zero-Server PeerJS Guest ====================
+  // ==================== Mode 5: PeerJS Guest Fallback ====================
 
   private startP2PGuest(
     roomCode: string,
@@ -353,8 +661,9 @@ export class SnookerOnlineClient {
     reconnectToken?: string,
   ): void {
     this.disconnect();
+    const seq = this.sessionSeq;
     this.mode = 'p2p_guest';
-    this.setStatus('connecting', `正在连接房主房间 ${roomCode}...`);
+    this.setStatus('connecting', `正在尝试 STUN/TURN 穿透连接房间 ${roomCode}...`);
 
     const peer = new Peer({
       config: { iceServers: ICE_SERVERS },
@@ -362,21 +671,24 @@ export class SnookerOnlineClient {
     this.peer = peer;
 
     peer.on('open', () => {
+      if (seq !== this.sessionSeq) return;
       const hostPeerId = `${PEER_PREFIX}${roomCode}`;
       const conn = peer.connect(hostPeerId, { reliable: true });
       this.guestConn = conn;
 
-      const connectTimeout = window.setTimeout(() => {
-        if (!conn.open) {
+      const connectTimeout = this.addTimer(() => {
+        if (seq === this.sessionSeq && !conn.open) {
           this.setStatus(
             'error',
-            `连接房间 ${roomCode} 超时（请确认房主页面仍处于打开状态，或让房主重新建房）`,
+            `连接房间 ${roomCode} 超时（请确认房主页面仍处于打开状态，并让双方刷新页面后重建房间）`,
           );
         }
-      }, 12000);
+      }, 18000);
 
       conn.on('open', () => {
+        if (seq !== this.sessionSeq) return;
         window.clearTimeout(connectTimeout);
+        this.timers.delete(connectTimeout);
         this.setStatus('connected');
         this.send({
           type: 'join_room',
@@ -399,18 +711,28 @@ export class SnookerOnlineClient {
 
       conn.on('close', () => {
         window.clearTimeout(connectTimeout);
-        this.setStatus('disconnected', '与房主的连接已断开');
+        this.timers.delete(connectTimeout);
+        if (seq === this.sessionSeq) {
+          this.setStatus('disconnected', '与房主的连接已断开');
+        }
       });
 
       conn.on('error', (err) => {
         window.clearTimeout(connectTimeout);
-        this.setStatus('error', `连接房主失败：${err.message}`);
+        this.timers.delete(connectTimeout);
+        if (seq === this.sessionSeq) {
+          this.setStatus('error', `连接房主失败：${err.message}`);
+        }
       });
     });
 
     peer.on('error', (err) => {
+      if (seq !== this.sessionSeq) return;
       if (err.type === 'peer-unavailable') {
-        this.setStatus('error', `未找到房间 ${roomCode}（可能房主已关闭页面）`);
+        this.setStatus(
+          'error',
+          `未找到房间 ${roomCode}（可能房主已关闭页面，或对方尚未刷新至最新版本）`,
+        );
       } else {
         this.setStatus('error', `P2P 连接异常：${err.message || err.type}`);
       }
@@ -448,6 +770,21 @@ export class SnookerOnlineClient {
     if (this.mode === 'ws') {
       if (this.ws && this.ws.readyState === WebSocket.OPEN) {
         this.ws.send(JSON.stringify(msg));
+      }
+      return;
+    }
+    if (this.mode === 'relay_host') {
+      if (this.hostManager && this.hostLocalTransport) {
+        this.hostManager.handleMessage(this.hostLocalTransport, msg);
+      }
+      return;
+    }
+    if (this.mode === 'relay_guest') {
+      if (this.relayClient && this.relayRoomCode && this.relayGuestId) {
+        this.relayClient.publish(
+          `${RELAY_TOPIC_PREFIX}/${this.relayRoomCode}/c2h/${this.relayGuestId}`,
+          JSON.stringify(msg),
+        );
       }
       return;
     }
