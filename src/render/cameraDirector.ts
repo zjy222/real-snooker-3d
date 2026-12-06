@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { BALL_RADIUS, HALF_LENGTH } from '../core/constants';
+import { BALL_RADIUS, BAULK_LINE_X, HALF_LENGTH } from '../core/constants';
 import type { BallState, Vec3 } from '../core/types';
 import { physToThree, physXYToThree } from './coord';
 
@@ -17,6 +17,7 @@ export interface CameraContext {
   isSimulating: boolean;
   isOpponentTurn: boolean;
   isSelectingTip: boolean;
+  isPlacingCueBall?: boolean;
   playerView: PlayerCameraView;
   spectatorView: SpectatorCameraView;
   /** First ball struck in current simulation (if any) for action focus */
@@ -111,8 +112,13 @@ export class SnookerCameraDirector {
       const p = Math.min(1, this.flyoverElapsed / this.flyoverDuration);
       const e = easeInOutCubic(p);
 
-      // Compute final resting aiming pose to land seamlessly on!
-      this.computeAimPose(cuePos, ctx.aimAngle, ctx.aimPitch, ctx.aimDistance, this.desiredPos, this.desiredLook);
+      // Compute final resting pose to land seamlessly on (D-zone placement if placing cue ball, else aim)
+      if (ctx.isPlacingCueBall) {
+        physToThree({ x: BAULK_LINE_X - 1.12, y: 0, z: 1.18 }, this.desiredPos);
+        physToThree({ x: BAULK_LINE_X + 0.28, y: 0, z: 0 }, this.desiredLook);
+      } else {
+        this.computeAimPose(cuePos, ctx.aimAngle, ctx.aimPitch, ctx.aimDistance, this.desiredPos, this.desiredLook);
+      }
       const startPos = physXYToThree(HALF_LENGTH + 0.55, -0.95, 1.38);
       const midArcPos = physXYToThree(-0.15, -1.65, 1.15);
       const startLook = physXYToThree(0.45, 0, BALL_RADIUS);
@@ -125,11 +131,12 @@ export class SnookerCameraDirector {
         .addScaledVector(midArcPos, 2 * inv * e)
         .addScaledVector(this.desiredPos, e * e);
       this.currentLook.lerpVectors(startLook, this.desiredLook, easeOutCubic(p));
-      this.currentFov = 44 + (37 - 44) * e;
+      const targetFov = ctx.isPlacingCueBall ? 40 : 37;
+      this.currentFov = 44 + (targetFov - 44) * e;
 
       this.applyToCamera(camera);
       this.initialized = true;
-      this.lastLogicalMode = 'player_aim';
+      this.lastLogicalMode = ctx.isPlacingCueBall ? 'ball_placement' : 'player_aim';
 
       if (p >= 1) {
         this.flyoverActive = false;
@@ -167,6 +174,10 @@ export class SnookerCameraDirector {
       desiredFov = 38;
       this.desiredPos.set(0, 4.38, 0.01);
       this.desiredLook.set(0, 0, 0);
+    } else if (logicalMode === 'ball_placement') {
+      desiredFov = 40;
+      physToThree({ x: BAULK_LINE_X - 1.12, y: 0, z: 1.18 }, this.desiredPos);
+      physToThree({ x: BAULK_LINE_X + 0.28, y: 0, z: 0 }, this.desiredLook);
     } else if (logicalMode === 'shot_follow') {
       desiredFov = 42;
       this.computeShotFollowPose(ctx, cuePos, safeDt);
@@ -258,6 +269,9 @@ export class SnookerCameraDirector {
         ? 'opponent_tv_baulk'
         : 'opponent_broadcast_side';
     }
+    if (ctx.isPlacingCueBall) {
+      return ctx.playerView === 'overhead' ? 'overhead' : 'ball_placement';
+    }
     if (ctx.playerView === 'overhead') return 'overhead';
     if (ctx.playerView === 'orbit') return 'orbit';
     if (ctx.playerView === 'object_inspect') return 'object_inspect';
@@ -265,6 +279,7 @@ export class SnookerCameraDirector {
   }
 
   private getTransitionDuration(fromMode: string, toMode: string): number {
+    if (toMode === 'ball_placement' || fromMode === 'ball_placement') return 0.42;
     if (toMode === 'tip_closeup' || fromMode === 'tip_closeup') return 0.22;
     if (toMode === 'overhead' || fromMode === 'overhead') return 0.38;
     if (toMode === 'shot_follow') return 0.45;

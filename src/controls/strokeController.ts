@@ -464,6 +464,8 @@ export class MouseStrokeController {
       this.chalkLevel = 1.0;
 
       this.cancelStroke();
+      this.resetTipCenter();
+      this.elevation = 0.028;
       this.onFireShot(shot);
     }
   }

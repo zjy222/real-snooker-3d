@@ -973,6 +973,12 @@ export class SnookerSoundEngine {
     }
   }
 
+  /** Triggered when the player drops the cue ball onto the cloth inside the Baulk D */
+  playBallPlace(pos: Vec3): void {
+    if (this.muted || !this.ctx || this.ctx.state !== 'running') return;
+    this.playBufferOneShot(this.cushionBuffers, 0.13, pos, 1.05, 0.08, 850);
+  }
+
   /** Triggered dynamically by PocketDropAnimator when the falling ball strikes the leather chute wall */
   playPocketLeatherHit(pos: Vec3, speed: number): void {
     if (this.muted || !this.ctx || this.ctx.state !== 'running') return;

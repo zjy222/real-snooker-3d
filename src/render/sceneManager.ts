@@ -5,6 +5,8 @@ import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
 import {
   BALL_RADIUS,
+  BAULK_LINE_X,
+  D_RADIUS,
   DEFAULT_CUE_MASS,
   SNOOKER_TABLE,
 } from '../core/constants';
@@ -14,6 +16,7 @@ import type {
   PhysicsEvent,
   ShotSimulationResult,
   SimulationFrame,
+  Vec2,
   Vec3,
 } from '../core/types';
 import { AdvancedPhysicsEngine, defaultPhysicsEngine } from '../physics';
@@ -72,6 +75,23 @@ export class SnookerSceneManager {
   private objectLine: THREE.Line;
   private tangentLine: THREE.Line;
   private traceGroup: THREE.Group;
+
+  private placementGroup: THREE.Group;
+  private placementRingMat: THREE.MeshBasicMaterial;
+  private placementDotMat: THREE.MeshBasicMaterial;
+  private placementBeamMat: THREE.MeshBasicMaterial;
+  private placementRing: THREE.Mesh;
+  private placementDot: THREE.Mesh;
+  private placementBeam: THREE.Mesh;
+  private raycaster = new THREE.Raycaster();
+  private tablePlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), -BALL_RADIUS);
+  private cueDropAnim = {
+    active: false,
+    elapsed: 0,
+    duration: 0.18,
+    startZ: BALL_RADIUS + 0.085,
+    pos: { x: BAULK_LINE_X - 0.14, y: -0.11 },
+  };
 
   private cameraMode: CameraMode = 'aim';
   private spectatorMode: SpectatorCameraView = 'broadcast_side';
@@ -170,6 +190,83 @@ export class SnookerSceneManager {
 
     this.traceGroup = new THREE.Group();
     this.scene.add(this.traceGroup);
+
+    // D-zone 3D cue ball placement visuals (D-zone highlight, landing ring, vertical beam)
+    this.placementGroup = new THREE.Group();
+    this.placementGroup.visible = false;
+
+    const dShape = new THREE.Shape();
+    dShape.absarc(0, 0, D_RADIUS, Math.PI * 0.5, Math.PI * 1.5, false);
+    dShape.closePath();
+    const dFill = new THREE.Mesh(
+      new THREE.ShapeGeometry(dShape, 40),
+      new THREE.MeshBasicMaterial({
+        color: 0x38d9a9,
+        transparent: true,
+        opacity: 0.11,
+        depthWrite: false,
+      }),
+    );
+    dFill.rotation.x = -Math.PI / 2;
+    dFill.position.copy(physXYToThree(BAULK_LINE_X, 0, 0.0014));
+
+    const dBorderPts: THREE.Vector3[] = [];
+    for (let i = 0; i <= 36; i++) {
+      const a = Math.PI * 0.5 + (Math.PI * i) / 36;
+      dBorderPts.push(
+        physXYToThree(
+          BAULK_LINE_X + Math.cos(a) * D_RADIUS,
+          Math.sin(a) * D_RADIUS,
+          0.0017,
+        ),
+      );
+    }
+    const dBorder = new THREE.LineLoop(
+      new THREE.BufferGeometry().setFromPoints(dBorderPts),
+      new THREE.LineBasicMaterial({ color: 0x4ade80, transparent: true, opacity: 0.68 }),
+    );
+
+    this.placementRingMat = new THREE.MeshBasicMaterial({
+      color: 0x4ade80,
+      transparent: true,
+      opacity: 0.9,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    });
+    this.placementRing = new THREE.Mesh(
+      new THREE.RingGeometry(BALL_RADIUS * 0.88, BALL_RADIUS * 1.08, 48),
+      this.placementRingMat,
+    );
+    this.placementRing.rotation.x = -Math.PI / 2;
+
+    this.placementDotMat = new THREE.MeshBasicMaterial({
+      color: 0x4ade80,
+      transparent: true,
+      opacity: 0.95,
+      depthWrite: false,
+    });
+    this.placementDot = new THREE.Mesh(new THREE.CircleGeometry(0.0045, 20), this.placementDotMat);
+    this.placementDot.rotation.x = -Math.PI / 2;
+
+    this.placementBeamMat = new THREE.MeshBasicMaterial({
+      color: 0x4ade80,
+      transparent: true,
+      opacity: 0.42,
+      depthWrite: false,
+    });
+    this.placementBeam = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.0018, 0.0018, 1, 10),
+      this.placementBeamMat,
+    );
+
+    this.placementGroup.add(
+      dFill,
+      dBorder,
+      this.placementRing,
+      this.placementDot,
+      this.placementBeam,
+    );
+    this.scene.add(this.placementGroup);
   }
 
   private setupLighting(): void {
@@ -435,6 +532,72 @@ export class SnookerSceneManager {
     this.pocketAnimator.startDrop(ev.ballId, pocket, ev.position, entryVel, entryOmega);
   }
 
+  screenToTableXY(clientX: number, clientY: number): Vec2 | null {
+    const rect = this.renderer.domElement.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return null;
+    const ndcX = ((clientX - rect.left) / rect.width) * 2 - 1;
+    const ndcY = -((clientY - rect.top) / rect.height) * 2 + 1;
+    this.raycaster.setFromCamera(new THREE.Vector2(ndcX, ndcY), this.camera);
+    const hit = new THREE.Vector3();
+    if (!this.raycaster.ray.intersectPlane(this.tablePlane, hit)) return null;
+    return { x: hit.x, y: -hit.z };
+  }
+
+  updateCueBallPlacementVisual(
+    active: boolean,
+    pos: Vec2,
+    valid: boolean,
+    timeSec: number,
+  ): void {
+    this.placementGroup.visible = active;
+    if (!active) return;
+
+    this.cueDropAnim.active = false;
+
+    const tint = valid ? 0x4ade80 : 0xf87171;
+    this.placementRingMat.color.setHex(tint);
+    this.placementDotMat.color.setHex(tint);
+    this.placementBeamMat.color.setHex(tint);
+
+    const hoverHeight = 0.085 + 0.007 * Math.sin(timeSec * 4.5);
+    const hoverPos: Vec3 = { x: pos.x, y: pos.y, z: BALL_RADIUS + hoverHeight };
+
+    const cueMesh = this.ballMeshes.get('cue');
+    const cueShadow = this.ballShadows.get('cue');
+    if (cueMesh) {
+      cueMesh.visible = true;
+      cueMesh.scale.setScalar(1);
+      if (cueMesh.material instanceof THREE.Material) {
+        cueMesh.material.opacity = 1;
+        cueMesh.material.transparent = false;
+      }
+      physToThree(hoverPos, cueMesh.position);
+    }
+    if (cueShadow) {
+      cueShadow.visible = true;
+      this.updateShadowForHeight(cueShadow, hoverPos);
+    }
+
+    this.placementRing.position.copy(physXYToThree(pos.x, pos.y, 0.0018));
+    this.placementDot.position.copy(physXYToThree(pos.x, pos.y, 0.002));
+
+    const bottomOfBall = Math.max(0.004, hoverPos.z - BALL_RADIUS);
+    const beamLen = Math.max(0.004, bottomOfBall - 0.002);
+    this.placementBeam.scale.set(1, beamLen, 1);
+    this.placementBeam.position.copy(physXYToThree(pos.x, pos.y, 0.002 + beamLen * 0.5));
+  }
+
+  triggerCueBallDrop(pos: Vec2, startZ = BALL_RADIUS + 0.085): void {
+    this.placementGroup.visible = false;
+    this.cueDropAnim = {
+      active: true,
+      elapsed: 0,
+      duration: 0.18,
+      startZ,
+      pos: { x: pos.x, y: pos.y },
+    };
+  }
+
   updateAnimations(dt: number, callbacks?: PocketDropCallbacks): void {
     this.pocketAnimator.update(
       dt,
@@ -443,6 +606,33 @@ export class SnookerSceneManager {
       callbacks,
       this.pocketVisuals,
     );
+
+    if (this.cueDropAnim.active) {
+      this.cueDropAnim.elapsed += Math.min(0.05, dt);
+      const t = Math.min(1, this.cueDropAnim.elapsed / this.cueDropAnim.duration);
+      let z: number;
+      if (t < 0.75) {
+        const u = t / 0.75;
+        z = this.cueDropAnim.startZ + (BALL_RADIUS - this.cueDropAnim.startZ) * (u * u);
+      } else {
+        const u = (t - 0.75) / 0.25;
+        z = BALL_RADIUS + Math.sin(u * Math.PI) * 0.0022;
+      }
+      const animPos: Vec3 = { x: this.cueDropAnim.pos.x, y: this.cueDropAnim.pos.y, z };
+      const cueMesh = this.ballMeshes.get('cue');
+      const cueShadow = this.ballShadows.get('cue');
+      if (cueMesh) {
+        cueMesh.visible = true;
+        physToThree(animPos, cueMesh.position);
+      }
+      if (cueShadow) {
+        cueShadow.visible = true;
+        this.updateShadowForHeight(cueShadow, animPos);
+      }
+      if (t >= 1) {
+        this.cueDropAnim.active = false;
+      }
+    }
   }
 
   hasActivePocketAnimations(): boolean {
@@ -596,6 +786,7 @@ export class SnookerSceneManager {
   applyBallStates(balls: readonly BallState[]): void {
     for (const b of balls) {
       if (this.pocketAnimator.isAnimating(b.id)) continue;
+      if (b.id === 'cue' && this.cueDropAnim.active) continue;
       const mesh = this.ballMeshes.get(b.id);
       const shadow = this.ballShadows.get(b.id);
       if (!mesh) continue;
@@ -957,6 +1148,7 @@ export class SnookerSceneManager {
     isSelectingTip: boolean,
     firstHitBallId: string | null,
     dt: number,
+    isPlacingCueBall = false,
   ): void {
     const cue = balls.find((b) => b.id === 'cue' && b.status === 'on_table');
     let inspectFocus: Vec3 | null = null;
@@ -980,6 +1172,7 @@ export class SnookerSceneManager {
         isSimulating,
         isOpponentTurn,
         isSelectingTip,
+        isPlacingCueBall,
         playerView: this.cameraMode,
         spectatorView: this.spectatorMode,
         firstHitBallId,
