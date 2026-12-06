@@ -218,7 +218,7 @@ describe('Sprint 2 continuous physics', () => {
     const rack = [ball('cue', 'cue', 0, 0), ball('red_1', 'red', 0.12, 2 * BALL_RADIUS * 0.6)];
     const throwAt = (cueSpeed: number, offset = 0) => {
       const result = engine.simulateShot(rack, makeShot({ cueSpeed, elevation: 0, tipOffsetX: offset * BALL_RADIUS,
-        aimAngle: offset * engine.config.squirtFactor }));
+        aimAngle: -offset * engine.config.squirtFactor }));
       const red = result.finalBalls[1];
       expect(result.telemetry.firstHitBallId).toBe('red_1');
       return { angle: Math.atan2(red.vel.y, red.vel.x) - cutAngle, spin: red.omega.z };
@@ -466,5 +466,108 @@ describe('Sprint 2 continuous physics', () => {
       }),
     );
     expect(Math.abs(swerveRes.finalBalls[0].pos.y)).toBeGreaterThan(0.04);
+  });
+
+  it('squirts right English left (+Y), opposite to elevated right swerve (-Y)', () => {
+    const impact = defaultPhysicsEngine.computeCueImpact(
+      makeShot({
+        aimAngle: 0,
+        elevation: 0.028,
+        cueSpeed: 2.2,
+        tipOffsetX: 0.45 * BALL_RADIUS,
+      }),
+    );
+    expect(impact.miscued).toBe(false);
+    expect(impact.vel.y).toBeGreaterThan(0);
+
+    const swerve = defaultPhysicsEngine.simulateShot(
+      [ball('cue', 'cue', -0.8, 0)],
+      makeShot({
+        aimAngle: 0,
+        elevation: 0.45,
+        cueSpeed: 1.8,
+        tipOffsetX: 0.45 * BALL_RADIUS,
+      }),
+    );
+    expect(swerve.finalBalls[0].pos.y).toBeLessThan(-0.04);
+  });
+
+  it('produces zero phantom backspin on elevated center strikes while preserving topspin', () => {
+    const center = defaultPhysicsEngine.computeCueImpact(
+      makeShot({
+        aimAngle: 0,
+        elevation: 0.35,
+        cueSpeed: 2.2,
+        tipOffsetY: 0,
+      }),
+    );
+    expect(center.miscued).toBe(false);
+    expect(Math.abs(center.omega.y * BALL_RADIUS)).toBeLessThan(1e-6);
+
+    const topspin = defaultPhysicsEngine.computeCueImpact(
+      makeShot({
+        aimAngle: 0,
+        elevation: 0.35,
+        cueSpeed: 2.2,
+        tipOffsetY: 0.4 * BALL_RADIUS,
+      }),
+    );
+    expect(topspin.miscued).toBe(false);
+    expect(topspin.omega.y * BALL_RADIUS).toBeGreaterThan(2.0);
+  });
+
+  it('rebounds farther off a cushion with backspin (低杆吃库) than topspin (高杆吃库)', () => {
+    const drawRes = defaultPhysicsEngine.simulateShot(
+      [ball('cue', 'cue', 1.25, 0)],
+      makeShot({ aimAngle: 0, elevation: 0.028, cueSpeed: 2.2, tipOffsetY: -0.65 * BALL_RADIUS }),
+    );
+    const topRes = defaultPhysicsEngine.simulateShot(
+      [ball('cue', 'cue', 1.25, 0)],
+      makeShot({ aimAngle: 0, elevation: 0.028, cueSpeed: 2.2, tipOffsetY: 0.65 * BALL_RADIUS }),
+    );
+    const drawFinalX = drawRes.finalBalls[0].pos.x;
+    const topFinalX = topRes.finalBalls[0].pos.x;
+    expect(drawFinalX).toBeLessThan(topFinalX - 0.8);
+  });
+
+  it('supports combo high/low + side spin without false miscue and progresses smoothly across 45-degree rails', () => {
+    const combo = defaultPhysicsEngine.computeCueImpact(
+      makeShot({
+        aimAngle: 0,
+        elevation: 0.028,
+        cueSpeed: 2.2,
+        tipOffsetX: 0.5 * BALL_RADIUS,
+        tipOffsetY: 0.5 * BALL_RADIUS,
+      }),
+    );
+    expect(combo.miscued).toBe(false);
+
+    const outDegAt = (tipXNorm: number) => {
+      const res = defaultPhysicsEngine.simulateShot(
+        [ball('cue', 'cue', 0, 0.2)],
+        makeShot({
+          aimAngle: Math.PI / 4,
+          elevation: 0.028,
+          cueSpeed: 2.4,
+          tipOffsetX: tipXNorm * BALL_RADIUS,
+        }),
+      );
+      const hitT = res.events.find((e) => e.type === 'ball_cushion')?.time ?? 0;
+      const post = res.frames.find((f) => f.time >= hitT + 0.02)!.balls[0];
+      return Math.atan2(-post.vel.y, post.vel.x) * (180 / Math.PI);
+    };
+
+    const check50 = outDegAt(-0.5);
+    const check20 = outDegAt(-0.2);
+    const plain = outDegAt(0);
+    const run20 = outDegAt(0.2);
+    const run50 = outDegAt(0.5);
+
+    expect(check50).toBeGreaterThan(check20);
+    expect(check20).toBeGreaterThan(plain);
+    expect(plain).toBeGreaterThan(run20);
+    expect(run20).toBeGreaterThan(run50);
+    expect(check20 - plain).toBeGreaterThan(1.5);
+    expect(plain - run20).toBeGreaterThan(0.6);
   });
 });

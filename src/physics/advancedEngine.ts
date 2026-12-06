@@ -66,6 +66,7 @@ interface Contact {
   reboundSpeed: number;
   mu: number;
   muVertical: number;
+  noseLever: number;
   normalImpulse: number;
   tangentImpulse: number;
   verticalImpulse: number;
@@ -493,22 +494,38 @@ function contactFor(hit: SolidHit, table: TableGeometry, config: PhysicsConfig):
     : Math.max(Math.min(0.45, config.eJaw), config.eJaw - 0.04 * speed);
   const slip = vx * tx + vy * ty + radius * horizontal * (a.omega.z + (b?.ball.omega.z ?? 0)) +
     radius * nz * (-ty * (a.omega.x + (b?.ball.omega.x ?? 0)) + tx * (a.omega.y + (b?.ball.omega.y ?? 0)));
-  // Slip speed makes ball-ball throw strongest on slow cuts. On cushions/jaws, rubber
-  // pocket-bite & spin-grab activate cleanly beyond a micro-spin deadzone (keeping
-  // 0..0.28 spinRatio at flat muCushion while giving authentic Check Side braking).
+  // Slip speed makes ball-ball throw strongest on slow cuts. On cushions/jaws, signed
+  // Running vs Check Side friction differentiates easing from checking without a dead zone.
   let mu: number;
   if (hit.kind === 'pair') {
     mu = config.muBallBall * (0.36 + 1.12 / (1 + Math.abs(slip) / 0.40 + speed / 2.4));
   } else {
-    const spinSpeed = Math.abs(radius * a.omega.z);
+    const vt = vx * tx + vy * ty;
+    const vSpin = radius * horizontal * a.omega.z;
+    const spinSpeed = Math.abs(vSpin);
     const spinRatio = spinSpeed / (speed + 0.35);
-    const excessSpin = Math.max(0, spinRatio - 0.28);
-    const spinBite = 0.23 * Math.tanh(excessSpin * 0.95);
-    mu = (config.muCushion + spinBite) * (hit.kind === 'jaw' ? 0.9 : 1);
+    const muStraight = config.muCushion + 0.23 * Math.tanh(Math.max(0, spinRatio - 0.22) * 0.95);
+    let muAngled = muStraight;
+    if (vt * vSpin > 1e-6) {
+      // Check Side (反塞): spin digs against rail slide -> immediate smooth rubber bite
+      muAngled = config.muCushion + 0.24 * Math.tanh(spinRatio * 0.90);
+    } else if (vt * vSpin < -1e-6) {
+      if (slip * vSpin <= 0) {
+        // Light/medium Running Side (顺塞): spin cancels rail slip -> reduced cushion drag
+        const cancelFrac = Math.min(1, spinSpeed / (Math.abs(vt) + 0.15));
+        muAngled = config.muCushion * (1 - 0.65 * cancelFrac);
+      } else {
+        // Heavy Running Side driving forward along rail -> grips and widens cleanly
+        muAngled = config.muCushion + 0.22 * Math.tanh(Math.max(0, spinRatio - 0.15) * 0.95);
+      }
+    }
+    const railSlide = Math.min(1, Math.abs(vt) / 0.25);
+    mu = (muStraight + (muAngled - muStraight) * railSlide) * (hit.kind === 'jaw' ? 0.9 : 1);
   }
-  const muVertical = hit.kind === 'pair' ? 0 : hit.kind === 'cushion' ? 0.28 : 0.22;
+  const muVertical = hit.kind === 'pair' ? 0 : hit.kind === 'cushion' ? 0.21 : 0.17;
+  const noseLever = hit.kind === 'pair' ? 0 : hit.kind === 'cushion' ? 0.045 : 0.035;
   return { hit, b, nx, ny, nz, tx, ty, spinArm: horizontal, initialClosing: closing, eRest: e,
-    reboundSpeed: e * speed, mu, muVertical, normalImpulse: 0, tangentImpulse: 0,
+    reboundSpeed: e * speed, mu, muVertical, noseLever, normalImpulse: 0, tangentImpulse: 0,
     verticalImpulse: 0, penetration, position };
 }
 
@@ -812,12 +829,14 @@ function solveHertzWaveCluster(
         dwz[ib] -= spinImp * c.spinArm;
       }
 
-      if (c.muVertical > 0) {
+      if (c.muVertical > 0 || c.noseLever > 0) {
+        const dNose = dn * c.noseLever;
         const maxVert = c.muVertical * dn;
-        const pitchSlip = radius * (c.tx * ba.omega.x + c.ty * ba.omega.y);
+        const pitchSlip = radius * (c.tx * ba.omega.x + c.ty * ba.omega.y) - 2.5 * dNose;
         const jVert = Math.max(-maxVert, Math.min(maxVert, pitchSlip / 2.5));
-        dwx[ia] -= jVert * spinScale * c.tx;
-        dwy[ia] -= jVert * spinScale * c.ty;
+        const dPitch = jVert + dNose;
+        dwx[ia] -= dPitch * spinScale * c.tx;
+        dwy[ia] -= dPitch * spinScale * c.ty;
       }
     }
 
@@ -886,7 +905,7 @@ function solveCluster(contacts: readonly Contact[], radius: number): void {
       largestChange = Math.max(largestChange, Math.abs(dn), Math.abs(dt));
       accumulate(a, contact, dn, dt, dt * spinScale);
       if (b) accumulate(b, contact, -dn, -dt, dt * spinScale);
-      if (contact.muVertical > 0) {
+      if (contact.muVertical > 0 || contact.noseLever > 0) {
         const maxVertical = contact.muVertical * nextNormal;
         const pitchSlip = radius * (contact.tx * omega.x + contact.ty * omega.y);
         const trialVertical = contact.verticalImpulse + relaxation * pitchSlip / 2.5;
@@ -894,8 +913,9 @@ function solveCluster(contacts: readonly Contact[], radius: number): void {
         const dvVert = nextVertical - contact.verticalImpulse;
         contact.verticalImpulse = nextVertical;
         largestChange = Math.max(largestChange, Math.abs(dvVert));
-        a.dw.x -= dvVert * spinScale * contact.tx;
-        a.dw.y -= dvVert * spinScale * contact.ty;
+        const dPitch = dvVert + dn * contact.noseLever;
+        a.dw.x -= dPitch * spinScale * contact.tx;
+        a.dw.y -= dPitch * spinScale * contact.ty;
       }
     }
     for (const { ball, dv, dw } of members) {
@@ -1076,9 +1096,9 @@ export class AdvancedPhysicsEngine implements IPhysicsEngine {
     const res = this.baseline.computeCueImpact(shot);
     if (res.miscued || shot.tipOffsetX === 0) return res;
     const normX = Math.abs(shot.tipOffsetX) / this.table.ballRadius;
-    if (normX < 0.23) {
-      const t = normX / 0.23;
-      const baseGain = 0.24 + 0.76 * t * t * t;
+    if (normX < 0.22) {
+      const t = normX / 0.22;
+      const baseGain = 0.34 + 0.66 * t * t;
       const powerCompression = Math.max(0, Math.min(1, (shot.cueSpeed - 2.8) / 0.8));
       const sideGain = baseGain + (1 - baseGain) * powerCompression;
       return {

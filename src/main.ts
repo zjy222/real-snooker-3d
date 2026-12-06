@@ -1897,6 +1897,14 @@ class SnookerApp {
       now / 1000,
     );
 
+    const basePreviewSpeed =
+      readout.powerGear === 'soft' ? 1.25 : readout.powerGear === 'power' ? 3.95 : 2.55;
+    const rawPreviewSpeed =
+      readout.isStroking && !aiActive && !onlineRemoteActive
+        ? basePreviewSpeed * (0.62 + Math.min(0.75, Math.max(0, readout.cuePullback - 0.025) * 2.15))
+        : basePreviewSpeed;
+    const previewCueSpeed = Math.round(rawPreviewSpeed / 0.15) * 0.15;
+
     this.sceneMgr.updateCueAndAim(this.balls, {
       aimAngle: activeAngle,
       elevation: effectiveElevation,
@@ -1905,6 +1913,7 @@ class SnookerApp {
       cuePullback: activePullback,
       cueLateralOffset: aiActive || onlineRemoteActive ? 0 : readout.cueLateralOffset,
       restType: clearance.restType,
+      previewCueSpeed,
       visible: !this.isPlayingShot && !this.isPlacingCueBall,
     });
     this.sceneMgr.updateCamera(
@@ -1947,7 +1956,9 @@ class SnookerApp {
     const xMm = (this.strokeCtrl.tipOffsetX * 1000).toFixed(1);
     const yMm = (this.strokeCtrl.tipOffsetY * 1000).toFixed(1);
     const spinName = this.describeSpin(nx, ny);
-    const isMiscueZone = Math.hypot(nx, ny) > 0.65 * (0.45 + 0.55 * this.strokeCtrl.chalkLevel);
+    const isMiscueZone =
+      Math.hypot(nx, ny) >
+      defaultPhysicsEngine.config.muTipMax * (0.45 + 0.55 * this.strokeCtrl.chalkLevel);
     this.elOverlayLabel.textContent = `${spinName} (${xMm}, ${yMm} mm)${isMiscueZone ? ' ⚠ 易滑杆' : ''} · X 归中`;
     this.elTipOverlay.classList.toggle(
       'active',

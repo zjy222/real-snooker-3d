@@ -185,7 +185,7 @@ export class MouseStrokeController {
     const maxR = 0.85;
     const u = Math.max(-1, Math.min(1, rawNx / maxR));
     const au = Math.abs(u);
-    return Math.sign(u) * maxR * (0.38 * au + 0.62 * Math.pow(au, 2.2));
+    return Math.sign(u) * maxR * (0.72 * au + 0.28 * Math.pow(au, 1.7));
   }
 
   private invertCurveHorizontal(physNx: number): number {

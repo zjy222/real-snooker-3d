@@ -90,19 +90,11 @@ export class BaselinePhysicsEngine implements IPhysicsEngine {
     const effectiveAngle = shot.aimAngle + shot.lateralErrorRad;
     const ux = Math.cos(effectiveAngle);
     const uy = Math.sin(effectiveAngle);
-    // Player's right unit vector in XY (Z up)
-    const rx = uy;
-    const ry = -ux;
 
     // Elevation angle (clamped to realistic range)
     const alpha = Math.max(0, Math.min(Math.PI * 0.44, shot.elevation));
     const cosA = Math.cos(alpha);
     const sinA = Math.sin(alpha);
-
-    // Cue direction vector: (cosA * u, -sinA * z)
-    const dx = cosA * ux;
-    const dy = cosA * uy;
-    const dz = -sinA;
 
     if (miscued) {
       // Glancing weak deflected impact on miscue
@@ -118,14 +110,13 @@ export class BaselinePhysicsEngine implements IPhysicsEngine {
     }
 
     // Standard rigid-body cue impact impulse with tip offset (Alciatore / Marlow formulation)
-    const c = Math.sqrt(Math.max(0, R * R - a * a - b * b));
     const eTip = 0.72;
     // Effective inertia factor from offset lever arms
     const leverFactor = (2.5 * (a * a + b * b)) / (R * R);
     const J = ((1 + eTip) * m * M * shot.cueSpeed) / (M + m * (1 + leverFactor));
 
-    // Squirt (cue ball deflection away from side English)
-    const squirtAngle = -(a / R) * this.config.squirtFactor;
+    // Squirt pushes the cue ball away from the side struck (+a Right English -> +Y Left)
+    const squirtAngle = (a / R) * this.config.squirtFactor;
     const cosSq = Math.cos(squirtAngle);
     const sinSq = Math.sin(squirtAngle);
 
@@ -136,25 +127,19 @@ export class BaselinePhysicsEngine implements IPhysicsEngine {
     const vx = vxBase * cosSq - vyBase * sinSq;
     const vy = vxBase * sinSq + vyBase * cosSq;
 
-    // Contact point relative to ball center: r = -c*u + a*r_side + b*z
-    const px = -c * ux + a * rx;
-    const py = -c * uy + a * ry;
-    const pz = b;
-
-    // Torque impulse: L = r x (J * d_cue)
-    // Scale vertical-impulse lateral roll coupling by elevation so flat shots stay straight
-    // while elevated Swerve / Massé shots retain full curve.
-    const Jx = J * dx;
-    const Jy = J * dy;
-    const Jz = J * dz;
+    // Exact 3D torque in the plane perpendicular to cue direction d = (ux*cosA, uy*cosA, -sinA):
+    // contact r = -c*d + a*r_side + b*u_perp, where u_perp = (ux*sinA, uy*sinA, cosA).
+    // Since d x d = 0, L = a*J*(r_side x d) + b*J*(u_perp x d):
+    //   r_side x d = (ux*sinA, uy*sinA, cosA)  -> lateral massé/swerve roll + vertical side spin
+    //   u_perp x d = (-uy, ux, 0)              -> pure topspin/backspin regardless of elevation!
     const swerveScale =
       alpha < 0.12
         ? 0.18 * (alpha / 0.12)
         : Math.min(1, 0.18 + 0.82 * ((alpha - 0.12) / 0.16));
 
-    const Lx = (-c * uy + a * ry * swerveScale) * Jz - pz * Jy;
-    const Ly = pz * Jx - (-c * ux + a * rx * swerveScale) * Jz;
-    const Lz = px * Jy - py * Jx;
+    const Lx = a * swerveScale * ux * J * sinA - b * uy * J;
+    const Ly = a * swerveScale * uy * J * sinA + b * ux * J;
+    const Lz = a * J * cosA;
 
     // Slight vertical hop only on deliberate steep jump strokes (> ~30 deg, hard center-ish strike)
     let vz = 0;

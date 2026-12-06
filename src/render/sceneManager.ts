@@ -53,6 +53,8 @@ export interface AimVisualState {
   cueLateralOffset: number;
   /** Deploy 3D mechanical brass rest when cue ball is out of hand-bridge reach */
   restType?: 'none' | 'cross' | 'spider';
+  /** Representative cue speed for spin-aware trajectory preview (m/s) */
+  previewCueSpeed?: number;
   visible: boolean;
 }
 
@@ -104,7 +106,7 @@ export class SnookerSceneManager {
   private camDirector = new SnookerCameraDirector();
   private previewEngine: IPhysicsEngine = new AdvancedPhysicsEngine({
     ...defaultPhysicsEngine.config,
-    maxSimTime: 1.55,
+    maxSimTime: 2.35,
     recordInterval: 1 / 90,
   });
   private lastPreviewKey = '';
@@ -836,10 +838,16 @@ export class SnookerSceneManager {
     const sinE = Math.sin(aim.elevation);
 
     const tipX =
-      cueBall.pos.x - ux * cosE * totalBack + rx * (aim.tipOffsetX + aim.cueLateralOffset);
+      cueBall.pos.x -
+      ux * cosE * totalBack +
+      ux * sinE * aim.tipOffsetY +
+      rx * (aim.tipOffsetX + aim.cueLateralOffset);
     const tipY =
-      cueBall.pos.y - uy * cosE * totalBack + ry * (aim.tipOffsetX + aim.cueLateralOffset);
-    const tipZ = cueBall.pos.z + aim.tipOffsetY + sinE * totalBack;
+      cueBall.pos.y -
+      uy * cosE * totalBack +
+      uy * sinE * aim.tipOffsetY +
+      ry * (aim.tipOffsetX + aim.cueLateralOffset);
+    const tipZ = cueBall.pos.z + cosE * aim.tipOffsetY + sinE * totalBack;
 
     physToThree({ x: tipX, y: tipY, z: tipZ }, this.cueStick.position);
 
@@ -871,12 +879,13 @@ export class SnookerSceneManager {
     }
 
     // Novice mode: Real physics preview showing Squirt, Swerve, CIT/SIT, Topspin Follow, Stun, Backspin Draw, and Cushion Side Rebound!
-    const previewKey = `${cueBall.pos.x.toFixed(4)}|${cueBall.pos.y.toFixed(4)}|${aim.aimAngle.toFixed(5)}|${aim.elevation.toFixed(3)}|${aim.tipOffsetX.toFixed(5)}|${aim.tipOffsetY.toFixed(5)}|${balls.filter((b) => b.status === 'on_table').length}`;
+    const previewSpeed = Math.max(0.6, Math.min(5.5, aim.previewCueSpeed ?? 2.55));
+    const previewKey = `${cueBall.pos.x.toFixed(4)}|${cueBall.pos.y.toFixed(4)}|${aim.aimAngle.toFixed(5)}|${aim.elevation.toFixed(3)}|${aim.tipOffsetX.toFixed(5)}|${aim.tipOffsetY.toFixed(5)}|${previewSpeed.toFixed(2)}|${balls.filter((b) => b.status === 'on_table').length}`;
     const nowMs = performance.now();
     if (previewKey !== this.lastPreviewKey && nowMs - this.lastPreviewMs >= 20) {
       this.lastPreviewKey = previewKey;
       this.lastPreviewMs = nowMs;
-      this.updatePhysicsAimPreview(cueBall, balls, aim);
+      this.updatePhysicsAimPreview(cueBall, balls, aim, previewSpeed);
     }
   }
 
@@ -891,13 +900,14 @@ export class SnookerSceneManager {
     cueBall: BallState,
     balls: readonly BallState[],
     aim: AimVisualState,
+    previewSpeed: number,
   ): void {
     const previewRes = this.previewEngine.simulateShot(balls, {
       aimAngle: aim.aimAngle,
       elevation: aim.elevation,
       tipOffsetX: aim.tipOffsetX,
       tipOffsetY: aim.tipOffsetY,
-      cueSpeed: 1.95,
+      cueSpeed: previewSpeed,
       cueMass: DEFAULT_CUE_MASS,
       chalkLevel: 1.0,
       lateralErrorRad: 0,

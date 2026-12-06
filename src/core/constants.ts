@@ -216,7 +216,7 @@ export const DEFAULT_PHYSICS_CONFIG: PhysicsConfig = {
   eCushion: 0.62,
   muCushion: 0.115,
   eJaw: 0.68,
-  muTipMax: 0.65,
+  muTipMax: 0.74,
   squirtFactor: 0.0075,
   fixedDt: 1 / 1000,
   maxSimTime: 18,
