@@ -1271,6 +1271,7 @@ export function buildSnookerTableGroup(): THREE.Group {
 
   // Overhead 3-cell louvered tournament light canopy with suspension rods
   const canopyGroup = new THREE.Group();
+  canopyGroup.name = 'overhead_light_canopy';
   canopyGroup.position.set(0, 1.82, 0);
 
   const canopyBody = new THREE.Mesh(

@@ -16,7 +16,7 @@ export interface StrokeReadout {
   proStraightness: boolean;
 }
 
-interface MotionSample {
+export interface MotionSample {
   t: number;
   dy: number;
   dx: number;
@@ -27,6 +27,108 @@ const GEAR_SCALE: Record<PowerGear, number> = {
   normal: 1.0,
   power: 1.42,
 };
+
+/**
+ * Computes forward stroke speed (px/ms) and lateral steering ratio strictly from
+ * contiguous forward delivery samples, ignoring any pre-shot pause at top of backswing.
+ */
+export function computeForwardStrokeMetrics(samples: readonly MotionSample[]): {
+  forwardPxPerMs: number;
+  lateralRatio: number;
+} {
+  if (samples.length === 0) {
+    return { forwardPxPerMs: 0, lateralRatio: 0 };
+  }
+
+  const lastIdx = samples.length - 1;
+  const latestT = samples[lastIdx].t;
+  let firstForwardIdx = lastIdx;
+  let forwardPx = 0;
+  let lateralPx = 0;
+  let forwardCount = 0;
+  let peakWinPx = 0;
+  let peakCount = 0;
+  let firstPeakIdx = lastIdx;
+  let prevIncludedT: number | null = null;
+
+  for (let i = lastIdx; i >= 0; i--) {
+    const s = samples[i];
+    if (s.dy > 1) break; // Reached backswing portion — stop here!
+    if (prevIncludedT !== null && prevIncludedT - s.t > 28) break; // Pause gap between forward thrusts
+    if (s.dy < 0) {
+      forwardPx += -s.dy;
+      lateralPx += s.dx;
+      forwardCount++;
+      firstForwardIdx = i;
+      prevIncludedT = s.t;
+      if (latestT - s.t <= 22) {
+        peakWinPx += -s.dy;
+        peakCount++;
+        firstPeakIdx = i;
+      }
+    }
+  }
+
+  if (forwardPx <= 0.5) {
+    return { forwardPxPerMs: 0, lateralRatio: 0 };
+  }
+
+  let dt: number;
+  if (
+    firstForwardIdx > 0 &&
+    samples[firstForwardIdx - 1].dy <= 1 &&
+    samples[firstForwardIdx].t - samples[firstForwardIdx - 1].t <= 24
+  ) {
+    dt = Math.max(8, latestT - samples[firstForwardIdx - 1].t);
+  } else {
+    const avgEventDt =
+      forwardCount > 1
+        ? Math.max(4, Math.min(16, (latestT - samples[firstForwardIdx].t) / (forwardCount - 1)))
+        : 12;
+    dt = Math.max(8, latestT - samples[firstForwardIdx].t + avgEventDt);
+  }
+  const burstPxPerMs = forwardPx / dt;
+
+  let peakWindowPxPerMs = 0;
+  if (peakWinPx > 0.5) {
+    let peakDt: number;
+    if (
+      firstPeakIdx > 0 &&
+      samples[firstPeakIdx - 1].dy <= 1 &&
+      samples[firstPeakIdx].t - samples[firstPeakIdx - 1].t <= 24
+    ) {
+      peakDt = Math.max(6, latestT - samples[firstPeakIdx - 1].t);
+    } else {
+      const avgPeakDt =
+        peakCount > 1
+          ? Math.max(4, Math.min(16, (latestT - samples[firstPeakIdx].t) / (peakCount - 1)))
+          : 10;
+      peakDt = Math.max(6, latestT - samples[firstPeakIdx].t + avgPeakDt);
+    }
+    peakWindowPxPerMs = peakWinPx / peakDt;
+  }
+
+  const forwardPxPerMs = Math.max(burstPxPerMs, peakWindowPxPerMs * 0.95);
+  const lateralRatio = forwardPx > 4 ? lateralPx / forwardPx : 0;
+  return { forwardPxPerMs, lateralRatio };
+}
+
+/**
+ * Maps mouse forward speed (px/ms) + gear/sensitivity/backswing into physical cue speed (m/s),
+ * preserving soft touch while letting crisp stun/punch strokes reach 2.2–3.6 m/s cleanly.
+ */
+export function mapStrokeSpeedToCueSpeed(
+  pxPerMs: number,
+  powerGear: PowerGear,
+  powerSensitivity: number,
+  maxBackswing: number,
+): number {
+  if (pxPerMs <= 0.01) return 0;
+  const gear = GEAR_SCALE[powerGear] * powerSensitivity;
+  const backswingBonus = 0.96 + Math.min(0.46, maxBackswing * 1.45);
+  const raw = (0.16 + 1.48 * Math.pow(pxPerMs, 0.94)) * gear * backswingBonus;
+  return Math.min(7.2, raw);
+}
 
 /**
  * Real Pool 3D-inspired Free-Mouse Snooker Controls:
@@ -64,6 +166,8 @@ export class MouseStrokeController {
   private maxBackswingInStroke = 0.025;
   private cueLateralOffset = 0;
   private samples: MotionSample[] = [];
+  private peakForwardPxPerMs = 0;
+  private peakForwardTimestamp = 0;
   private lastMouseX: number | null = null;
   private lastMouseY: number | null = null;
 
@@ -377,6 +481,8 @@ export class MouseStrokeController {
     this.maxBackswingInStroke = 0.025;
     this.cueLateralOffset = 0;
     this.samples = [];
+    this.peakForwardPxPerMs = 0;
+    this.peakForwardTimestamp = 0;
     this.liveSpeedMs = 0;
     if (!this.isPointerLocked) {
       this.requestRawLock();
@@ -389,6 +495,8 @@ export class MouseStrokeController {
     this.cueLateralOffset = 0;
     this.liveSpeedMs = 0;
     this.samples = [];
+    this.peakForwardPxPerMs = 0;
+    this.peakForwardTimestamp = 0;
   }
 
   private requestRawLock(): void {
@@ -432,13 +540,35 @@ export class MouseStrokeController {
       this.cueLateralOffset = 0;
     }
 
+    if (dy > 2) {
+      this.peakForwardPxPerMs = 0;
+      this.peakForwardTimestamp = 0;
+    }
+
     this.samples.push({ t: now, dy, dx });
-    while (this.samples.length > 0 && now - this.samples[0].t > 50) {
+    while (this.samples.length > 0 && now - this.samples[0].t > 80) {
       this.samples.shift();
     }
 
-    const { forwardPxPerMs, lateralRatio } = this.computeStrokeMetrics();
-    this.liveSpeedMs = this.mapForwardSpeedToCueSpeed(forwardPxPerMs);
+    const { forwardPxPerMs, lateralRatio } = computeForwardStrokeMetrics(this.samples);
+    if (forwardPxPerMs > 0) {
+      if (now - this.peakForwardTimestamp > 90) {
+        this.peakForwardPxPerMs = forwardPxPerMs;
+      } else {
+        this.peakForwardPxPerMs = Math.max(this.peakForwardPxPerMs, forwardPxPerMs);
+      }
+      this.peakForwardTimestamp = now;
+    }
+    const effectivePxPerMs =
+      now - this.peakForwardTimestamp <= 90
+        ? Math.max(forwardPxPerMs, this.peakForwardPxPerMs * 0.92)
+        : forwardPxPerMs;
+    this.liveSpeedMs = mapStrokeSpeedToCueSpeed(
+      effectivePxPerMs,
+      this.powerGear,
+      this.powerSensitivity,
+      this.maxBackswingInStroke,
+    );
 
     if (prevPullback > 0 && this.cuePullback <= 0 && this.maxBackswingInStroke >= 0.032) {
       const cueSpeed = Math.max(0.14, Math.min(7.2, this.liveSpeedMs));
@@ -468,61 +598,5 @@ export class MouseStrokeController {
       this.elevation = 0.028;
       this.onFireShot(shot);
     }
-  }
-
-  private computeStrokeMetrics(): { forwardPxPerMs: number; lateralRatio: number } {
-    if (this.samples.length === 0) {
-      return { forwardPxPerMs: 0, lateralRatio: 0 };
-    }
-    // Walk backward from the latest sample to measure BOTH the forward delivery burst
-    // and peak 20ms impact-window speed right before contact (avoids batched-event deceleration)
-    const lastIdx = this.samples.length - 1;
-    const latestT = this.samples[lastIdx].t;
-    let firstForwardIdx = lastIdx;
-    let forwardPx = 0;
-    let lateralPx = 0;
-    let peakWinPx = 0;
-    let firstPeakIdx = lastIdx;
-
-    for (let i = lastIdx; i >= 0; i--) {
-      const s = this.samples[i];
-      if (s.dy > 1) break; // Reached backswing portion — stop here!
-      if (s.dy < 0) {
-        forwardPx += -s.dy;
-        lateralPx += s.dx;
-        firstForwardIdx = i;
-        if (latestT - s.t <= 22) {
-          peakWinPx += -s.dy;
-          firstPeakIdx = i;
-        }
-      }
-    }
-
-    if (forwardPx <= 0.5) {
-      return { forwardPxPerMs: 0, lateralRatio: 0 };
-    }
-
-    const startIdx = Math.max(0, firstForwardIdx - 1);
-    const dt = Math.max(8, latestT - this.samples[startIdx].t);
-    const burstPxPerMs = forwardPx / dt;
-
-    let peakWindowPxPerMs = 0;
-    if (peakWinPx > 0.5) {
-      const peakStartIdx = Math.max(0, firstPeakIdx - 1);
-      const peakDt = Math.max(6, latestT - this.samples[peakStartIdx].t);
-      peakWindowPxPerMs = peakWinPx / peakDt;
-    }
-
-    const forwardPxPerMs = Math.max(burstPxPerMs, peakWindowPxPerMs * 0.92);
-    const lateralRatio = forwardPx > 4 ? lateralPx / forwardPx : 0;
-    return { forwardPxPerMs, lateralRatio };
-  }
-
-  private mapForwardSpeedToCueSpeed(pxPerMs: number): number {
-    if (pxPerMs <= 0.01) return 0;
-    const gear = GEAR_SCALE[this.powerGear] * this.powerSensitivity;
-    const backswingBonus = 0.85 + Math.min(0.62, this.maxBackswingInStroke * 1.75);
-    const raw = (0.14 + 1.08 * Math.pow(pxPerMs, 1.08)) * gear * backswingBonus;
-    return Math.min(7.2, raw);
   }
 }

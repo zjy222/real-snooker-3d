@@ -1,6 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import { computeCueClearance } from '../src/controls/cueClearance';
 import {
+  computeForwardStrokeMetrics,
+  mapStrokeSpeedToCueSpeed,
+} from '../src/controls/strokeController';
+import {
   BALL_POINTS,
   BALL_RADIUS,
   createStandardRack,
@@ -569,5 +573,80 @@ describe('Sprint 2 continuous physics', () => {
     expect(run20).toBeGreaterThan(run50);
     expect(check20 - plain).toBeGreaterThan(1.5);
     expect(plain - run20).toBeGreaterThan(0.6);
+  });
+
+  it('preserves punchy stun stroke speed after a pause at top of backswing while keeping soft touches gentle', () => {
+    const punchMetrics = computeForwardStrokeMetrics([
+      { t: 0, dy: 3, dx: 0 },
+      { t: 42, dy: -18, dx: 0 },
+      { t: 58, dy: -22, dx: 0 },
+      { t: 74, dy: -24, dx: 0 },
+      { t: 90, dy: -19, dx: 0 },
+    ]);
+    expect(punchMetrics.forwardPxPerMs).toBeGreaterThan(1.2);
+    const stunSpeed = mapStrokeSpeedToCueSpeed(punchMetrics.forwardPxPerMs, 'normal', 1.0, 0.1);
+    expect(stunSpeed).toBeGreaterThanOrEqual(2.1);
+    expect(stunSpeed).toBeLessThanOrEqual(3.6);
+
+    const softMetrics = computeForwardStrokeMetrics([
+      { t: 0, dy: -2, dx: 0 },
+      { t: 16, dy: -2, dx: 0 },
+      { t: 32, dy: -2, dx: 0 },
+      { t: 48, dy: -2, dx: 0 },
+    ]);
+    const softNormal = mapStrokeSpeedToCueSpeed(softMetrics.forwardPxPerMs, 'normal', 1.0, 0.05);
+    const softGear = mapStrokeSpeedToCueSpeed(softMetrics.forwardPxPerMs, 'soft', 1.0, 0.05);
+    expect(softNormal).toBeLessThan(0.55);
+    expect(softGear).toBeLessThan(0.3);
+  });
+
+  it('executes crisp 1.0 m straight stop and 30-degree cut stun along the 90-degree tangent', () => {
+    const pocket = SNOOKER_TABLE.pockets.find((p) => p.id === 'top_left')!;
+    const redX = 1.2;
+    const redY = 0.55;
+    const dx = pocket.dropCenter.x - redX;
+    const dy = pocket.dropCenter.y - redY;
+    const len = Math.hypot(dx, dy);
+    const ux = dx / len;
+    const uy = dy / len;
+    const potAngle = Math.atan2(uy, ux);
+
+    // 1. Straight 1.0 m stun stop
+    const straightRes = defaultPhysicsEngine.simulateShot(
+      [ball('cue', 'cue', redX - ux * 1.0, redY - uy * 1.0), ball('red_1', 'red', redX, redY)],
+      makeShot({
+        aimAngle: potAngle,
+        elevation: 0.028,
+        cueSpeed: 2.6,
+        tipOffsetY: -0.24 * BALL_RADIUS,
+      }),
+    );
+    const impactX = redX - ux * 2 * BALL_RADIUS;
+    const impactY = redY - uy * 2 * BALL_RADIUS;
+    const finalCue = straightRes.finalBalls[0];
+    expect(straightRes.finalBalls[1].status).toBe('potted');
+    expect(Math.hypot(finalCue.pos.x - impactX, finalCue.pos.y - impactY)).toBeLessThan(0.1);
+
+    // 2. 30-degree cut 1.0 m stun stays near pure 90-degree tangent line
+    const approachAngle = potAngle - (30 * Math.PI) / 180;
+    const tangentAngle = potAngle - Math.PI / 2;
+    const cutRes = defaultPhysicsEngine.simulateShot(
+      [
+        ball('cue', 'cue', impactX - Math.cos(approachAngle), impactY - Math.sin(approachAngle)),
+        ball('red_1', 'red', redX, redY),
+      ],
+      makeShot({
+        aimAngle: approachAngle,
+        elevation: 0.028,
+        cueSpeed: 2.6,
+        tipOffsetY: -0.24 * BALL_RADIUS,
+      }),
+    );
+    const hitT = cutRes.events.find((e) => e.type === 'ball_ball')!.time;
+    const post = cutRes.frames.find((f) => f.time >= hitT + 0.3)!.balls[0];
+    let diffDeg = ((Math.atan2(post.vel.y, post.vel.x) - tangentAngle) * 180) / Math.PI;
+    while (diffDeg > 180) diffDeg -= 360;
+    while (diffDeg < -180) diffDeg += 360;
+    expect(Math.abs(diffDeg)).toBeLessThan(8);
   });
 });

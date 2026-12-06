@@ -263,7 +263,7 @@ body,
 
 .mini-miscue-ring {
   position: absolute;
-  inset: 8px;
+  inset: 6px;
   border-radius: 50%;
   border: 1px dashed rgba(185, 28, 28, 0.5);
 }
@@ -333,7 +333,7 @@ body,
 
 .tip-reticle-miscue {
   position: absolute;
-  inset: 37px;
+  inset: 28px;
   border-radius: 50%;
   border: 1.5px dashed rgba(185, 28, 28, 0.55);
 }

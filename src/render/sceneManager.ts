@@ -67,6 +67,7 @@ export class SnookerSceneManager {
   private ballShadows = new Map<string, THREE.Mesh>();
   private pocketVisuals = new Map<string, PocketVisualRef>();
   private pocketAnimator = new PocketDropAnimator();
+  private lightCanopy: THREE.Object3D | null = null;
   private composer: EffectComposer;
   private bloomPass: UnrealBloomPass;
   private cueStick: THREE.Group;
@@ -139,6 +140,7 @@ export class SnookerSceneManager {
 
     this.setupLighting();
     const tableGroup = buildSnookerTableGroup();
+    this.lightCanopy = tableGroup.getObjectByName('overhead_light_canopy') ?? null;
     this.scene.add(tableGroup);
 
     for (const p of SNOOKER_TABLE.pockets) {
@@ -1190,6 +1192,10 @@ export class SnookerSceneManager {
       },
       dt,
     );
+
+    if (this.lightCanopy) {
+      this.lightCanopy.visible = this.cameraMode !== 'overhead' && this.camera.position.y < 1.55;
+    }
   }
 
   resize(width: number, height: number): void {

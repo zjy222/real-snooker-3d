@@ -1455,9 +1455,11 @@ class SnookerApp {
 
   private describeSpin(nx: number, ny: number): string {
     const parts: string[] = [];
-    if (ny > 0.14) parts.push('高杆');
-    else if (ny < -0.36) parts.push('强低杆');
-    else if (ny < -0.14) parts.push('斯登/低杆');
+    if (ny > 0.42) parts.push('强高杆');
+    else if (ny > 0.14) parts.push('高杆');
+    else if (ny < -0.46) parts.push('强低杆');
+    else if (ny < -0.28) parts.push('低杆');
+    else if (ny < -0.10) parts.push('中低/蹬杆');
     if (nx > 0.14) parts.push('右塞');
     else if (nx < -0.14) parts.push('左塞');
     return parts.length > 0 ? parts.join('+') : '中杆';
