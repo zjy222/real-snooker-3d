@@ -881,7 +881,7 @@ export class SnookerSceneManager {
     }
 
     // Novice mode: Real physics preview showing Squirt, Swerve, CIT/SIT, Topspin Follow, Stun, Backspin Draw, and Cushion Side Rebound!
-    const previewSpeed = Math.max(0.6, Math.min(5.5, aim.previewCueSpeed ?? 2.55));
+    const previewSpeed = aim.previewCueSpeed ?? 1.55;
     const previewKey = `${cueBall.pos.x.toFixed(4)}|${cueBall.pos.y.toFixed(4)}|${aim.aimAngle.toFixed(5)}|${aim.elevation.toFixed(3)}|${aim.tipOffsetX.toFixed(5)}|${aim.tipOffsetY.toFixed(5)}|${previewSpeed.toFixed(2)}|${balls.filter((b) => b.status === 'on_table').length}`;
     const nowMs = performance.now();
     if (previewKey !== this.lastPreviewKey && nowMs - this.lastPreviewMs >= 20) {

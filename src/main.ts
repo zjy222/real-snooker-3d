@@ -2,7 +2,7 @@ import './style.css';
 import { defaultSnookerAI, type AIAction, type AIDifficulty } from './ai';
 import { SnookerSoundEngine } from './audio/soundEngine';
 import { computeCueClearance } from './controls/cueClearance';
-import { MouseStrokeController, type PowerGear } from './controls/strokeController';
+import { CUE_SPEED_LIMIT, MouseStrokeController, type PowerGear } from './controls/strokeController';
 import {
   BALL_HEX_COLORS,
   BALL_RADIUS,
@@ -901,6 +901,7 @@ class SnookerApp {
   private startNewMatch(): void {
     this.cancelAITurn();
     this.sceneMgr.clearPocketAnimations();
+    this.sound.cancelShot();
     this.isPlayingShot = false;
     this.isPlacingCueBall = false;
     this.activeResult = null;
@@ -1468,6 +1469,7 @@ class SnookerApp {
   private loadDrill(drill: PracticeDrillId): void {
     this.cancelAITurn();
     this.sceneMgr.clearPocketAnimations();
+    this.sound.cancelShot();
     this.isPlayingShot = false;
     this.isPlacingCueBall = false;
     this.activeResult = null;
@@ -1495,6 +1497,7 @@ class SnookerApp {
   private retryPreviousShot(): void {
     if (this.preShotBalls.length === 0) return;
     this.sceneMgr.clearPocketAnimations();
+    this.sound.cancelShot();
     this.isPlayingShot = false;
     this.balls = cloneBalls(this.preShotBalls);
     this.strokeCtrl.setAimAngleImmediate(this.preShotAimAngle);
@@ -1557,6 +1560,7 @@ class SnookerApp {
     this.playbackFrameIdx = 0;
     this.playedEventIdx = 0;
     this.isPlayingShot = true;
+    this.sound.beginShot(result.events, result.shot);
 
     this.sceneMgr.renderShotTrace(this.showTrace ? result : null);
     this.renderTelemetry(result);
@@ -1694,6 +1698,7 @@ class SnookerApp {
       const res = this.activeResult;
       const prevSimTime = Math.min(res.duration, this.playbackTime);
       this.playbackTime += dt;
+      this.sound.scheduleShot(this.playbackTime, res.shot);
       const clampedSimTime = Math.min(res.duration, this.playbackTime);
       const simDt = Math.max(0, clampedSimTime - prevSimTime);
 
@@ -1702,7 +1707,6 @@ class SnookerApp {
         res.events[this.playedEventIdx].time <= this.playbackTime
       ) {
         const ev = res.events[this.playedEventIdx];
-        this.sound.playEvent(ev, res.shot);
         if (ev.type === 'ball_pocket') {
           this.triggerPocketVisualForEvent(ev, res);
         }
@@ -1899,13 +1903,12 @@ class SnookerApp {
       now / 1000,
     );
 
-    const basePreviewSpeed =
-      readout.powerGear === 'soft' ? 1.25 : readout.powerGear === 'power' ? 3.95 : 2.55;
+    const basePreviewSpeed = CUE_SPEED_LIMIT[readout.powerGear] * 0.45;
     const rawPreviewSpeed =
       readout.isStroking && !aiActive && !onlineRemoteActive
-        ? basePreviewSpeed * (0.62 + Math.min(0.75, Math.max(0, readout.cuePullback - 0.025) * 2.15))
+        ? readout.liveSpeedMs || basePreviewSpeed
         : basePreviewSpeed;
-    const previewCueSpeed = Math.round(rawPreviewSpeed / 0.15) * 0.15;
+    const previewCueSpeed = Math.max(0.055, Math.round(rawPreviewSpeed / 0.05) * 0.05);
 
     this.sceneMgr.updateCueAndAim(this.balls, {
       aimAngle: activeAngle,
@@ -1970,7 +1973,7 @@ class SnookerApp {
     this.elStrokeFilament.classList.toggle('active', readout.isStroking && !this.isPlayingShot);
     if (readout.isStroking) {
       this.elFilamentText.textContent = `拉杆 ${(Math.max(0, readout.cuePullback) * 100).toFixed(1)} cm · ${readout.liveSpeedMs.toFixed(2)} m/s`;
-      this.elMeterFill.style.width = `${Math.min(100, (readout.liveSpeedMs / 6.8) * 100)}%`;
+      this.elMeterFill.style.width = `${Math.min(100, (readout.liveSpeedMs / CUE_SPEED_LIMIT[readout.powerGear]) * 100)}%`;
     }
     this.syncGearButton();
   };

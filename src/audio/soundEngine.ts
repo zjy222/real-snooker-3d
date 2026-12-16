@@ -111,94 +111,73 @@ function normalizeBuffer(
   return data;
 }
 
+// Each mode is excited once by contact. The decay times are in seconds.
+// Higher modes die first, leaving a short, darker sound from the table.
+function addMode(data: Float32Array, sr: number, onset: number, hz: number, decay: number, gain: number): void {
+  if (hz >= sr * 0.45) return;
+  const start = Math.round(sr * onset);
+  const end = Math.min(data.length, start + Math.ceil(7 * sr * decay));
+  for (let i = start; i < end; i++) {
+    const t = (i - start) / sr;
+    data[i] += gain * Math.sin(2 * Math.PI * hz * t) * Math.exp(-t / decay);
+  }
+}
+
+// Short, filtered reflections off the bed and rails, before the room reverb.
+function addReflections(data: Float32Array, sr: number): void {
+  const dry = data.slice();
+  for (const [delay, gain] of [[0.0027, -0.16], [0.0064, 0.11], [0.0117, 0.075], [0.018, -0.04]]) {
+    const offset = Math.round(sr * delay);
+    let reflected = 0;
+    const alpha = 1 - Math.exp(-2 * Math.PI * 3400 / sr);
+    for (let i = offset; i < data.length; i++) {
+      reflected += alpha * (dry[i - offset] - reflected);
+      data[i] += gain * reflected;
+    }
+  }
+}
+
+type BallTier = 'soft' | 'med' | 'hard' | 'pack';
+type SoundEvent = PhysicsEvent & { pack?: boolean };
+
 export function synthesizeCeramicBallPcm(
   sr: number,
-  tier: 'soft' | 'med' | 'hard',
+  tier: BallTier,
   variant: number,
 ): Float32Array {
-  const len = Math.floor(sr * 0.024);
-  const data = new Float32Array(len);
-  const rand = createDeterministicNoise(10007 + variant * 7919 + tier.charCodeAt(0) * 131);
-
-  const detune = 0.97 + (variant % 5) * 0.015;
-  const spec =
-    tier === 'soft'
-      ? {
-          f0: 2320 * detune,
-          f1: 3350 * detune,
-          dt1: 0.00024,
-          w1: 0.3,
-          fSlate: 1580,
-          dtSlate: 0.0006,
-          wSlate: -0.18,
-          burstTau: 0.00055,
-          tailTau: 0.0024,
-          wPorcelain: 0.32,
-          wAir: 0.12,
-        }
-      : tier === 'med'
-        ? {
-            f0: 2680 * detune,
-            f1: 3850 * detune,
-            dt1: 0.00021,
-            w1: 0.34,
-            fSlate: 1660,
-            dtSlate: 0.00055,
-            wSlate: -0.18,
-            burstTau: 0.00048,
-            tailTau: 0.0021,
-            wPorcelain: 0.48,
-            wAir: 0.2,
-          }
-        : {
-            f0: 3020 * detune,
-            f1: 4350 * detune,
-            dt1: 0.000185,
-            w1: 0.38,
-            fSlate: 1740,
-            dtSlate: 0.0005,
-            wSlate: -0.19,
-            burstTau: 0.00042,
-            tailTau: 0.0018,
-            wPorcelain: 0.48,
-            wAir: 0.3,
-          };
-
-  const rSlateWeight = createSvfBandpass(sr, 1520 * detune, 1.5);
-  const rCeramicCore = createSvfBandpass(sr, 2680 * detune, 2.4);
-  const rPorcelainSnap = createSvfBandpass(sr, 4180 * detune, 3.0);
-  const rContactAir = createSvfBandpass(sr, 6500 * detune, 2.4);
-
-  const t0 = 0.00065;
-  const fadeSamples = Math.max(8, Math.floor(sr * 0.00025));
-
-  for (let i = 0; i < len; i++) {
+  const data = new Float32Array(Math.floor(sr * 0.058));
+  const rand = createDeterministicNoise(10007 + variant * 7919);
+  const hard = { soft: 0, med: 0.48, hard: 1, pack: 0.92 }[tier];
+  const pitch = 1 + rand() * 0.022;
+  const t0 = 0.0008;
+  const grain = createSvfBandpass(sr, 3650 + hard * 1800, 1.35);
+  for (let i = 0; i < data.length && i < sr * 0.009; i++) {
     const t = i / sr;
-    const onset = i < fadeSamples ? 0.5 * (1 - Math.cos((Math.PI * i) / fadeSamples)) : 1;
-
-    const direct =
-      1.0 * rickerWavelet(t, t0, spec.f0) +
-      spec.w1 * rickerWavelet(t, t0 + spec.dt1, spec.f1) +
-      spec.wSlate * rickerWavelet(t, t0 + spec.dtSlate, spec.fSlate);
-
-    const n = rand();
-    const burst = t > 0.00035 ? Math.exp(-(t - 0.00035) / spec.burstTau) : 0;
-    const tail =
-      t > 0.00055
-        ? (1 - Math.exp(-(t - 0.00055) / 0.0002)) * Math.exp(-(t - 0.00055) / spec.tailTau)
-        : 0;
-
-    const ex = direct * 0.32 + n * (burst * 0.85 + tail * 0.25);
-    const body =
-      rSlateWeight(n * tail + direct * 0.18) * 0.36 +
-      rCeramicCore(ex) * 0.62 +
-      rPorcelainSnap(ex) * spec.wPorcelain +
-      rContactAir(n * burst) * spec.wAir;
-
-    data[i] = (direct + body) * onset;
+    const dt = t - t0;
+    // A single hard contact and a much quieter local return through the cloth.
+    const snap = rickerWavelet(t, t0, pitch * (1800 + 1200 * hard));
+    const returnPulse = rickerWavelet(t, t0 + 0.00043, 1240);
+    const texture = dt < 0 ? 0 : grain(rand()) * Math.exp(-dt / 0.00086);
+    data[i] = (0.62 + hard * 0.26) * snap - 0.21 * returnPulse + (0.09 + hard * 0.23) * texture;
   }
-
-  return normalizeBuffer(data, 0.94, 1.12);
+  addMode(data, sr, t0, 3210 * pitch, 0.00135, 0.21 + hard * 0.15);
+  addMode(data, sr, t0, 5060 * pitch, 0.00083, 0.07 + hard * 0.24);
+  addMode(data, sr, t0, 1725 * pitch, 0.0025, 0.19);
+  addMode(data, sr, t0 + 0.0005, 870, 0.0038, 0.097);
+  addMode(data, sr, t0 + 0.001, 412, 0.0062, 0.042);
+  addMode(data, sr, t0 + 0.0016, 234, 0.009, 0.024);
+  if (tier === 'pack') {
+    // The solver reports one instant for a compression wave. Spread its
+    // secondary transients within one buffer so the total peak stays bounded.
+    const single = data.slice();
+    for (const delay of [0.0006, 0.0014, 0.0025, 0.0041, 0.0068, 0.0097, 0.014]) {
+      const start = Math.round(sr * delay * (1 + 0.12 * rand()));
+      const level = 0.58 * Math.exp(-delay / 0.009);
+      for (let i = start; i < data.length; i++) data[i] += single[i - start] * level;
+    }
+  }
+  addReflections(data, sr);
+  return normalizeBuffer(data, 0.94, 0.82);
 }
 
 export function synthesizeCueStrikePcm(
@@ -206,117 +185,76 @@ export function synthesizeCueStrikePcm(
   tier: 'soft' | 'normal' | 'power',
   variant: number,
 ): Float32Array {
-  const len = Math.floor(sr * 0.024);
-  const data = new Float32Array(len);
-  const rand = createDeterministicNoise(30011 + variant * 6173 + tier.charCodeAt(0) * 197);
-
-  const detune = 0.97 + (variant % 4) * 0.02;
-  const spec =
-    tier === 'soft'
-      ? {
-          tauRise: 0.00024,
-          tauFall: 0.00058,
-          fFerrule: 1180 * detune,
-          wFerrule: 0.22,
-          fSnap: 1950 * detune,
-          wSnap: 0.1,
-          fc: 2600,
-        }
-      : tier === 'normal'
-        ? {
-            tauRise: 0.00018,
-            tauFall: 0.00046,
-            fFerrule: 1480 * detune,
-            wFerrule: 0.34,
-            fSnap: 2450 * detune,
-            wSnap: 0.22,
-            fc: 3700,
-          }
-        : {
-            tauRise: 0.00014,
-            tauFall: 0.00038,
-            fFerrule: 1650 * detune,
-            wFerrule: 0.42,
-            fSnap: 2750 * detune,
-            wSnap: 0.28,
-            fc: 4500,
-          };
-
-  // Sparse incommensurate English Ash shaft & slate waveguide reflection taps (zero white noise hiss, zero sine chords)
-  const baseTaps: ReadonlyArray<readonly [number, number, number]> = [
-    [0.00052, 0.38, 1420],
-    [0.00096, -0.26, 1080],
-    [0.00154, 0.2, 860],
-    [0.00228, -0.15, 1160],
-    [0.00318, 0.11, 740],
-    [0.00435, -0.08, 920],
-    [0.0058, 0.055, 660],
-    [0.00755, -0.035, 580],
-  ];
-  const taps = baseTaps.map(([dt, gain, freq]) => [
-    dt * (0.94 + (rand() * 0.5 + 0.5) * 0.12),
-    gain * (0.94 + (rand() * 0.5 + 0.5) * 0.12),
-    freq * detune,
-  ] as const);
-
-  const t0 = 0.0009;
-  const fadeSamples = Math.max(8, Math.floor(sr * 0.0003));
-
-  for (let i = 0; i < len; i++) {
+  const data = new Float32Array(Math.floor(sr * 0.085));
+  const rand = createDeterministicNoise(30011 + variant * 6173);
+  const hard = { soft: 0, normal: 0.46, power: 1 }[tier];
+  const pitch = 1 + rand() * 0.032;
+  const t0 = 0.00135;
+  const leather = createSvfBandpass(sr, 1280 + hard * 810, 1.6);
+  const chalk = createSvfBandpass(sr, 3540, 1.2);
+  for (let i = 0; i < data.length && i < sr * 0.015; i++) {
     const t = i / sr;
-    const onset = i < fadeSamples ? 0.5 * (1 - Math.cos((Math.PI * i) / fadeSamples)) : 1;
-
-    let s =
-      leatherCompressionPulse(t, t0, spec.tauRise, spec.tauFall) +
-      spec.wFerrule * rickerWavelet(t, t0 - 0.00008, spec.fFerrule) +
-      spec.wSnap * rickerWavelet(t, t0 - 0.00012, spec.fSnap);
-
-    for (let k = 0; k < taps.length; k++) {
-      const [dtTap, gain, fTap] = taps[k];
-      s += gain * rickerWavelet(t, t0 + dtTap, fTap);
-    }
-
-    data[i] = s * onset;
+    const dt = t - t0;
+    const pulse = leatherCompressionPulse(t, t0, 0.00022 - hard * 0.0001, 0.00046 - hard * 0.00019);
+    const tip = rickerWavelet(t, t0 - 0.00009, 1720 + hard * 980);
+    const n = dt < 0 ? 0 : rand() * Math.exp(-dt / 0.0018);
+    data[i] = 0.52 * pulse + (0.21 + hard * 0.4) * tip +
+      leather(n) * 0.29 + chalk(n) * (0.07 + hard * 0.18);
   }
-
-  // 1-pole 175 Hz highpass (zero sub-bass boom) + smooth acoustic lowpass (zero static scratch)
-  const hpA = sr / (sr + 2 * Math.PI * 175);
-  const lpA = (2 * Math.PI * spec.fc) / (sr + 2 * Math.PI * spec.fc);
-  let hpIn = 0;
-  let hpOut = 0;
-  let lp = 0;
-  for (let i = 0; i < len; i++) {
-    const raw = data[i];
-    hpOut = hpA * (hpOut + raw - hpIn);
-    hpIn = raw;
-    lp += lpA * (hpOut - lp);
-    data[i] = lp;
-  }
-
-  return normalizeBuffer(data, 0.94, 1.15);
+  // Ferrule click, damped shaft vibrations, then the quieter bed response.
+  addMode(data, sr, t0, 2770 * pitch, 0.0016, 0.08 + hard * 0.16);
+  addMode(data, sr, t0, 1460 * pitch, 0.0029, 0.21 + hard * 0.085);
+  addMode(data, sr, t0, 762 * pitch, 0.0046, 0.19);
+  addMode(data, sr, t0 + 0.0006, 486 * pitch, 0.0063, 0.125);
+  addMode(data, sr, t0 + 0.001, 306 * pitch, 0.0085, 0.094);
+  addMode(data, sr, t0 + 0.0016, 184, 0.012, 0.053);
+  addReflections(data, sr);
+  return normalizeBuffer(data, 0.94, 0.88);
 }
 
-/**
- * Physical Studio Web Audio Engine for Real Snooker 3D:
- * - Zero external audio CDN dependencies (100% deterministic in-memory PCM synthesis)
- * - Master DynamicsCompressor + transparent studio early-reflection Convolver + 3D StereoPannerNode
- * - Zero-DC acoustic Ricker wavelets + Cytomic SVF bandpass resonators (zero pitched synth chords)
- * - Aramith / Super Crystalate ceramic-phenolic ball-ball clack variants (crack-free on 15-ball breaks)
- * - Chalked Elk Master leather tip + brass ferrule + English Ash cue strike & miscue acoustics
- * - Continuous velocity-driven Strachan 6811 wool rolling whisper
- * - 3-stage synchronized cushion, jaw, leather chute & cotton net pocket acoustics
- * - Quiet Crucible arena air + polite applause for 50+/100+ breaks and frame wins
- */
+/** Keep the first onset of a simultaneous rack contact, spatialise at the
+ * strongest contact, and sum energy with diminishing returns. Physics and
+ * rule events remain untouched. Input is ordered by simulation time. */
+export function buildSoundEvents(events: readonly PhysicsEvent[]): SoundEvent[] {
+  const sounds: SoundEvent[] = [];
+  let cluster: SoundEvent | undefined;
+  let strongest = 0;
+  let energy = 0;
+  for (const event of events) {
+    if (event.type !== 'ball_ball') {
+      sounds.push(event);
+      continue;
+    }
+    if (event.impactSpeed < 0.008) continue;
+    if (!cluster || event.time - cluster.time > 0.0015) {
+      cluster = { ...event };
+      sounds.push(cluster);
+      strongest = event.impactSpeed;
+      energy = strongest ** 2;
+      continue;
+    }
+    energy += event.impactSpeed ** 2;
+    if (event.impactSpeed > strongest) {
+      strongest = event.impactSpeed;
+      cluster.position = event.position;
+    }
+    cluster.impactSpeed = Math.min(1.4 * strongest, Math.sqrt(0.65 * strongest ** 2 + 0.35 * energy));
+    cluster.pack = energy > 2.1 * strongest ** 2 && strongest > 0.6;
+  }
+  return sounds;
+}
+
 export class SnookerSoundEngine {
   private ctx: AudioContext | null = null;
   private masterGain: GainNode | null = null;
   private reverbNode: ConvolverNode | null = null;
 
   private noiseBuffer: AudioBuffer | null = null;
-  private ballBuffers: Record<'soft' | 'med' | 'hard', AudioBuffer[]> = {
+  private ballBuffers: Record<BallTier, AudioBuffer[]> = {
     soft: [],
     med: [],
     hard: [],
+    pack: [],
   };
   private cueBuffers: Record<'soft' | 'normal' | 'power', AudioBuffer[]> = {
     soft: [],
@@ -343,9 +281,10 @@ export class SnookerSoundEngine {
   private camRightX = 0;
   private camRightZ = 1;
 
-  // Recent ball-ball cluster window for clean polyphonic gain scaling on big breaks
-  private recentBallHitTime = 0;
-  private recentBallHitCount = 0;
+  private shotSounds: SoundEvent[] = [];
+  private nextSound = 0;
+  private audioOrigin = 0;
+  private scheduled = new Map<AudioBufferSourceNode, number>();
 
   unlock(): void {
     if (!this.ctx) {
@@ -374,7 +313,7 @@ export class SnookerSoundEngine {
       reverb.buffer = this.createArenaImpulseResponse(ctx);
       const wet = ctx.createGain();
       // Keep room mix transparent so ceramic clicks stay crisp and upfront
-      wet.gain.setValueAtTime(0.042, ctx.currentTime);
+      wet.gain.setValueAtTime(0.15, ctx.currentTime);
       reverb.connect(wet);
       wet.connect(master);
       this.reverbNode = reverb;
@@ -459,7 +398,7 @@ export class SnookerSoundEngine {
 
   private createArenaImpulseResponse(ctx: AudioContext): AudioBuffer {
     const sr = ctx.sampleRate;
-    const duration = 0.095;
+    const duration = 0.23;
     const len = Math.floor(sr * duration);
     const ir = ctx.createBuffer(2, len, sr);
     const hpAlpha = sr / (sr + 2 * Math.PI * 155);
@@ -472,7 +411,7 @@ export class SnookerSoundEngine {
       let hpPrevOut = 0;
       for (let i = 0; i < len; i++) {
         const t = i / sr;
-        const env = Math.exp(-t / 0.022);
+        const env = Math.min(1, t / 0.008) * Math.exp(-t / 0.041);
         const raw = rand() * env;
         const lp = lpPrev * 0.32 + raw * 0.68;
         lpPrev = lp;
@@ -505,13 +444,14 @@ export class SnookerSoundEngine {
 
   private createPhenolicBallBuffers(
     ctx: AudioContext,
-  ): Record<'soft' | 'med' | 'hard', AudioBuffer[]> {
-    const out: Record<'soft' | 'med' | 'hard', AudioBuffer[]> = {
+  ): Record<BallTier, AudioBuffer[]> {
+    const out: Record<BallTier, AudioBuffer[]> = {
       soft: [],
       med: [],
       hard: [],
+      pack: [],
     };
-    for (const tier of ['soft', 'med', 'hard'] as const) {
+    for (const tier of ['soft', 'med', 'hard', 'pack'] as const) {
       for (let v = 0; v < 5; v++) {
         out[tier].push(this.pcmToAudioBuffer(ctx, synthesizeCeramicBallPcm(ctx.sampleRate, tier, v)));
       }
@@ -829,34 +769,72 @@ export class SnookerSoundEngine {
     this.rollingFilter.frequency.setTargetAtTime(cutoff, this.ctx.currentTime, 0.05);
   }
 
-  playEvent(ev: PhysicsEvent, shot?: ShotInput): void {
-    if (this.muted || !this.ctx || this.ctx.state !== 'running') return;
-    const intensity = Math.max(0.05, Math.min(1, ev.impactSpeed / 3.2));
+  beginShot(events: readonly PhysicsEvent[], shot: ShotInput): void {
+    this.cancelShot();
+    this.shotSounds = buildSoundEvents(events);
+    this.nextSound = 0;
+    this.audioOrigin = (this.ctx?.currentTime ?? 0) + 0.004;
+    this.scheduleShot(0, shot);
+  }
 
+  cancelShot(): void {
+    this.shotSounds = [];
+    for (const [source, start] of this.scheduled) {
+      if (this.ctx && start > this.ctx.currentTime) source.stop();
+    }
+    this.scheduled.clear();
+  }
+
+  /** Schedule just beyond a slow graphics frame. Keep a stable audio clock
+   * across normal frame jitter, but re-anchor after tab stalls or pauses. */
+  scheduleShot(playbackTime: number, shot: ShotInput): void {
+    if (this.nextSound >= this.shotSounds.length) return;
+    if (this.ctx?.state === 'suspended' && playbackTime < 0.06) return;
+    const now = this.ctx?.currentTime ?? 0;
+    const canPlay = this.ctx?.state === 'running' && !this.muted;
+    if (Math.abs(this.audioOrigin + playbackTime - now) > 0.025) {
+      this.audioOrigin = now + 0.004 - playbackTime;
+    }
+    const until = playbackTime + (canPlay ? 0.06 : 0);
+    while (this.nextSound < this.shotSounds.length && this.shotSounds[this.nextSound].time <= until) {
+      const ev = this.shotSounds[this.nextSound++];
+      if (canPlay) this.playEvent(ev, shot, Math.max(now, this.audioOrigin + ev.time));
+    }
+  }
+
+  playEvent(ev: SoundEvent, shot?: ShotInput, when = this.ctx?.currentTime ?? 0): void {
+    if (this.muted || !this.ctx || this.ctx.state !== 'running') return;
+    const speed = Math.max(0, ev.impactSpeed);
+    const intensity = Math.tanh(speed / 3.2);
     switch (ev.type) {
       case 'cue_impact':
-        this.playCueImpact(intensity, ev.position, shot);
+        this.playCueImpact(intensity, ev.position, when, shot);
         break;
       case 'miscue':
-        this.playMiscue(ev.position);
+        this.playBufferOneShot(this.miscueBuffers, 0.46, ev.position, 0.96, 0.08, undefined, when);
         break;
-      case 'ball_ball': {
-        const ballIntensity = Math.max(0.04, Math.min(1, ev.impactSpeed / 2.6));
-        this.playBallClick(ballIntensity, ev.position);
+      case 'ball_ball':
+        this.playBallClick(Math.tanh(speed / 2.6), ev.position, when, ev.pack);
         break;
-      }
       case 'ball_cushion':
-        this.playCushionThump(intensity, ev.position);
+        this.playBufferOneShot(this.cushionBuffers, 0.24 * intensity ** 0.78, ev.position, 0.95, 0.1,
+          1600 + intensity * 2400, when);
         break;
       case 'ball_jaw':
-        this.playJawKnock(intensity, ev.position);
+        this.playBufferOneShot(this.jawBuffers, 0.25 * intensity ** 0.78, ev.position, 0.95, 0.1,
+          2800 + intensity * 4200, when);
         break;
       case 'ball_pocket':
-        this.playPocketLipDrop(intensity, ev.position);
+        this.playPocketLipDrop(intensity, ev.position, when);
         break;
       default:
         break;
     }
+  }
+
+  private trackSource(source: AudioBufferSourceNode, when: number): void {
+    this.scheduled.set(source, when);
+    source.onended = () => this.scheduled.delete(source);
   }
 
   private playBufferOneShot(
@@ -866,10 +844,10 @@ export class SnookerSoundEngine {
     rateMin = 0.97,
     rateSpan = 0.06,
     cutoffHz?: number,
+    now = this.ctx?.currentTime ?? 0,
   ): void {
-    if (!this.ctx || bank.length === 0) return;
+    if (!this.ctx || bank.length === 0 || gainVal <= 0) return;
     const ctx = this.ctx;
-    const now = ctx.currentTime;
     const out = this.createSpatialOut(pos);
     const buf = bank[Math.floor(Math.random() * bank.length)];
 
@@ -891,67 +869,28 @@ export class SnookerSoundEngine {
     }
 
     gain.connect(out);
+    this.trackSource(src, now);
     src.start(now);
   }
 
-  private playCueImpact(intensity: number, pos: Vec3, shot?: ShotInput): void {
-    const cueSpeed = shot ? shot.cueSpeed : intensity * 3.2;
-    const spinNorm = shot ? Math.hypot(shot.tipOffsetX, shot.tipOffsetY) / BALL_RADIUS : 0;
-    const isSoft = cueSpeed < 0.95;
-    const isPower =
-      cueSpeed >= 2.5 ||
-      (shot !== undefined && Math.abs(shot.tipOffsetY) > 0.38 * BALL_RADIUS && cueSpeed > 1.5);
-
-    const tier: 'soft' | 'normal' | 'power' = isSoft ? 'soft' : isPower ? 'power' : 'normal';
-    const gainVal = 0.24 + 0.48 * Math.pow(intensity, 0.68);
-    this.playBufferOneShot(
-      this.cueBuffers[tier],
-      gainVal,
-      pos,
-      0.98 + spinNorm * 0.035,
-      0.04,
-    );
+  private playCueImpact(intensity: number, pos: Vec3, when: number, shot?: ShotInput): void {
+    const cueSpeed = shot?.cueSpeed ?? intensity * 3.2;
+    const spin = shot ? Math.hypot(shot.tipOffsetX, shot.tipOffsetY) / BALL_RADIUS : 0;
+    const tier = cueSpeed < 0.75 ? 'soft' : cueSpeed < 2.35 ? 'normal' : 'power';
+    const gain = 0.68 * intensity ** 0.66;
+    this.playBufferOneShot(this.cueBuffers[tier], gain, pos, 0.99 + spin * 0.036, 0.02,
+      2150 + 5800 * intensity + 800 * spin, when);
   }
 
-  private playMiscue(pos?: Vec3): void {
-    this.playBufferOneShot(this.miscueBuffers, 0.46, pos, 0.96, 0.08);
+  private playBallClick(intensity: number, pos: Vec3, when: number, pack = false): void {
+    const tier = pack ? 'pack' : intensity < 0.17 ? 'soft' : intensity < 0.56 ? 'med' : 'hard';
+    const gain = 0.71 * intensity ** 0.74;
+    this.playBufferOneShot(this.ballBuffers[tier], gain, pos, 0.988, 0.024,
+      2800 + 8600 * Math.sqrt(intensity), when);
   }
 
-  private playBallClick(intensity: number, pos?: Vec3): void {
+  private playPocketLipDrop(intensity: number, pos: Vec3, now: number): void {
     const ctx = this.ctx!;
-    const now = ctx.currentTime;
-    if (now - this.recentBallHitTime < 0.025) {
-      this.recentBallHitCount = Math.min(8, this.recentBallHitCount + 1);
-    } else {
-      this.recentBallHitCount = 0;
-    }
-    this.recentBallHitTime = now;
-
-    const clusterScale = Math.max(0.45, 1 - this.recentBallHitCount * 0.07);
-    const vol = Math.pow(intensity, 0.72) * 0.62 * clusterScale;
-    const tier: 'soft' | 'med' | 'hard' =
-      intensity < 0.2 ? 'soft' : intensity < 0.52 ? 'med' : 'hard';
-
-    // Open velocity-tracking filter (6.2 kHz on whisper kisses up to 15.7 kHz on firm strikes)
-    const openCutoff = 6200 + Math.pow(intensity, 0.7) * 9500;
-    this.playBufferOneShot(this.ballBuffers[tier], vol, pos, 0.965, 0.07, openCutoff);
-  }
-
-  private playCushionThump(intensity: number, pos?: Vec3): void {
-    const gainVal = 0.24 * Math.pow(intensity, 0.78);
-    const cutoff = 1600 + intensity * 2400;
-    this.playBufferOneShot(this.cushionBuffers, gainVal, pos, 0.95, 0.1, cutoff);
-  }
-
-  private playJawKnock(intensity: number, pos?: Vec3): void {
-    const gainVal = 0.25 * Math.pow(intensity, 0.78);
-    const cutoff = 2800 + intensity * 4200;
-    this.playBufferOneShot(this.jawBuffers, gainVal, pos, 0.95, 0.1, cutoff);
-  }
-
-  private playPocketLipDrop(intensity: number, pos?: Vec3): void {
-    const ctx = this.ctx!;
-    const now = ctx.currentTime;
     const out = this.createSpatialOut(pos);
 
     // Soft slate-lip roll-over brush when the ball begins plunging into the pocket well
@@ -969,6 +908,7 @@ export class SnookerSoundEngine {
       src.connect(bp);
       bp.connect(gain);
       gain.connect(out);
+      this.trackSource(src, now);
       src.start(now, Math.random() * 1.1, 0.085);
     }
   }

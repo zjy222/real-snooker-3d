@@ -11,7 +11,11 @@ const CLUSTER_WINDOW = 1e-6;
 const CONTACT_SLOP = 2e-8;
 const CLUSTER_BRIDGE_GAP = 0.00022; // 0.22 mm physical Hertzian contact compression reach
 const SPEED_EPS = 1e-7;
-const STOP_SPEED = 0.004;
+const STOP_SPEED = 0.0001;
+// Effective cloth indentation, not a change in ball height or collision radius.
+// A triangular resistance profile over 0.7 mm costs m*g*h at full release.
+const SEAT_DEPTH = 0.000028;
+const SEAT_WIDTH = 0.0007;
 const STOP_SPIN = 0.15;
 const DEFAULT_CCD_STEP = 1 / 250;
 const MAX_CLUSTER_ITERATIONS = 96;
@@ -20,6 +24,9 @@ const ZERO = { x: 0, y: 0, z: 0 };
 
 interface Body {
   ball: BallState;
+  restX: number;
+  restY: number;
+  seated: boolean;
   index: number;
   ax: number;
   ay: number;
@@ -186,9 +193,17 @@ function sphereEntry(
   return Infinity;
 }
 
+// Constant plus speed-dependent torsional drag. Use the same closed-form law
+// for CCD, playback samples and the spin-only fast-forward.
+const SPIN_SCALE = 60; // rad/s at which the two terms are equal
 function decaySpin(spin: number, rate: number, dt: number): number {
-  const magnitude = Math.abs(spin) - rate * dt;
+  if (spin === 0 || rate === 0) return spin;
+  const magnitude = Math.abs(spin) + (Math.abs(spin) + SPIN_SCALE) * Math.expm1(-rate * dt / SPIN_SCALE);
   return magnitude > STOP_SPIN ? Math.sign(spin) * magnitude : 0;
+}
+
+function spinStopTime(spin: number, rate: number): number {
+  return SPIN_SCALE / rate * Math.log((Math.abs(spin) + SPIN_SCALE) / (STOP_SPIN + SPIN_SCALE));
 }
 
 /** Set the exact constant acceleration for the current cloth-contact phase. */
@@ -238,7 +253,19 @@ function prepareMotion(body: Body, config: PhysicsConfig, radius: number): numbe
   const speed = Math.sqrt(speedSq);
   const ux = v.x / speed;
   const uy = v.y / speed;
-  const drag = Math.max(0, config.muRoll - config.napBias * ux) * config.gravity;
+  let drag = Math.max(0, config.muRoll - config.napBias * ux) * config.gravity;
+  let seatStep = Infinity;
+  if (body.seated && config.muRoll > 0) {
+    const distance = Math.hypot(ball.pos.x - body.restX, ball.pos.y - body.restY);
+    if (distance >= SEAT_WIDTH) {
+      body.seated = false;
+    } else {
+      // For a rolling solid sphere K = 0.7 m v². Sliding over the seat
+      // already consumes part of its width. Resolve the remainder locally.
+      drag += config.gravity * (2 * SEAT_DEPTH / (1.4 * SEAT_WIDTH)) * (1 - distance / SEAT_WIDTH);
+      seatStep = SEAT_WIDTH / (24 * speed);
+    }
+  }
   // Bend across the nap by applying only the component perpendicular to motion.
   const drift = config.napBias * config.gravity * 0.85 * Math.max(0, 1 - speed / 0.4) * Math.min(1, speed / 0.06);
   body.ax = -drag * ux + drift * uy * uy;
@@ -248,7 +275,7 @@ function prepareMotion(body: Body, config: PhysicsConfig, radius: number): numbe
   body.wxRate = -body.ay / radius;
   body.wyRate = body.ax / radius;
   ball.motionState = 'rolling';
-  return drag > 0 ? (speed - STOP_SPEED) / drag : Infinity;
+  return drag > 0 ? Math.min(seatStep, (speed - STOP_SPEED) / drag) : Infinity;
 }
 
 function heightAt(body: Body, dt: number): number {
@@ -1096,17 +1123,10 @@ export class AdvancedPhysicsEngine implements IPhysicsEngine {
     const res = this.baseline.computeCueImpact(shot);
     if (res.miscued || shot.tipOffsetX === 0) return res;
     const normX = Math.abs(shot.tipOffsetX) / this.table.ballRadius;
-    if (normX < 0.22) {
-      const t = normX / 0.22;
-      const baseGain = 0.34 + 0.66 * t * t;
-      const powerCompression = Math.max(0, Math.min(1, (shot.cueSpeed - 2.8) / 0.8));
-      const sideGain = baseGain + (1 - baseGain) * powerCompression;
-      return {
-        vel: res.vel,
-        omega: { x: res.omega.x, y: res.omega.y, z: res.omega.z * sideGain },
-        miscued: false,
-      };
-    }
+    // Smoothly blend into full transfer. Identical offsets give the same
+    // spin-to-speed ratio for a feather stroke and a firm stroke.
+    const t = Math.max(0, Math.min(1, (normX - 0.065) / 0.175));
+    res.omega.z *= 0.32 + 0.68 * t * t * (3 - 2 * t);
     return res;
   }
 
@@ -1126,10 +1146,11 @@ export class AdvancedPhysicsEngine implements IPhysicsEngine {
     const recordInterval = recordPlayback ? config.recordInterval : Infinity;
     const playbackBodies: Body[] = inputBalls.map((ball) => {
       const { pos, vel, omega } = ball;
+      const awake = ball.status === 'on_table' && (ball.motionState !== 'stationary' || pos.z !== radius ||
+        vel.x !== 0 || vel.y !== 0 || vel.z !== 0 || omega.x !== 0 || omega.y !== 0 || omega.z !== 0);
       return {
         ball: copyBall(ball), index: 0, ax: 0, ay: 0, az: 0, wxRate: 0, wyRate: 0, moving: false,
-        awake: ball.status === 'on_table' && (ball.motionState !== 'stationary' || pos.z !== radius ||
-          vel.x !== 0 || vel.y !== 0 || vel.z !== 0 || omega.x !== 0 || omega.y !== 0 || omega.z !== 0),
+        awake, restX: pos.x, restY: pos.y, seated: !awake,
         minX: pos.x, maxX: pos.x, minY: pos.y, maxY: pos.y, minZ: pos.z, maxZ: pos.z,
       };
     });
@@ -1193,6 +1214,11 @@ export class AdvancedPhysicsEngine implements IPhysicsEngine {
         if (body.moving) moving.push(body);
         else resetBounds(body);
         body.awake = body.moving || body.ball.omega.z !== 0;
+        if (!body.awake) {
+          body.restX = body.ball.pos.x;
+          body.restY = body.ball.pos.y;
+          body.seated = true;
+        }
         if (body.awake) active.push(body);
         if (body === cue && telemetry.firstRollingTime === null && body.ball.motionState === 'rolling') {
           telemetry.firstRollingTime = time;
@@ -1200,7 +1226,7 @@ export class AdvancedPhysicsEngine implements IPhysicsEngine {
       }
       if (active.length === 0 && !tipArmed) break;
       if (moving.length === 0 && !tipArmed && config.spinDecayZ > 0) {
-        const spinTime = Math.max(...active.map((body) => (Math.abs(body.ball.omega.z) - STOP_SPIN) / config.spinDecayZ));
+        const spinTime = Math.max(...active.map((body) => spinStopTime(body.ball.omega.z, config.spinDecayZ)));
         until = Math.min(config.maxSimTime - time, Math.max(until, spinTime + TIME_EPS));
       }
       for (const body of moving) updateBounds(body, until);

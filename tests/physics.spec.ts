@@ -42,6 +42,80 @@ function makeShot(overrides: Partial<ShotInput> = {}): ShotInput {
   };
 }
 
+describe('Delivery and cloth response', () => {
+  it('measures the final delivery independently of an early surge or mouse report rate', () => {
+    for (const dt of [2, 8, 16, 24]) {
+      const samples = [{ t: 0, dy: -100, dx: 50 }];
+      for (let t = dt; t <= 48; t += dt) samples.push({ t, dy: -0.5 * dt, dx: 0 });
+      const metrics = computeForwardStrokeMetrics(samples);
+      expect(metrics.forwardPxPerMs).toBeCloseTo(0.5, 8);
+      expect(metrics.lateralRatio).toBe(0);
+    }
+    const speed = mapStrokeSpeedToCueSpeed(0.5, 'normal', 1, 0.2);
+    expect(mapStrokeSpeedToCueSpeed(0.5, 'normal', 1, 0.06)).toBe(speed);
+    const result = defaultPhysicsEngine.simulateShot(
+      [ball('cue', 'cue', -1.4, 0.15)], makeShot({ cueSpeed: speed, elevation: 0.028 }),
+    );
+    const distance = result.finalBalls[0].pos.x + 1.4;
+    expect(distance).toBeGreaterThan(0.9);
+    expect(distance).toBeLessThan(1.3);
+    expect(result.events).toHaveLength(1);
+    const speeds = result.frames.map(f => f.balls[0].vel.x);
+    expect(speeds.every((v, i) => !i || v <= speeds[i - 1] + 1e-8)).toBe(true);
+    expect(speeds[speeds.length - 2]).toBeLessThan(0.002);
+    expect(speeds[speeds.length - 1]).toBe(0);
+  });
+
+  it('bounds extreme mouse packets by gear and available delivery length', () => {
+    expect(mapStrokeSpeedToCueSpeed(100, 'soft', 1.6, 0.42)).toBeLessThanOrEqual(1.65);
+    expect(mapStrokeSpeedToCueSpeed(100, 'normal', 1.6, 0.42)).toBeLessThanOrEqual(3.4);
+    expect(mapStrokeSpeedToCueSpeed(100, 'power', 1.6, 0.42)).toBeLessThanOrEqual(4.8);
+    expect(mapStrokeSpeedToCueSpeed(100, 'power', 1.6, 0.04)).toBeLessThan(1.6);
+    expect(mapStrokeSpeedToCueSpeed(0, 'normal', 1, 0.4)).toBe(0);
+  });
+
+  it('keeps a feather contact audible to the rules while resisting initial roll out of the cloth', () => {
+    function travel(speed: number, fixedDt: number) {
+      const striker = ball('red_1', 'red', 0, 0.1);
+      const target = ball('red_2', 'red', 2 * BALL_RADIUS + 0.0001, 0.1);
+      striker.vel.x = speed;
+      striker.omega.y = speed / BALL_RADIUS;
+      striker.motionState = 'rolling';
+      const result = new AdvancedPhysicsEngine({ fixedDt }).simulateShot(
+        [ball('cue', 'cue', -1, 0), striker, target], makeShot({ cueSpeed: 0 }),
+      );
+      expect(result.events.filter(e => e.type === 'ball_ball')).toHaveLength(1);
+      expect(result.finalBalls[2].motionState).toBe('stationary');
+      return (result.finalBalls[2].pos.x - target.pos.x) * 1000;
+    }
+    const kiss = travel(0.015, 0.004);
+    expect(kiss).toBeGreaterThan(0);
+    expect(kiss).toBeLessThan(0.12);
+    expect(travel(0.015, 0.001)).toBeCloseTo(kiss, 2);
+    expect(travel(0.03, 0.004)).toBeGreaterThan(4 * kiss);
+    expect(travel(0.1, 0.004)).toBeGreaterThan(16);
+  });
+
+  it('keeps side transfer progressive at every pace and settles after a hard close stun', () => {
+    const spinRatio = (offset: number, cueSpeed: number) => {
+      const { vel, omega } = defaultPhysicsEngine.computeCueImpact(
+        makeShot({ cueSpeed, tipOffsetX: offset * BALL_RADIUS }),
+      );
+      return omega.z * BALL_RADIUS / Math.hypot(vel.x, vel.y);
+    };
+    expect(spinRatio(0.12, 4.2)).toBeCloseTo(spinRatio(0.12, 0.6), 8);
+    expect(spinRatio(0.12, 4.2)).toBeLessThan(0.17);
+    expect(spinRatio(0.24, 4.2)).toBeGreaterThan(0.55);
+    const rack = [ball('cue', 'cue', -1.4, 0.15), ball('red', 'red', -1.12, 0.15)];
+    const shot = makeShot({ cueSpeed: 4.8, tipOffsetX: 0.4 * BALL_RADIUS, elevation: 0.028 });
+    const result = defaultPhysicsEngine.simulateShot(rack, shot);
+    expect(result.duration).toBeLessThan(12);
+    expect(result.finalBalls[0].motionState).toBe('stationary');
+    expect(result.finalBalls[0].omega.z).toBe(0);
+    expect(result.frames[result.frames.length - 2].balls[0].omega.z).toBeLessThan(0.3);
+  });
+});
+
 describe('Snooker Physics Acceptance Criteria (SPEC v0.1)', () => {
   it('1. Soft Push (轻推): transitions quickly from sliding to rolling and glides smoothly', () => {
     const balls = [ball('cue', 'cue', -0.5, 0)];

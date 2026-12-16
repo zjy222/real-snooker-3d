@@ -814,7 +814,8 @@ export class TacticalSnookerAI implements ISnookerAI {
         const speed = ideal.action.shot.cueSpeed * (1 + clamp(paceNoise * skill.pace * 0.5, -0.025, 0.025));
         const adjusted = alterAim(ideal, angle, speed);
         const rehearsal = test(adjusted);
-        return rehearsal?.legal && rehearsal.baulk && rehearsal.cushionCount >= 2 ? adjusted.action : ideal.action;
+        // Do not let execution noise change a verified two-cushion break into a third rail.
+        return rehearsal?.legal && rehearsal.baulk && rehearsal.cushionCount === 2 ? adjusted.action : ideal.action;
       }
     }
 
