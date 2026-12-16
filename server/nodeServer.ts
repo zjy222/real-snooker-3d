@@ -20,6 +20,7 @@ const MIME_TYPES: Record<string, string> = {
   '.png': 'image/png',
   '.jpg': 'image/jpeg',
   '.webp': 'image/webp',
+  '.wav': 'audio/wav',
   '.ico': 'image/x-icon',
   '.wasm': 'application/wasm',
 };

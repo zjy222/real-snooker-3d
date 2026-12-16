@@ -1,5 +1,6 @@
 import { BALL_RADIUS } from '../core/constants';
 import type { BallState, PhysicsEvent, ShotInput, Vec3 } from '../core/types';
+import { ballLayer, cueLayer, loadImpactSamples, type ImpactSamples, type RecordedImpact } from './impactSamples';
 
 type SvfFilter = (input: number) => number;
 
@@ -250,17 +251,9 @@ export class SnookerSoundEngine {
   private reverbNode: ConvolverNode | null = null;
 
   private noiseBuffer: AudioBuffer | null = null;
-  private ballBuffers: Record<BallTier, AudioBuffer[]> = {
-    soft: [],
-    med: [],
-    hard: [],
-    pack: [],
-  };
-  private cueBuffers: Record<'soft' | 'normal' | 'power', AudioBuffer[]> = {
-    soft: [],
-    normal: [],
-    power: [],
-  };
+  private recordings: ImpactSamples | null = null;
+  private ballBuffers?: Record<BallTier, AudioBuffer[]>;
+  private cueBuffers?: Record<'soft' | 'normal' | 'power', AudioBuffer[]>;
   private miscueBuffers: AudioBuffer[] = [];
   private cushionBuffers: AudioBuffer[] = [];
   private jawBuffers: AudioBuffer[] = [];
@@ -285,6 +278,10 @@ export class SnookerSoundEngine {
   private nextSound = 0;
   private audioOrigin = 0;
   private scheduled = new Map<AudioBufferSourceNode, number>();
+
+  constructor() {
+    void loadImpactSamples().then(bank => { this.recordings = bank; });
+  }
 
   unlock(): void {
     if (!this.ctx) {
@@ -319,8 +316,6 @@ export class SnookerSoundEngine {
       this.reverbNode = reverb;
 
       this.noiseBuffer = this.createWoolNoiseBuffer(ctx, 2.0);
-      this.ballBuffers = this.createPhenolicBallBuffers(ctx);
-      this.cueBuffers = this.createCueStrikeBuffers(ctx);
       this.miscueBuffers = this.createMiscueBuffers(ctx);
       this.cushionBuffers = this.createCushionBuffers(ctx);
       this.jawBuffers = this.createJawBuffers(ctx);
@@ -808,13 +803,13 @@ export class SnookerSoundEngine {
     const intensity = Math.tanh(speed / 3.2);
     switch (ev.type) {
       case 'cue_impact':
-        this.playCueImpact(intensity, ev.position, when, shot);
+        this.playCueImpact(speed, ev.position, when, shot);
         break;
       case 'miscue':
         this.playBufferOneShot(this.miscueBuffers, 0.46, ev.position, 0.96, 0.08, undefined, when);
         break;
       case 'ball_ball':
-        this.playBallClick(Math.tanh(speed / 2.6), ev.position, when, ev.pack);
+        this.playBallClick(speed, ev.position, when, ev.pack);
         break;
       case 'ball_cushion':
         this.playBufferOneShot(this.cushionBuffers, 0.24 * intensity ** 0.78, ev.position, 0.95, 0.1,
@@ -838,7 +833,7 @@ export class SnookerSoundEngine {
   }
 
   private playBufferOneShot(
-    bank: AudioBuffer[],
+    bank: AudioBuffer[] | RecordedImpact,
     gainVal: number,
     pos?: Vec3,
     rateMin = 0.97,
@@ -846,14 +841,18 @@ export class SnookerSoundEngine {
     cutoffHz?: number,
     now = this.ctx?.currentTime ?? 0,
   ): void {
-    if (!this.ctx || bank.length === 0 || gainVal <= 0) return;
+    if (!this.ctx || gainVal <= 0 || (Array.isArray(bank) && bank.length === 0)) return;
     const ctx = this.ctx;
-    const out = this.createSpatialOut(pos);
-    const buf = bank[Math.floor(Math.random() * bank.length)];
+    // The recordings already contain the venue's early reflections.
+    const out = this.createSpatialOut(pos, Array.isArray(bank));
 
     const src = ctx.createBufferSource();
-    src.buffer = buf;
-    src.playbackRate.setValueAtTime(rateMin + Math.random() * rateSpan, now);
+    if (Array.isArray(bank)) {
+      src.buffer = bank[Math.floor(Math.random() * bank.length)];
+      src.playbackRate.setValueAtTime(rateMin + Math.random() * rateSpan, now);
+    } else {
+      src.buffer = bank.buffer;
+    }
 
     const gain = ctx.createGain();
     gain.gain.setValueAtTime(gainVal, now);
@@ -870,11 +869,19 @@ export class SnookerSoundEngine {
 
     gain.connect(out);
     this.trackSource(src, now);
-    src.start(now);
+    if (Array.isArray(bank)) src.start(now);
+    else src.start(now, bank.offset, bank.duration);
   }
 
-  private playCueImpact(intensity: number, pos: Vec3, when: number, shot?: ShotInput): void {
-    const cueSpeed = shot?.cueSpeed ?? intensity * 3.2;
+  private playCueImpact(speed: number, pos: Vec3, when: number, shot?: ShotInput): void {
+    const cueSpeed = shot?.cueSpeed ?? speed;
+    const intensity = Math.tanh(speed / 3.2);
+    if (this.recordings) {
+      this.playBufferOneShot(this.recordings.pick(cueLayer(cueSpeed)), 0.69 * intensity ** 0.69,
+        pos, 1, 0, undefined, when);
+      return;
+    }
+    this.cueBuffers ??= this.createCueStrikeBuffers(this.ctx!);
     const spin = shot ? Math.hypot(shot.tipOffsetX, shot.tipOffsetY) / BALL_RADIUS : 0;
     const tier = cueSpeed < 0.75 ? 'soft' : cueSpeed < 2.35 ? 'normal' : 'power';
     const gain = 0.68 * intensity ** 0.66;
@@ -882,7 +889,14 @@ export class SnookerSoundEngine {
       2150 + 5800 * intensity + 800 * spin, when);
   }
 
-  private playBallClick(intensity: number, pos: Vec3, when: number, pack = false): void {
+  private playBallClick(speed: number, pos: Vec3, when: number, pack = false): void {
+    const intensity = Math.tanh(speed / 2.6);
+    if (this.recordings) {
+      this.playBufferOneShot(this.recordings.pick(ballLayer(speed, pack)), 0.76 * intensity ** 0.69,
+        pos, 1, 0, undefined, when);
+      return;
+    }
+    this.ballBuffers ??= this.createPhenolicBallBuffers(this.ctx!);
     const tier = pack ? 'pack' : intensity < 0.17 ? 'soft' : intensity < 0.56 ? 'med' : 'hard';
     const gain = 0.71 * intensity ** 0.74;
     this.playBufferOneShot(this.ballBuffers[tier], gain, pos, 0.988, 0.024,

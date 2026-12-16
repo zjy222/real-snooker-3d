@@ -1,4 +1,8 @@
+import { readFileSync } from 'node:fs';
 import { describe, expect, it, vi } from 'vitest';
+import {
+  ballLayer, cueLayer, IMPACT_LAYERS, ImpactSamples, TAKE_SECONDS, TAKES_PER_LAYER,
+} from '../src/audio/impactSamples';
 import {
   buildSoundEvents, SnookerSoundEngine, synthesizeCeramicBallPcm, synthesizeCueStrikePcm,
 } from '../src/audio/soundEngine';
@@ -27,6 +31,57 @@ function analyse(pcm: Float32Array, sr: number) {
   expect(Math.abs(pcm[pcm.length - 1])).toBeLessThan(0.0001);
   return { tail: tail / energy, brightness: change / energy };
 }
+
+describe('Recorded snooker impacts', () => {
+  it('keeps each take distinct, non-clipping and silent at its boundaries', () => {
+    const wav = readFileSync('src/audio/impacts.wav');
+    expect(wav.toString('ascii', 8, 12)).toBe('WAVE');
+    expect(wav.readUInt16LE(20)).toBe(1);
+    expect(wav.readUInt16LE(22)).toBe(1);
+    expect(wav.readUInt32LE(24)).toBe(48000);
+    expect(wav.readUInt16LE(34)).toBe(16);
+    const stride = 48000 * 2 * TAKE_SECONDS;
+    const count = IMPACT_LAYERS.length * TAKES_PER_LAYER;
+    expect(wav.toString('ascii', 36, 40)).toBe('data');
+    expect(wav.length).toBe(44 + count * stride);
+    const takes = new Set<string>();
+    for (let p = 44; p < wav.length; p += stride) {
+      const take = wav.subarray(p, p + stride);
+      takes.add(take.toString('base64'));
+      expect(take.readInt16LE(0)).toBe(0);
+      expect(take.readInt16LE(stride - 2)).toBe(0);
+      let peak = 0;
+      for (let i = 0; i < stride; i += 2) peak = Math.max(peak, Math.abs(take.readInt16LE(i)));
+      expect(peak).toBeGreaterThan(10000);
+      expect(peak).toBeLessThan(32767);
+    }
+    expect(takes.size).toBe(count);
+  });
+
+  it('selects cue and contact layers independently, including a fast thin cut', () => {
+    expect([0.25, 0.8, 2.25].map(cueLayer)).toEqual(['cueSoft', 'cueMedium', 'cueHard']);
+    expect([0.12, 0.48, 1.8].map(speed => ballLayer(speed))).toEqual(['ballSoft', 'ballMedium', 'ballHard']);
+    expect(cueLayer(3.8)).toBe('cueHard');
+    expect(ballLayer(0.1)).toBe('ballSoft');
+    expect(ballLayer(3, true)).toBe('pack');
+  });
+
+  it('does not repeat a take within a layer, even across intervening sounds', () => {
+    const buffer = { duration: IMPACT_LAYERS.length * TAKES_PER_LAYER * TAKE_SECONDS } as AudioBuffer;
+    const bank = new ImpactSamples(buffer);
+    const last = new Map<string, number>();
+    for (let i = 0; i < 20; i++) {
+      IMPACT_LAYERS.forEach((layer, index) => {
+        const { offset, duration } = bank.pick(layer);
+        expect(duration).toBe(TAKE_SECONDS);
+        expect(Math.floor(Math.round(offset / duration) / TAKES_PER_LAYER)).toBe(index);
+        expect(offset).not.toBe(last.get(layer));
+        last.set(layer, offset);
+      });
+    }
+    expect(() => new ImpactSamples({ duration: 0.6 } as AudioBuffer)).toThrow();
+  });
+});
 
 describe('Web Audio impacts', () => {
   it.each([44100, 48000])('keeps the cue warmer and longer than a ball click at %i Hz', sr => {
