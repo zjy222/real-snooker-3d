@@ -1,6 +1,9 @@
 import { BALL_RADIUS } from '../core/constants';
 import type { BallState, PhysicsEvent, ShotInput, Vec3 } from '../core/types';
-import { ballLayer, cueLayer, loadImpactSamples, type ImpactSamples, type RecordedImpact } from './impactSamples';
+import {
+  ballLayer, cueLayer, loadImpactSamples, ROLL_OFFSET, ROLL_SECONDS,
+  type ImpactSamples, type RecordedImpact,
+} from './impactSamples';
 
 type SvfFilter = (input: number) => number;
 
@@ -252,6 +255,9 @@ export class SnookerSoundEngine {
 
   private noiseBuffer: AudioBuffer | null = null;
   private recordings: ImpactSamples | null = null;
+  private loading = false;
+  private nextRetry = 0;
+  onSampleStatusChange?: () => void;
   private ballBuffers?: Record<BallTier, AudioBuffer[]>;
   private cueBuffers?: Record<'soft' | 'normal' | 'power', AudioBuffer[]>;
   private miscueBuffers: AudioBuffer[] = [];
@@ -261,6 +267,7 @@ export class SnookerSoundEngine {
   private pocketNetBuffers: AudioBuffer[] = [];
 
   private rollingFilter: BiquadFilterNode | null = null;
+  private rollingSource: AudioBufferSourceNode | null = null;
   private rollingGain: GainNode | null = null;
 
   private roomGain: GainNode | null = null;
@@ -280,7 +287,31 @@ export class SnookerSoundEngine {
   private scheduled = new Map<AudioBufferSourceNode, number>();
 
   constructor() {
-    void loadImpactSamples().then(bank => { this.recordings = bank; });
+    if (typeof OfflineAudioContext !== 'undefined') void this.ensureSamples();
+  }
+
+  get sampleStatus(): 'loading' | 'recorded' | 'fallback' {
+    return this.recordings ? 'recorded' : this.loading ? 'loading' : 'fallback';
+  }
+
+  private async ensureSamples(): Promise<void> {
+    if (this.loading || this.recordings || performance.now() < this.nextRetry) return;
+    this.loading = true;
+    this.onSampleStatusChange?.();
+    const decoder = this.ctx;
+    let bank = await loadImpactSamples(decoder ?? undefined);
+    // Unlock can happen while the initial fetch or offline decode is pending.
+    if (!bank && !decoder && this.ctx) bank = await loadImpactSamples(this.ctx);
+    if (!bank && this.ctx) this.nextRetry = performance.now() + 5000;
+    this.loading = false;
+    this.recordings = bank;
+    if (bank && this.rollingFilter) this.startRollingLoop();
+    this.onSampleStatusChange?.();
+  }
+
+  retrySamples(): void {
+    this.nextRetry = 0;
+    this.unlock();
   }
 
   unlock(): void {
@@ -310,7 +341,7 @@ export class SnookerSoundEngine {
       reverb.buffer = this.createArenaImpulseResponse(ctx);
       const wet = ctx.createGain();
       // Keep room mix transparent so ceramic clicks stay crisp and upfront
-      wet.gain.setValueAtTime(0.15, ctx.currentTime);
+      wet.gain.setValueAtTime(0.24, ctx.currentTime);
       reverb.connect(wet);
       wet.connect(master);
       this.reverbNode = reverb;
@@ -324,6 +355,7 @@ export class SnookerSoundEngine {
       this.initContinuousNodes(ctx);
     }
 
+    void this.ensureSamples();
     if (this.ctx.state === 'suspended') {
       void this.ctx.resume().then(() => {
         this.syncAmbienceGain();
@@ -374,12 +406,12 @@ export class SnookerSoundEngine {
     return Math.max(-0.82, Math.min(0.82, pan));
   }
 
-  private createSpatialOut(pos?: Vec3, wetSend = true): AudioNode {
+  private createSpatialOut(pos?: Vec3): AudioNode {
     const ctx = this.ctx!;
     const panner = ctx.createStereoPanner();
     panner.pan.setValueAtTime(this.computePan(pos), ctx.currentTime);
     panner.connect(this.masterGain!);
-    if (wetSend && this.reverbNode) {
+    if (this.reverbNode) {
       panner.connect(this.reverbNode);
     }
     return panner;
@@ -679,13 +711,23 @@ export class SnookerSoundEngine {
     return buffers;
   }
 
+  private startRollingLoop(): void {
+    if (!this.ctx || !this.rollingFilter || !this.noiseBuffer) return;
+    this.rollingSource?.stop();
+    const source = this.ctx.createBufferSource();
+    source.buffer = this.recordings?.buffer ?? this.noiseBuffer;
+    source.loop = true;
+    if (this.recordings) {
+      source.loopStart = ROLL_OFFSET;
+      source.loopEnd = ROLL_OFFSET + ROLL_SECONDS;
+    }
+    source.connect(this.rollingFilter);
+    source.start(this.ctx.currentTime, source.loopStart);
+    this.rollingSource = source;
+  }
+
   private initContinuousNodes(ctx: AudioContext): void {
     if (!this.noiseBuffer || !this.masterGain) return;
-
-    // 1. Continuous Strachan 6811 wool rolling whisper
-    const rSrc = ctx.createBufferSource();
-    rSrc.buffer = this.noiseBuffer;
-    rSrc.loop = true;
 
     const rFilter = ctx.createBiquadFilter();
     rFilter.type = 'bandpass';
@@ -695,13 +737,12 @@ export class SnookerSoundEngine {
     const rGain = ctx.createGain();
     rGain.gain.setValueAtTime(0, ctx.currentTime);
 
-    rSrc.connect(rFilter);
     rFilter.connect(rGain);
     rGain.connect(this.masterGain);
-    rSrc.start();
 
     this.rollingFilter = rFilter;
     this.rollingGain = rGain;
+    this.startRollingLoop();
 
     // 2. Crucible quiet hall air ambience
     const aSrc = ctx.createBufferSource();
@@ -743,10 +784,12 @@ export class SnookerSoundEngine {
 
     let weightedSpeed = 0;
     let slideWeight = 0;
+    let fastest = 0;
     for (const b of balls) {
-      if (b.status !== 'on_table') continue;
+      if (b.status !== 'on_table' || b.motionState === 'airborne') continue;
       const spd = Math.hypot(b.vel.x, b.vel.y);
       if (spd < 0.04) continue;
+      fastest = Math.max(fastest, spd);
       weightedSpeed += Math.min(2.6, spd);
       if (b.motionState === 'sliding') {
         slideWeight += Math.min(1.5, spd);
@@ -758,8 +801,11 @@ export class SnookerSoundEngine {
       return;
     }
 
-    const gain = Math.min(0.055, 0.011 * Math.pow(weightedSpeed, 0.72));
-    const cutoff = Math.min(820, 240 + weightedSpeed * 42 + slideWeight * 75);
+    const gain = Math.min(0.071, 0.028 * Math.pow(weightedSpeed, 0.69));
+    const cutoff = Math.min(1050, 280 + fastest * 110 + slideWeight * 125);
+    this.rollingSource?.playbackRate.setTargetAtTime(
+      0.63 + 0.74 * Math.tanh(fastest / 2.1), this.ctx.currentTime, 0.07,
+    );
     this.rollingGain.gain.setTargetAtTime(gain, this.ctx.currentTime, 0.045);
     this.rollingFilter.frequency.setTargetAtTime(cutoff, this.ctx.currentTime, 0.05);
   }
@@ -773,6 +819,7 @@ export class SnookerSoundEngine {
   }
 
   cancelShot(): void {
+    this.updateRollingSound([], false);
     this.shotSounds = [];
     for (const [source, start] of this.scheduled) {
       if (this.ctx && start > this.ctx.currentTime) source.stop();
@@ -806,18 +853,19 @@ export class SnookerSoundEngine {
         this.playCueImpact(speed, ev.position, when, shot);
         break;
       case 'miscue':
-        this.playBufferOneShot(this.miscueBuffers, 0.46, ev.position, 0.96, 0.08, undefined, when);
+        this.playBufferOneShot(this.recordings?.pick('miscue') ?? this.miscueBuffers,
+          0.26 + 0.43 * Math.tanh((shot?.cueSpeed ?? speed) / 2), ev.position, 0.96, 0.08, undefined, when);
         break;
       case 'ball_ball':
         this.playBallClick(speed, ev.position, when, ev.pack);
         break;
       case 'ball_cushion':
-        this.playBufferOneShot(this.cushionBuffers, 0.24 * intensity ** 0.78, ev.position, 0.95, 0.1,
-          1600 + intensity * 2400, when);
+        this.playBufferOneShot(this.recordings?.pick('rail') ?? this.cushionBuffers,
+          0.43 * intensity ** 0.66, ev.position, 0.95, 0.1, 1200 + intensity * 3100, when);
         break;
       case 'ball_jaw':
-        this.playBufferOneShot(this.jawBuffers, 0.25 * intensity ** 0.78, ev.position, 0.95, 0.1,
-          2800 + intensity * 4200, when);
+        this.playBufferOneShot(this.recordings?.pick('jaw') ?? this.jawBuffers,
+          0.48 * intensity ** 0.69, ev.position, 0.95, 0.1, 2600 + intensity * 5100, when);
         break;
       case 'ball_pocket':
         this.playPocketLipDrop(intensity, ev.position, when);
@@ -843,8 +891,7 @@ export class SnookerSoundEngine {
   ): void {
     if (!this.ctx || gainVal <= 0 || (Array.isArray(bank) && bank.length === 0)) return;
     const ctx = this.ctx;
-    // The recordings already contain the venue's early reflections.
-    const out = this.createSpatialOut(pos, Array.isArray(bank));
+    const out = this.createSpatialOut(pos);
 
     const src = ctx.createBufferSource();
     if (Array.isArray(bank)) {
@@ -877,8 +924,8 @@ export class SnookerSoundEngine {
     const cueSpeed = shot?.cueSpeed ?? speed;
     const intensity = Math.tanh(speed / 3.2);
     if (this.recordings) {
-      this.playBufferOneShot(this.recordings.pick(cueLayer(cueSpeed)), 0.69 * intensity ** 0.69,
-        pos, 1, 0, undefined, when);
+      this.playBufferOneShot(this.recordings.pick(cueLayer(cueSpeed)), 0.88 * intensity ** 0.65,
+        pos, 1, 0, 4300 + 10600 * intensity, when);
       return;
     }
     this.cueBuffers ??= this.createCueStrikeBuffers(this.ctx!);
@@ -892,8 +939,8 @@ export class SnookerSoundEngine {
   private playBallClick(speed: number, pos: Vec3, when: number, pack = false): void {
     const intensity = Math.tanh(speed / 2.6);
     if (this.recordings) {
-      this.playBufferOneShot(this.recordings.pick(ballLayer(speed, pack)), 0.76 * intensity ** 0.69,
-        pos, 1, 0, undefined, when);
+      this.playBufferOneShot(this.recordings.pick(ballLayer(speed, pack)), 0.94 * intensity ** 0.64,
+        pos, 1, 0, 5300 + 11100 * Math.sqrt(intensity), when);
       return;
     }
     this.ballBuffers ??= this.createPhenolicBallBuffers(this.ctx!);
@@ -904,6 +951,10 @@ export class SnookerSoundEngine {
   }
 
   private playPocketLipDrop(intensity: number, pos: Vec3, now: number): void {
+    if (this.recordings) {
+      this.playBufferOneShot(this.recordings.pick('lip'), 0.065 + 0.22 * intensity, pos, 1, 0, undefined, now);
+      return;
+    }
     const ctx = this.ctx!;
     const out = this.createSpatialOut(pos);
 
@@ -930,23 +981,50 @@ export class SnookerSoundEngine {
   /** Triggered when the player drops the cue ball onto the cloth inside the Baulk D */
   playBallPlace(pos: Vec3): void {
     if (this.muted || !this.ctx || this.ctx.state !== 'running') return;
-    this.playBufferOneShot(this.cushionBuffers, 0.13, pos, 1.05, 0.08, 850);
+    this.playBufferOneShot(this.recordings?.pick('rail') ?? this.cushionBuffers, 0.13, pos, 1.05, 0.08, 850);
   }
 
   /** Triggered dynamically by PocketDropAnimator when the falling ball strikes the leather chute wall */
-  playPocketLeatherHit(pos: Vec3, speed: number): void {
+  playPocketLeatherHit(pos: Vec3, speed: number, when = this.ctx?.currentTime): void {
     if (this.muted || !this.ctx || this.ctx.state !== 'running') return;
     const intensity = Math.max(0.12, Math.min(1, speed / 2.0));
-    const gainVal = 0.26 * Math.pow(intensity, 0.76);
-    this.playBufferOneShot(this.pocketLeatherBuffers, gainVal, pos, 0.94, 0.12);
+    const gainVal = 0.4 * Math.pow(intensity, 0.76);
+    this.playBufferOneShot(this.recordings?.pick('leather') ?? this.pocketLeatherBuffers,
+      gainVal, pos, 0.94, 0.12, undefined, when);
   }
 
   /** Triggered dynamically by PocketDropAnimator when the ball lands in the cotton pocket net / rail loop */
-  playPocketNetSettle(pos: Vec3, speed: number): void {
+  playPocketNetSettle(pos: Vec3, speed: number, when = this.ctx?.currentTime): void {
     if (this.muted || !this.ctx || this.ctx.state !== 'running') return;
     const intensity = Math.max(0.18, Math.min(1, speed / 2.2));
-    const gainVal = 0.24 * Math.pow(intensity, 0.78);
-    this.playBufferOneShot(this.pocketNetBuffers, gainVal, pos, 0.94, 0.12);
+    const gainVal = 0.31 * Math.pow(intensity, 0.78);
+    this.playBufferOneShot(this.recordings?.pick('net') ?? this.pocketNetBuffers,
+      gainVal, pos, 0.94, 0.12, undefined, when);
+  }
+
+  /** Preview on the same audio graph as gameplay. A new shot cancels pending cues. */
+  async previewSounds(): Promise<void> {
+    this.unlock();
+    const ctx = this.ctx;
+    if (!ctx || this.muted || !this.recordings) return;
+    this.cancelShot();
+    if (ctx.state === 'suspended') await ctx.resume();
+    if (this.shotSounds.length || ctx.state !== 'running') return;
+    const start = ctx.currentTime + 0.015;
+    const pos = { x: 0, y: 0, z: BALL_RADIUS };
+    const play = (type: PhysicsEvent['type'], time: number, impactSpeed: number) =>
+      this.playEvent({ type, time, ballId: 'cue', position: pos, impactSpeed }, undefined, start + time);
+    play('cue_impact', 0, 0.56);
+    play('ball_ball', 0.37, 0.29);
+    play('cue_impact', 0.94, 1.85);
+    play('ball_ball', 1.2, 1.33);
+    play('ball_cushion', 1.56, 1.2);
+    play('cue_impact', 2.15, 4.55);
+    play('ball_ball', 2.32, 3.42);
+    play('ball_jaw', 2.61, 1.15);
+    play('ball_pocket', 2.72, 1.25);
+    this.playPocketLeatherHit(pos, 1.1, start + 2.79);
+    this.playPocketNetSettle(pos, 1.8, start + 2.94);
   }
 
   /** Polite Crucible audience applause for 50+ breaks, centuries, or frame wins */

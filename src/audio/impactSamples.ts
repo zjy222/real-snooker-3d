@@ -1,10 +1,13 @@
 // Slot order and recording provenance are documented in IMPACTS.md.
 export const IMPACT_LAYERS = [
   'cueSoft', 'cueMedium', 'cueHard', 'ballSoft', 'ballMedium', 'ballHard', 'pack',
+  'rail', 'jaw', 'lip', 'leather', 'net', 'miscue',
 ] as const;
 export type ImpactLayer = typeof IMPACT_LAYERS[number];
 export const TAKES_PER_LAYER = 3;
 export const TAKE_SECONDS = 0.16;
+export const ROLL_OFFSET = IMPACT_LAYERS.length * TAKES_PER_LAYER * TAKE_SECONDS;
+export const ROLL_SECONDS = 1.28;
 
 export interface RecordedImpact {
   buffer: AudioBuffer;
@@ -26,8 +29,8 @@ export function ballLayer(speed: number, pack = false): ImpactLayer {
 export class ImpactSamples {
   private readonly lastTake = new Map<ImpactLayer, number>();
 
-  constructor(private readonly buffer: AudioBuffer) {
-    const expected = IMPACT_LAYERS.length * TAKES_PER_LAYER * TAKE_SECONDS;
+  constructor(readonly buffer: AudioBuffer) {
+    const expected = ROLL_OFFSET + ROLL_SECONDS;
     if (Math.abs(buffer.duration - expected) > 0.001) throw new Error('Invalid impact sample bank length');
   }
 
@@ -42,17 +45,32 @@ export class ImpactSamples {
   }
 }
 
-/** Decode one bundled WAV before the first user gesture, without opening an audio output. */
-export async function loadImpactSamples(): Promise<ImpactSamples | null> {
-  if (typeof OfflineAudioContext === 'undefined') return null;
+/** Preload offline, or retry with the live decoder after a user gesture. */
+export async function loadImpactSamples(live?: BaseAudioContext): Promise<ImpactSamples | null> {
+  if (!live && typeof OfflineAudioContext === 'undefined') return null;
+  const controller = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
   try {
-    const response = await fetch(new URL('./impacts.wav', import.meta.url));
-    if (!response.ok) throw new Error(`HTTP ${response.status}`);
-    const bytes = await response.arrayBuffer();
-    const decoder = new OfflineAudioContext(1, 1, 48000);
-    return new ImpactSamples(await decoder.decodeAudioData(bytes));
+    const decode = async () => {
+      const response = await fetch(new URL('./impacts.wav', import.meta.url), {
+        signal: controller.signal, cache: live ? 'reload' : 'default',
+      });
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      const bytes = await response.arrayBuffer();
+      const decoder = live ?? new OfflineAudioContext(1, 1, 48000);
+      return new ImpactSamples(await decoder.decodeAudioData(bytes));
+    };
+    const deadline = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => {
+        controller.abort();
+        reject(new Error('Audio load timed out'));
+      }, 8000);
+    });
+    return await Promise.race([decode(), deadline]);
   } catch (error) {
     console.warn('Impact recordings unavailable, using synthesized sounds.', error);
     return null;
+  } finally {
+    clearTimeout(timer);
   }
 }

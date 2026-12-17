@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
-  ballLayer, cueLayer, IMPACT_LAYERS, ImpactSamples, TAKE_SECONDS, TAKES_PER_LAYER,
+  ballLayer, cueLayer, IMPACT_LAYERS, ImpactSamples, ROLL_OFFSET, ROLL_SECONDS, TAKE_SECONDS, TAKES_PER_LAYER,
 } from '../src/audio/impactSamples';
 import {
   buildSoundEvents, SnookerSoundEngine, synthesizeCeramicBallPcm, synthesizeCueStrikePcm,
@@ -33,6 +33,70 @@ function analyse(pcm: Float32Array, sr: number) {
 }
 
 describe('Recorded snooker impacts', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  it('recovers after offline decode fails and rejects a stale bank before reloading', async () => {
+    const request = vi.fn(async () => new Response(new ArrayBuffer(2)));
+    vi.stubGlobal('fetch', request);
+    vi.stubGlobal('OfflineAudioContext', class {
+      decodeAudioData() { return Promise.reject(new Error('Offline decoder unavailable')); }
+    });
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const sound = new SnookerSoundEngine();
+    await vi.waitFor(() => expect(sound.sampleStatus).toBe('fallback'));
+    const decodeAudioData = vi.fn()
+      .mockResolvedValueOnce({ duration: 3.36 })
+      .mockResolvedValueOnce({ duration: ROLL_OFFSET + ROLL_SECONDS });
+    Object.assign(sound, { ctx: { state: 'running', decodeAudioData } });
+    sound.unlock();
+    sound.unlock();
+    await vi.waitFor(() => expect(sound.sampleStatus).toBe('fallback'));
+    expect(decodeAudioData).toHaveBeenCalledTimes(1);
+    sound.retrySamples();
+    await vi.waitFor(() => expect(sound.sampleStatus).toBe('recorded'));
+    expect(request).toHaveBeenCalledTimes(3);
+    expect(request).toHaveBeenLastCalledWith(expect.anything(), expect.objectContaining({ cache: 'reload' }));
+  });
+
+  it('retries through the live context if unlock occurs during preloading', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(new ArrayBuffer(2))));
+    vi.stubGlobal('OfflineAudioContext', class {
+      decodeAudioData() { return Promise.reject(new Error('Initial decode failed')); }
+    });
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const sound = new SnookerSoundEngine();
+    const decodeAudioData = vi.fn().mockResolvedValue({ duration: ROLL_OFFSET + ROLL_SECONDS });
+    Object.assign(sound, { ctx: { state: 'running', decodeAudioData } });
+    sound.unlock();
+    await vi.waitFor(() => expect(sound.sampleStatus).toBe('recorded'));
+    expect(decodeAudioData).toHaveBeenCalledTimes(1);
+  });
+
+  it('retains a short bright attack in the medium ball contacts', () => {
+    const wav = readFileSync('src/audio/impacts.wav');
+    const first = IMPACT_LAYERS.indexOf('ballMedium') * TAKES_PER_LAYER;
+    for (let i = first; i < first + TAKES_PER_LAYER; i++) {
+      const start = 44 + i * 48000 * 2 * TAKE_SECONDS;
+      // A 20 ms window at 48 kHz has 50 Hz bins. Check 6–10 kHz against
+      // total energy using the Goertzel recurrence and Parseval's identity.
+      const data = Array.from({ length: 960 }, (_, j) => wav.readInt16LE(start + 2 * j) / 32768);
+      const total = data.reduce((sum, v) => sum + v * v, 0);
+      let band = 0;
+      for (let k = 120; k < 200; k++) {
+        const c = 2 * Math.cos(2 * Math.PI * k / data.length);
+        let a = 0, b = 0;
+        for (const v of data) [a, b] = [v + c * a - b, a];
+        band += 2 * (a * a + b * b - c * a * b) / data.length;
+      }
+      expect(Math.sqrt(total / data.length)).toBeGreaterThan(0.09);
+      expect(band / total).toBeGreaterThan(0.04);
+      expect(band / total).toBeLessThan(0.13);
+    }
+  });
+
   it('keeps each take distinct, non-clipping and silent at its boundaries', () => {
     const wav = readFileSync('src/audio/impacts.wav');
     expect(wav.toString('ascii', 8, 12)).toBe('WAVE');
@@ -43,9 +107,12 @@ describe('Recorded snooker impacts', () => {
     const stride = 48000 * 2 * TAKE_SECONDS;
     const count = IMPACT_LAYERS.length * TAKES_PER_LAYER;
     expect(wav.toString('ascii', 36, 40)).toBe('data');
-    expect(wav.length).toBe(44 + count * stride);
+    const rollStart = 44 + count * stride;
+    expect(wav.length).toBe(rollStart + 48000 * 2 * ROLL_SECONDS);
+    const seam = Math.abs(wav.readInt16LE(rollStart) - wav.readInt16LE(wav.length - 2));
+    expect(seam / 32768).toBeLessThan(0.02);
     const takes = new Set<string>();
-    for (let p = 44; p < wav.length; p += stride) {
+    for (let p = 44; p < rollStart; p += stride) {
       const take = wav.subarray(p, p + stride);
       takes.add(take.toString('base64'));
       expect(take.readInt16LE(0)).toBe(0);
@@ -67,7 +134,7 @@ describe('Recorded snooker impacts', () => {
   });
 
   it('does not repeat a take within a layer, even across intervening sounds', () => {
-    const buffer = { duration: IMPACT_LAYERS.length * TAKES_PER_LAYER * TAKE_SECONDS } as AudioBuffer;
+    const buffer = { duration: ROLL_OFFSET + ROLL_SECONDS } as AudioBuffer;
     const bank = new ImpactSamples(buffer);
     const last = new Map<string, number>();
     for (let i = 0; i < 20; i++) {

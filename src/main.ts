@@ -544,6 +544,10 @@ class SnookerApp {
             <button id="btnAmbience" class="btn active">开启</button>
           </div>
           <div class="setting-row">
+            <span id="sampleStatus" role="status"></span>
+            <button id="btnSample" class="btn">试听</button>
+          </div>
+          <div class="setting-row">
             <span>巧粉 / 音效</span>
             <div style="display:flex;gap:4px">
               <button id="btnChalk" class="btn" style="min-width:52px">擦粉</button>
@@ -745,6 +749,28 @@ class SnookerApp {
     root.querySelector('#btnChalk')!.addEventListener('click', () => {
       this.strokeCtrl.chalkLevel = 1.0;
       this.showToast('已擦巧粉 (100%)');
+    });
+
+    const sampleStatus = root.querySelector('#sampleStatus')!;
+    const sampleButton = root.querySelector('#btnSample') as HTMLButtonElement;
+    const refreshSamples = () => {
+      const status = this.sound.sampleStatus;
+      sampleStatus.textContent = { loading: '音效加载中', recorded: '实录混音 v2', fallback: '合成音效' }[status];
+      sampleButton.disabled = status === 'loading';
+      sampleButton.textContent = status === 'fallback' ? '重新加载实录' : '试听';
+    };
+    this.sound.onSampleStatusChange = refreshSamples;
+    refreshSamples();
+    sampleButton.addEventListener('click', () => {
+      if (this.sound.sampleStatus === 'fallback') {
+        this.sound.retrySamples();
+      } else if (this.sound.isMuted()) {
+        this.showToast('请先取消游戏静音');
+      } else if (this.isPlayingShot) {
+        this.showToast('请等球停稳后再试听');
+      } else {
+        void this.sound.previewSounds().catch(() => this.showToast('浏览器暂时无法播放音频'));
+      }
     });
 
     const btnMute = root.querySelector('#btnMute') as HTMLButtonElement;

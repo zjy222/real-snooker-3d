@@ -1,12 +1,19 @@
-# 斯诺克击球实录
+# 斯诺克实录混音 v2
 
-[impacts.wav](./impacts.wav) 的声音均取自 huubjeroen 发布在 Freesound 的 [snooker.wav，编号 218168](https://freesound.org/people/huubjeroen/sounds/218168/)。作者标注为 [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/)，并说明录音来自斯诺克欧洲巡回赛，使用球台上方及台底的麦克风。
+[impacts.wav](./impacts.wav) 将斯诺克赛场和其他台球录音混在一起。来源均在 Freesound 标注为 [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/)。使用公开 HQ MP3 预览剪辑，输出单声道 48 kHz、16 位 PCM。转成 WAV 便于按时间切片播放，无法恢复原始录音已经丢失的频率。
 
-剪辑使用作者公开的 [HQ MP3 预览](https://cdn.freesound.org/previews/218/218168_190760-hq.mp3)。只截取击球和碰撞片段，转为单声道，滤掉低频震动，调整电平并淡出。球堆层叠加了同场录制的几次短碰撞，用来表现密集接触。没有保留整场录音、裁判报分或掌声。
+## 录音和处理方式
+
+- huubjeroen 的 [snooker.wav](https://freesound.org/people/huubjeroen/sounds/218168/) 是欧洲巡回赛现场录音。选用[公开预览](https://cdn.freesound.org/previews/218/218168_190760-hq.mp3)中的击球、球撞球、进袋和台面滚动片段。
+- harrisonlace 的 [Billiards Cue Strike x 3](https://freesound.org/people/harrisonlace/sounds/886454/) 提供三组出杆与碰撞声。出杆取约 0.10、2.58 和 4.18 秒，碰撞取约 0.39、2.93 和 4.81 秒。分离起音，与赛场片段叠加，按力度调整高频和动态。
+- Za-Games 的 [billiard ball clack](https://freesound.org/people/Za-Games/sounds/539854/) 补充球体撞击瞬间的清脆声和球堆接触层。
+- mccarthy@bedmas.com 的 [pool-ball-bounce-off-rail.wav](https://freesound.org/people/mccarthy%40bedmas.com/sounds/42364/) 提供撞库声，与 harrisonlace 录音约 0.79 秒处的低频响应混合。
+- AmberdeMeillon 的 [Pool_Table_Ball_Hit_Sink.WAV](https://freesound.org/people/AmberdeMeillon/sounds/443066/) 提供约 4.28 和 4.44 秒的进袋片段。
+- Caitlin_100 的 [Adding chalk to a snooker cue](https://freesound.org/people/Caitlin_100/sounds/365477/) 提供摩擦声，混入滑杆和袋口擦碰。
 
 ## 采样索引
 
-文件为 48 kHz、16 位单声道 PCM。按下表逐行存放，每行三个片段，每段 160 毫秒。时间为原录音中接触瞬间的大致秒数。轻、中、重按听感、瞬态强度和频谱分组，原录音没有实测球速。速度区间用于游戏内匹配。
+前 6.24 秒为 13 组短音效，每组三段，每段 160 毫秒。下表列出前七组使用的赛场录音时间点，单位为秒。轻、中、重按听感、瞬态强度和频谱分组，原录音没有实测球速。速度区间用于游戏内匹配。
 
 | 类别 | 游戏中的触发条件 | 片段一 | 片段二 | 片段三 |
 | --- | --- | ---: | ---: | ---: |
@@ -18,4 +25,12 @@
 | 强碰 | 法向接近速度 ≥ 1.8 m/s | 36.542 | 183.905 | 385.008 |
 | 球堆 | 多个几乎同时发生的强接触 | 12.033 | 105.278 | 48.317 |
 
-运行时只加载随游戏打包的音频。浏览器以原速播放，使用游戏内的位置计算左右声道。每组独立轮换，避免连续重复。资源未就绪或解码失败时使用合成音效。
+接着依次是撞库、袋角、袋口、皮壁、落网和滑杆。袋角将碰库与球撞球的短音混合。落袋从比赛约 57.2 和 75.2 秒开始的连续声音中分离，配合其他落袋素材和摩擦声，由动画分别触发皮壁和落网。滑杆由擦粉、杆头与球体瞬态构成。以上细分阶段为拟音，录音时没有对每个部位单独收音。
+
+最后 1.28 秒是滚球循环，使用赛场约 35.59、384.19、284.30 秒起的球在台面运动期间的声音，带通滤波并交叉淡化。该段包含场馆底噪。游戏按球速控制循环播放速度、滤波和音量，悬空球不参与。
+
+## 加载与验证
+
+游戏只读取随版本打包的 WAV。首次后台解码失败后，下次解锁音频会跳过旧缓存，用实际播放设备的 AudioContext 重新解码。校验时长可识别误返回的旧版 3.36 秒采样。仍然失败时，设置中显示“合成音效”，可点击“重新加载实录”。成功时显示“实录混音 v2”，点击“试听”可依次听轻推、中杆碰库和强杆进袋。
+
+用前 20 毫秒、960 个采样点的矩形窗计算中碰三段的 6–10 kHz 能量占比，约为 8.3%、5.5%、8.6%。此值来自混音文件，最终听感还受播放增益、滤波、动态压缩和用户设备影响。

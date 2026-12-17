@@ -193,6 +193,8 @@ body,
 .settings-drawer {
   position: absolute;
   top: 56px;
+  max-height: calc(100vh - 68px);
+  overflow-y: auto;
   left: 14px;
   width: 244px;
   padding: 12px;
