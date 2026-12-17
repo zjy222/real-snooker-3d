@@ -755,7 +755,7 @@ class SnookerApp {
     const sampleButton = root.querySelector('#btnSample') as HTMLButtonElement;
     const refreshSamples = () => {
       const status = this.sound.sampleStatus;
-      sampleStatus.textContent = { loading: '音效加载中', recorded: '实录混音 v2', fallback: '合成音效' }[status];
+      sampleStatus.textContent = { loading: '音效加载中', recorded: '实录混音 v2.1', fallback: '合成音效' }[status];
       sampleButton.disabled = status === 'loading';
       sampleButton.textContent = status === 'fallback' ? '重新加载实录' : '试听';
     };

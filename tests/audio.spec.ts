@@ -75,6 +75,27 @@ describe('Recorded snooker impacts', () => {
     expect(decodeAudioData).toHaveBeenCalledTimes(1);
   });
 
+  it('keeps a rounded cue attack with progressively clearer contact at higher speeds', () => {
+    const wav = readFileSync('src/audio/impacts.wav');
+    let previous = 0;
+    for (const layer of ['cueSoft', 'cueMedium', 'cueHard'] as const) {
+      const first = IMPACT_LAYERS.indexOf(layer) * TAKES_PER_LAYER;
+      let brightness = 0;
+      for (let i = first; i < first + TAKES_PER_LAYER; i++) {
+        const start = 44 + i * 48000 * 2 * TAKE_SECONDS;
+        const attack = Array.from({ length: 960 }, (_, j) => wav.readInt16LE(start + 2 * j) / 32768);
+        const energy = attack.reduce((sum, v) => sum + v * v, 0);
+        const change = attack.slice(1).reduce((sum, v, j) => sum + (v - attack[j]) ** 2, 0);
+        // Limit sharp edges without letting a quieter take pass as a softer attack.
+        expect(Math.sqrt(energy / attack.length)).toBeGreaterThan(0.12);
+        expect(change / energy).toBeLessThan(0.075);
+        brightness += change / energy;
+      }
+      expect(brightness).toBeGreaterThan(previous);
+      previous = brightness;
+    }
+  });
+
   it('retains a short bright attack in the medium ball contacts', () => {
     const wav = readFileSync('src/audio/impacts.wav');
     const first = IMPACT_LAYERS.indexOf('ballMedium') * TAKES_PER_LAYER;
