@@ -14,6 +14,7 @@ import {
 } from '../src/core/constants';
 import type { BallColor, BallState, ShotInput } from '../src/core/types';
 import { AdvancedPhysicsEngine, defaultPhysicsEngine } from '../src/physics';
+import { createNewFrame, evaluateShot } from '../src/rules/snookerRules';
 
 function ball(id: string, color: BallColor, x: number, y: number): BallState {
   return {
@@ -41,6 +42,47 @@ function makeShot(overrides: Partial<ShotInput> = {}): ShotInput {
     ...overrides,
   };
 }
+
+describe('Slow pots through to the referee', () => {
+  const engine = new AdvancedPhysicsEngine();
+  const state = { ...createNewFrame(), phase: 'playing' as const, cueBallInHand: false };
+
+  it.each([
+    { pocket: 'middle_left', x: 0, y: 0.5, angle: Math.PI / 2, speed: 0.5965 },
+    { pocket: 'top_left', x: 1.49, y: 0.59, angle: Math.PI / 4, speed: 0.5797 },
+  ])('counts a dying red into $pocket once and keeps the break alive', ({ pocket, x, y, angle, speed }) => {
+    const balls = [
+      ball('cue', 'cue', x - 0.4 * Math.cos(angle), y - 0.4 * Math.sin(angle)),
+      ball('red1', 'red', x, y), ball('black', 'black', 1.1, 0.25),
+    ];
+    const shot = makeShot({ cueSpeed: speed, aimAngle: angle, elevation: 0.028 });
+    const result = engine.simulateShot(balls, shot);
+    const pots = result.events.filter(e => e.type === 'ball_pocket');
+    expect(pots).toHaveLength(1);
+    expect(pots[0]).toMatchObject({ ballId: 'red1', pocketId: pocket });
+    expect(pots[0].impactSpeed).toBeLessThan(0.1);
+    expect(result.frames.at(-1)?.balls[1].status).toBe('potted');
+    expect(engine.simulateShot(balls, shot, false).events).toEqual(result.events);
+    expect(evaluateShot({ ...state, balls, currentBreak: 8, scores: [8, 0] }, result).nextState)
+      .toMatchObject({ scores: [9, 0], activePlayer: 0, currentBreak: 9, targetMode: 'color', phase: 'playing' });
+
+    const short = engine.simulateShot(balls, { ...shot, cueSpeed: speed - 0.003 });
+    expect(short.finalBalls[1].status).toBe('on_table');
+    expect(evaluateShot({ ...state, balls }, short).nextState)
+      .toMatchObject({ scores: [0, 0], activePlayer: 1, currentBreak: 0, phase: 'playing' });
+  });
+
+  it('respots a slowly potted colour and still penalises it when a red was required', () => {
+    const balls = [ball('cue', 'cue', 0, 0.1), ball('blue', 'blue', 0, 0.5), ball('red1', 'red', 1.1, 0.25)];
+    const result = engine.simulateShot(balls, makeShot({ cueSpeed: 0.5965, aimAngle: Math.PI / 2, elevation: 0.028 }));
+    const scored = evaluateShot({ ...state, balls, targetMode: 'color', nominatedColor: 'blue' }, result);
+    expect(scored.nextState).toMatchObject({ scores: [5, 0], activePlayer: 0, currentBreak: 5, targetMode: 'red' });
+    expect(scored.nextState.balls[1].status).toBe('on_table');
+    const foul = evaluateShot({ ...state, balls }, result);
+    expect(foul.foul?.reasons).toContain('wrong_ball_potted');
+    expect(foul.nextState.scores).toEqual([0, 5]);
+  });
+});
 
 describe('Delivery and cloth response', () => {
   it('measures the final delivery independently of an early surge or mouse report rate', () => {

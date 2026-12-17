@@ -1,5 +1,5 @@
 import './style.css';
-import { defaultSnookerAI, type AIAction, type AIDifficulty } from './ai';
+import { DEFAULT_CONCEDE_MARGIN, defaultSnookerAI, shouldAIConcede, type AIAction, type AIDifficulty } from './ai';
 import { SnookerSoundEngine } from './audio/soundEngine';
 import { computeCueClearance } from './controls/cueClearance';
 import { CUE_SPEED_LIMIT, MouseStrokeController, type PowerGear } from './controls/strokeController';
@@ -93,6 +93,7 @@ class SnookerApp {
 
   private appMode: AppMode = 'ai';
   private aiDifficulty: AIDifficulty = 'club';
+  private aiConcedeMargin = DEFAULT_CONCEDE_MARGIN;
   private matchState: SnookerMatchState = createNewFrame(0);
 
   // Online 1v1 room state
@@ -511,6 +512,15 @@ class SnookerApp {
         </div>
 
         <div id="settingsDrawer" class="panel settings-drawer hidden">
+          <label class="setting-row" id="aiConcedeRow" title="轮到 AI 时，即使清台仍落后所选分数，AI 就会认输">
+            <span>AI 自动认输</span>
+            <select id="aiConcedeSelect" class="select">
+              <option value="16">超分 16 分</option>
+              <option value="20">超分 20 分</option>
+              <option value="24">超分 24 分</option>
+              <option value="0">关闭</option>
+            </select>
+          </label>
           <div class="setting-row">
             <span>视角模式 (V)</span>
             <button id="btnCam" class="btn">固定母球瞄准</button>
@@ -638,6 +648,23 @@ class SnookerApp {
       this.aiDifficulty = this.elAiDiffSelect.value as AIDifficulty;
       this.syncMatchHud();
       this.showToast(`AI 难度已切换：${DIFFICULTY_LABELS[this.aiDifficulty]}`);
+    });
+
+    const concedeSelect = root.querySelector<HTMLSelectElement>('#aiConcedeSelect')!;
+    const marginKey = 'snooker.aiConcedeMargin';
+    try {
+      const saved = localStorage.getItem(marginKey);
+      if (saved && Array.from(concedeSelect.options).some(option => option.value === saved)) {
+        this.aiConcedeMargin = Number(saved);
+      }
+    } catch { /* Storage can be disabled in private browsing. */ }
+    concedeSelect.value = String(this.aiConcedeMargin);
+    concedeSelect.addEventListener('change', () => {
+      this.aiConcedeMargin = Number(concedeSelect.value);
+      try { localStorage.setItem(marginKey, concedeSelect.value); } catch { /* Session only. */ }
+      this.showToast(this.aiConcedeMargin
+        ? `轮到 AI 时，清台仍落后至少 ${this.aiConcedeMargin} 分就会认输`
+        : '已关闭 AI 自动认输');
     });
 
     root.querySelector('#btnNewFrame')!.addEventListener('click', () => this.startNewMatch());
@@ -804,6 +831,7 @@ class SnookerApp {
     this.elMatchControls.classList.toggle('hidden', mode === 'practice' || mode === 'online_1v1');
     this.elOnlineControls.classList.toggle('hidden', mode !== 'online_1v1');
     this.elAiDiffSelect.classList.toggle('hidden', mode !== 'ai');
+    document.querySelector('#aiConcedeRow')?.classList.toggle('hidden', mode !== 'ai');
     this.elPracticeControls.classList.toggle('hidden', mode !== 'practice');
     this.elScoreboardWrap.classList.toggle('hidden', mode === 'practice');
     this.elModalBackdrop.classList.add('hidden');
@@ -1035,6 +1063,12 @@ class SnookerApp {
 
   private beginAIShot(): void {
     this.strokeCtrl.setEnabled(false);
+    if (this.isAITurn() && shouldAIConcede(this.matchState, this.aiConcedeMargin)) {
+      this.cancelAITurn();
+      this.matchState = concedeFrame(this.matchState, 1);
+      this.syncMatchHud();
+      return;
+    }
     this.ensureCueBallPlacedInD();
 
     const action = defaultSnookerAI.chooseShot(
@@ -1450,6 +1484,7 @@ class SnookerApp {
       const p1L = this.getPlayerLabel(1);
       this.elModalCard.innerHTML = `
         <h2>🏆 ${winnerLabel}</h2>
+        ${this.appMode === 'ai' && st.endReason === 'concession' && st.winner === 0 ? '<p>AI 已认输</p>' : ''}
         <p>最终比分：<b>${p0L} ${st.scores[0]} : ${st.scores[1]} ${p1L}</b><br/>单局最高杆：${p0L} (${st.highestBreak[0]}) / ${p1L} (${st.highestBreak[1]})</p>
         <div class="modal-actions">
           <button class="btn primary" id="btnRematch">再来一局</button>

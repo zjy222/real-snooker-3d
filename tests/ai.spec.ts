@@ -1,12 +1,12 @@
 import { describe, expect, it } from 'vitest';
-import { defaultSnookerAI, TacticalSnookerAI } from '../src/ai';
+import { defaultSnookerAI, shouldAIConcede, TacticalSnookerAI } from '../src/ai';
 import type { AIAction, AIDifficulty } from '../src/ai/types';
 import { computeCueClearance } from '../src/controls/cueClearance';
 import { BALL_DIAMETER, BALL_POINTS, BALL_RADIUS, BAULK_LINE_X } from '../src/core/constants';
 import type { BallColor, BallState } from '../src/core/types';
 import { AdvancedPhysicsEngine, defaultPhysicsEngine } from '../src/physics';
 import {
-  createNewFrame, declareFreeBall, evaluateShot, getRemainingPoints, isSnookeredOnAllTargets,
+  concedeFrame, createNewFrame, declareFreeBall, evaluateShot, getRemainingPoints, isSnookeredOnAllTargets,
   nominateColor, placeCueBallInD,
 } from '../src/rules/snookerRules';
 import type { SnookerMatchState } from '../src/rules/types';
@@ -28,6 +28,41 @@ function position(balls: BallState[], overrides: Partial<SnookerMatchState> = {}
     remainingPointsOnTable: getRemainingPoints(balls, mode), ...overrides,
   };
 }
+
+describe('AI concession at the start of a visit', () => {
+  const balls = [makeBall('cue', 0, 0), makeBall('pink', 0.9, 0), makeBall('black', 1.4, 0)];
+  const state = position(balls, { targetMode: 'clearance', scores: [63, 30] });
+
+  it('uses the deficit after a full clearance and preserves scores on concession', () => {
+    expect(state.remainingPointsOnTable).toBe(13);
+    expect(shouldAIConcede({ ...state, scores: [62, 30] })).toBe(false);
+    expect(shouldAIConcede(state)).toBe(true);
+    expect(shouldAIConcede(state, 24)).toBe(false);
+    expect(shouldAIConcede(state, 0)).toBe(false);
+    expect(shouldAIConcede({ ...state, scores: [59, 30] }, 16)).toBe(true);
+    expect(concedeFrame(state, 1)).toMatchObject({
+      phase: 'frame_over', winner: 0, scores: [63, 30], endReason: 'concession',
+    });
+  });
+
+  it('waits for a settled AI turn without interrupting a break or a decider', () => {
+    expect(shouldAIConcede({ ...state, activePlayer: 0 })).toBe(false);
+    expect(shouldAIConcede({ ...state, currentBreak: 6 })).toBe(false);
+    expect(shouldAIConcede({ ...state, phase: 'ball_in_hand_d', cueBallInHand: true })).toBe(true);
+    for (const phase of ['awaiting_foul_decision', 'break_off', 'respot_black', 'frame_over'] as const) {
+      expect(shouldAIConcede({ ...state, phase })).toBe(false);
+    }
+  });
+
+  it('includes a free ball and the ensuing colour when reds remain', () => {
+    const free = { ...state, freeBallAvailable: true };
+    expect(shouldAIConcede(free)).toBe(false);
+    expect(shouldAIConcede({ ...free, scores: [69, 30] })).toBe(true);
+    const red = position([...balls, makeBall('red', 1.1, 0.4)], { freeBallAvailable: true, scores: [78, 30] });
+    expect(shouldAIConcede(red)).toBe(false);
+    expect(shouldAIConcede({ ...declareFreeBall(red, 'pink'), scores: [79, 30] })).toBe(true);
+  });
+});
 
 function play(state: SnookerMatchState, action: AIAction) {
   if (action.cueBallPlacement) state = placeCueBallInD(state, action.cueBallPlacement);

@@ -12,6 +12,8 @@ const CONTACT_SLOP = 2e-8;
 const CLUSTER_BRIDGE_GAP = 0.00022; // 0.22 mm physical Hertzian contact compression reach
 const SPEED_EPS = 1e-7;
 const STOP_SPEED = 0.0001;
+// The rounded slate lip starts at the middle cushion line, 6 mm before the drop circle.
+const LIP_WIDTH = 0.006;
 // Effective cloth indentation, not a change in ball height or collision radius.
 // A triangular resistance profile over 0.7 mm costs m*g*h at full release.
 const SEAT_DEPTH = 0.000028;
@@ -206,8 +208,30 @@ function spinStopTime(spin: number, rate: number): number {
   return SPIN_SCALE / rate * Math.log((Math.abs(spin) + SPIN_SCALE) / (STOP_SPIN + SPIN_SCALE));
 }
 
-/** Set the exact constant acceleration for the current cloth-contact phase. */
-function prepareMotion(body: Body, config: PhysicsConfig, radius: number): number {
+/** A slow roll can tip over the bevel before it reaches the vertical pocket wall. */
+function applyLipGravity(body: Body, speed: number, gravity: number, table: TableGeometry): void {
+  const { pos, vel } = body.ball;
+  if (table !== SNOOKER_TABLE || speed >= 0.12 ||
+      (Math.abs(pos.x) < table.halfLength - 0.04 && Math.abs(pos.y) < table.halfWidth - 0.04)) return;
+  for (const pocket of table.pockets) {
+    const dx = pocket.dropCenter.x - pos.x;
+    const dy = pocket.dropCenter.y - pos.y;
+    const dist = Math.hypot(dx, dy);
+    const overhang = pocket.dropRadius + LIP_WIDTH - dist;
+    if (overhang <= 0 || dist <= pocket.dropRadius || dx * vel.x + dy * vel.y <= 0) continue;
+    // Small-angle rolling acceleration g sin(theta) / (1 + I/mR²).
+    // Fade out above a dying roll to preserve fast cuts and jaw rebounds.
+    const weight = Math.min(1, (0.12 - speed) / 0.06);
+    const scale = weight * gravity * overhang / (1.4 * table.ballRadius * dist);
+    body.ax += dx * scale;
+    body.ay += dy * scale;
+    return;
+  }
+}
+
+/** Set the constant acceleration for the current cloth-contact phase. */
+function prepareMotion(body: Body, config: PhysicsConfig, table: TableGeometry): number {
+  const radius = table.ballRadius;
   const { ball } = body;
   const v = ball.vel;
   const w = ball.omega;
@@ -270,6 +294,7 @@ function prepareMotion(body: Body, config: PhysicsConfig, radius: number): numbe
   const drift = config.napBias * config.gravity * 0.85 * Math.max(0, 1 - speed / 0.4) * Math.min(1, speed / 0.06);
   body.ax = -drag * ux + drift * uy * uy;
   body.ay = -drag * uy - drift * ux * uy;
+  applyLipGravity(body, speed, config.gravity, table);
   w.x = -v.y / radius;
   w.y = v.x / radius;
   body.wxRate = -body.ay / radius;
@@ -1209,7 +1234,7 @@ export class AdvancedPhysicsEngine implements IPhysicsEngine {
       if (tipArmed && tip.releaseTime > time + TIME_EPS) until = Math.min(until, tip.releaseTime - time);
       for (const body of bodies) {
         if (!body.awake) continue;
-        const transition = prepareMotion(body, config, radius);
+        const transition = prepareMotion(body, config, table);
         until = Math.min(until, Math.max(transition, TIME_EPS));
         if (body.moving) moving.push(body);
         else resetBounds(body);
