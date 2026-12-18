@@ -1128,6 +1128,10 @@ export class SnookerSceneManager {
     this.camDirector.playIntroFlyover();
   }
 
+  isIntroPlaying(): boolean {
+    return this.camDirector.isIntroPlaying();
+  }
+
   skipIntroFlyover(): void {
     this.camDirector.skipIntroFlyover();
   }

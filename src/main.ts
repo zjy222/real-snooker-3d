@@ -109,6 +109,8 @@ class SnookerApp {
   private appMode: AppMode = 'ai';
   private aiDifficulty: AIDifficulty = 'club';
   private aiConcedeMargin = DEFAULT_CONCEDE_MARGIN;
+  // Toss once per page load. Only starting an AI frame advances the rotation.
+  private nextAIBreaker: PlayerIndex = Math.random() < 0.5 ? 0 : 1;
   private matchState: SnookerMatchState = createNewFrame(0);
 
   // Online 1v1 room state
@@ -986,22 +988,24 @@ class SnookerApp {
     this.activeResult = null;
     this.localEvaluation = null;
     this.elLastRuling.textContent = '';
-    this.matchState = createNewFrame(0);
+    const starter = this.appMode === 'ai' ? this.nextAIBreaker : 0;
+    if (this.appMode === 'ai') this.nextAIBreaker = starter === 0 ? 1 : 0;
+    this.matchState = createNewFrame(starter);
     this.balls = cloneBalls(this.matchState.balls);
     this.sceneMgr.syncBallsInitial(this.balls);
     this.sceneMgr.renderShotTrace(null);
     this.strokeCtrl.resetTipCenter();
     this.strokeCtrl.elevation = 0.028;
     this.strokeCtrl.setAimAngleImmediate(0);
-    if (this.canLocalPlayerAct() && this.matchState.cueBallInHand) {
-      this.enterCueBallPlacement(false);
-    } else {
-      this.strokeCtrl.setEnabled(true);
-    }
-    this.syncMatchHud();
     this.sceneMgr.playIntroFlyover();
+    if (this.isAITurn()) {
+      this.strokeCtrl.releaseCursor();
+      this.beginAIShot();
+      return;
+    }
+    this.enterCueBallPlacement(false);
     this.showTurnBanner(
-      this.appMode === 'ai' ? '人机 1v1 正式开局' : 'WPBSA 本地 1v1 开局',
+      this.appMode === 'ai' ? '本局由你开球' : 'WPBSA 本地 1v1 开局',
       '请移动鼠标选择 D 区开球位 · 左键放置 · 空格俯视全局',
     );
   }
@@ -1130,8 +1134,10 @@ class SnookerApp {
     this.aiStartAngle = this.strokeCtrl.aimAngle;
     this.sceneMgr.triggerCameraTransition(0.75);
     this.showTurnBanner(
-      `AI (${DIFFICULTY_LABELS[this.aiDifficulty]}) 回合`,
-      `${action.thoughtSummary} · 按 V 切换演播室 / BBC 主镜头`,
+      this.matchState.phase === 'break_off' ? '本局由 AI 开球' : `AI (${DIFFICULTY_LABELS[this.aiDifficulty]}) 回合`,
+      this.matchState.phase === 'break_off' && !navigator.userActivation?.hasBeenActive && !this.sound.isMuted()
+        ? '点击球桌开启声音 · 按 V 切换观战视角'
+        : `${action.thoughtSummary} · 按 V 切换演播室 / BBC 主镜头`,
     );
   }
 
@@ -1729,6 +1735,7 @@ class SnookerApp {
 
   private stepAIAnimation(dt: number): void {
     if (!this.aiPendingAction || this.aiAnimPhase === 'idle') return;
+    if (this.sceneMgr.isIntroPlaying()) return;
     this.aiAnimTimer += dt;
     const target = this.aiPendingAction.shot;
 
