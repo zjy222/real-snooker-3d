@@ -240,6 +240,10 @@ export class SnookerOnlineClient {
     this.send({ type: 'aim_update', ...payload });
   }
 
+  sendCallBall(ballId: string | null): void {
+    this.send({ type: 'call_ball', ballId });
+  }
+
   sendPlaceCueBall(pos: Vec2): void {
     this.send({ type: 'place_cue_ball', pos });
   }
@@ -345,6 +349,23 @@ export class SnookerOnlineClient {
 
   // ==================== Mode 2: Zero-Server WSS Relay Host ====================
 
+  // A first WebSocket handshake can time out during a cold page load. Retry
+  // with a fresh socket before giving up a route shared by both players.
+  private async openRelay(url: string, id: string, topic: string, seq: number): Promise<MqttWssClient | null> {
+    for (let attempt = 0; attempt < 2 && seq === this.sessionSeq; attempt++) {
+      const client = new MqttWssClient();
+      try {
+        await client.connect(url, id, attempt ? 8000 : 5500);
+        if (seq === this.sessionSeq) await client.subscribe(topic, 4500);
+        if (seq === this.sessionSeq) return client;
+      } catch {
+        // A closed socket cannot be reused.
+      }
+      client.close();
+    }
+    return null;
+  }
+
   private async startRelayHost(playerName: string): Promise<void> {
     this.disconnect();
     const seq = this.sessionSeq;
@@ -387,21 +408,10 @@ export class SnookerOnlineClient {
     let ready = false;
     const routes = new Map<string, MqttWssClient>();
     await Promise.all(RELAY_BROKERS.map(async (brokerUrl) => {
-      const client = new MqttWssClient();
       const hostMqttId = `snk_h_${roomCode}_${Math.random().toString(36).slice(2, 8)}`;
-
+      const client = await this.openRelay(brokerUrl, hostMqttId, c2hPrefix + '+', seq);
+      if (!client) return;
       try {
-        await client.connect(brokerUrl, hostMqttId, 5500);
-        if (seq !== this.sessionSeq) {
-          client.close();
-          return;
-        }
-        await client.subscribe(`${c2hPrefix}+`, 4500);
-        if (seq !== this.sessionSeq) {
-          client.close();
-          return;
-        }
-
         this.hostRelays.add(client);
 
         client.onMessage((topic, payload) => {
@@ -488,21 +498,10 @@ export class SnookerOnlineClient {
           : `主线路无响应，正在切换备用中继连接房间 ${roomCode}...`,
       );
 
-      const client = new MqttWssClient();
       const guestMqttId = `snk_g_${roomCode}_${Math.random().toString(36).slice(2, 8)}`;
-
+      const client = await this.openRelay(brokerUrl, guestMqttId, h2cTopic, seq);
+      if (!client) continue;
       try {
-        await client.connect(brokerUrl, guestMqttId, 5500);
-        if (seq !== this.sessionSeq) {
-          client.close();
-          return;
-        }
-        await client.subscribe(h2cTopic, 4500);
-        if (seq !== this.sessionSeq) {
-          client.close();
-          return;
-        }
-
         this.relayClient = client;
 
         const replyMatched = await new Promise<'ok' | 'timeout'>((resolve) => {

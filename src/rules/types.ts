@@ -15,6 +15,7 @@ export type FramePhase =
 export type FrameEndReason = 'final_black_potted' | 'final_black_foul' | 'concession';
 export type FoulDecision = 'play_on' | 'force_opponent_play' | 'reset_and_replay';
 export type FoulReason =
+  | 'uncalled_combination'
   | 'short_break'
   | 'no_rail'
   | 'behind_string'
@@ -56,6 +57,7 @@ export interface SnookerMatchState extends Omit<PreShotSnapshot, 'phase'> {
     groups: [import('../eight/equipment').Group | null, import('../eight/equipment').Group | null];
     hand: 'head' | 'table' | null;
     warning: boolean;
+    calledBallId?: string;
     choice?: 'short' | 'eight';
     ending?: string;
   };

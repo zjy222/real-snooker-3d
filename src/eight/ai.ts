@@ -4,7 +4,7 @@ import { DEFAULT_CUE_MASS } from '../core/constants';
 import type { BallState, Vec2 } from '../core/types';
 import { AdvancedPhysicsEngine } from '../physics';
 import { FOOT, HEAD, POOL_RADIUS as R, POOL_TABLE as table, numberOf } from './equipment';
-import { defaultPosition, judge, place, targets, validPlacement } from './rules';
+import { callBall, combinationPots, defaultPosition, judge, place, targets, validPlacement } from './rules';
 
 export const poolPhysics = new AdvancedPhysicsEngine({}, table);
 const dist = (p: Vec2, q: Vec2) => Math.hypot(p.x - q.x, p.y - q.y);
@@ -127,7 +127,12 @@ export const poolAI: ISnookerAI = {
         physics instanceof AdvancedPhysicsEngine
           ? physics.simulateShot(start.balls, action.shot, false)
           : physics.simulateShot(start.balls, action.shot);
-      const evalRes = judge(start, result),
+      const called = combinationPots(start, result)[0];
+      if (called) {
+        action.calledBallId = called;
+        action.thoughtSummary = '组合球 · 声明 ' + called.slice(1) + ' 号';
+      }
+      const evalRes = judge(called ? callBall(start, called) : start, result),
         next = evalRes.nextState;
       const value =
         next.winner !== null

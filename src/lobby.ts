@@ -48,6 +48,7 @@ document.querySelector('#app')!.innerHTML = `
 <dt>俯视 / 退出瞄准</dt><dd>空格 / Esc</dd>
 </dl>
 <p>中式八球开球进球后仍为开放球局。定组后清完本组球，再单独打进黑 8 即获胜，无需报袋。</p>
+<p>打组合球前按 Esc，点击要进袋的球或记分牌上的球号。例如用 2 传 1，要报 1 号。再点取消。漏报或报错且组合球进袋，对手获全台自由球。</p>
 </dialog>
 </main>`;
 const guide = document.querySelector('dialog')!;

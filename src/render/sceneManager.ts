@@ -539,12 +539,24 @@ export class SnookerSceneManager {
     this.pocketAnimator.startDrop(ev.ballId, pocket, ev.position, entryVel, entryOmega);
   }
 
-  screenToTableXY(clientX: number, clientY: number): Vec2 | null {
+  private setPointerRay(clientX: number, clientY: number): boolean {
     const rect = this.renderer.domElement.getBoundingClientRect();
-    if (rect.width <= 0 || rect.height <= 0) return null;
+    if (rect.width <= 0 || rect.height <= 0) return false;
     const ndcX = ((clientX - rect.left) / rect.width) * 2 - 1;
     const ndcY = -((clientY - rect.top) / rect.height) * 2 + 1;
     this.raycaster.setFromCamera(new THREE.Vector2(ndcX, ndcY), this.camera);
+    return true;
+  }
+
+  pickBall(clientX: number, clientY: number): string | null {
+    if (!this.setPointerRay(clientX, clientY)) return null;
+    const meshes = [...this.ballMeshes.values()].filter(mesh => mesh.visible);
+    const hit = this.raycaster.intersectObjects(meshes, false)[0];
+    return hit?.object.userData.ballId ?? null;
+  }
+
+  screenToTableXY(clientX: number, clientY: number): Vec2 | null {
+    if (!this.setPointerRay(clientX, clientY)) return null;
     const hit = new THREE.Vector3();
     if (!this.raycaster.ray.intersectPlane(this.tablePlane, hit)) return null;
     return { x: hit.x, y: -hit.z };
@@ -697,6 +709,7 @@ export class SnookerSceneManager {
       }
       physToThree(b.pos, mesh.position);
       this.scene.add(mesh);
+      mesh.userData.ballId = b.id;
       this.ballMeshes.set(b.id, mesh);
 
       const shadowMat = new THREE.MeshBasicMaterial({

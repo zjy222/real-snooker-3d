@@ -72,6 +72,16 @@ describe('Authoritative 1v1 Online Snooker RoomManager (Sprint 4)', () => {
     expect(friend.lastOf('shot_committed')!.authoritativeState).toEqual(state);
     mgr.handleMessage(friend, { type: 'foul_decision', decision: 'play_on' });
     expect(host.lastOf('room_updated')!.matchState.pool?.hand).toBe('table');
+    mgr.handleMessage(host, { type: 'call_ball', ballId: 'p1' });
+    expect(host.lastOf('error')?.code).toBe('NOT_YOUR_TURN');
+    mgr.handleMessage(friend, { type: 'call_ball', ballId: 'p8' });
+    expect(friend.lastOf('error')?.code).toBe('INVALID_ACTION');
+    for (const ballId of ['p2', 'p1', null]) {
+      mgr.handleMessage(friend, { type: 'call_ball', ballId });
+      for (const client of [friend, host]) {
+        expect(client.lastOf('room_updated')!.matchState.pool?.calledBallId).toBe(ballId ?? undefined);
+      }
+    }
     mgr.handleMessage(friend, { type: 'concede' });
     mgr.handleMessage(host, { type: 'request_rematch' });
     expect(friend.lastOf('room_updated')!.matchState.pool?.hand).toBe('head');

@@ -15,20 +15,15 @@ export function objective(s: SnookerMatchState) {
   if (!s.pool?.groups[s.activePlayer]) return '开放球局 · 先碰全色或花色';
   return '目标 · ' + groupName(s, s.activePlayer);
 }
-function chip(b: BallState) {
+function chip(b: BallState, called: boolean, enabled: boolean) {
   const n = numberOf(b);
   const color = palette[n > 8 ? n - 8 : n];
-  return (
-    '<span class="pool-chip" style="--paint:' +
-    color +
-    ';--cap:' +
-    (n > 8 ? '#fff6e2' : color) +
-    '"><i>' +
-    n +
-    '</i></span>'
-  );
+  const title = enabled ? (called ? '取消报球' : '组合球报球') : '目标球';
+  return `<button class="pool-chip" data-call="${b.id}" ${enabled ? '' : 'disabled'}
+    aria-pressed="${called}" title="${title} · ${n} 号"
+    style="--paint:${color};--cap:${n > 8 ? '#fff6e2' : color}"><i>${n}</i></button>`;
 }
-export function remaining(s: SnookerMatchState) {
+export function remaining(s: SnookerMatchState, canCall: boolean) {
   if (s.phase === 'frame_over') return '';
   const active = s.pool!.groups[s.activePlayer];
   const balls = s.balls
@@ -38,9 +33,9 @@ export function remaining(s: SnookerMatchState) {
   if (!balls.length)
     return s.balls
       .filter((b) => b.id === 'p8' && live(b))
-      .map(chip)
+      .map((b) => chip(b, false, false))
       .join('');
-  return balls.map(chip).join('');
+  return balls.map((b) => chip(b, b.id === s.pool?.calledBallId, canCall)).join('');
 }
 export function breakDialog(s: SnookerMatchState) {
   const short = s.pool?.choice === 'short';

@@ -66,6 +66,7 @@ const COLOR_LABELS: Record<BallColor, string> = {
 };
 
 const FOUL_LABELS: Record<FoulReason, string> = {
+  uncalled_combination: '组合球未正确报球',
   short_break: '不足四颗目标球碰库',
   no_rail: '碰球后未进球也未碰库',
   behind_string: '线后自由球违规',
@@ -376,6 +377,22 @@ class SnookerApp {
     });
 
     const domEl = this.sceneMgr.renderer.domElement;
+    if (isEight) {
+      // Process a released cursor before the stroke controller requests pointer lock.
+      domEl.addEventListener('mousedown', (e) => {
+        if (e.button !== 0 || document.pointerLockElement || !this.canCallBall()) return;
+        const id = this.sceneMgr.pickBall(e.clientX, e.clientY);
+        if (!id || id === 'cue') return;
+        e.stopImmediatePropagation();
+        this.toggleCallBall(id);
+      }, true);
+      this.elMatchMid.addEventListener('click', (e) => {
+        const btn = (e.target as Element).closest<HTMLButtonElement>('[data-call]');
+        if (!btn?.dataset.call) return;
+        btn.blur();
+        this.toggleCallBall(btn.dataset.call);
+      });
+    }
     domEl.addEventListener('mousemove', (e) => {
       if (!this.isPlacingCueBall) return;
       this.sceneMgr.skipIntroFlyover();
@@ -457,6 +474,28 @@ class SnookerApp {
     });
 
     this.loop(performance.now());
+  }
+
+  private canCallBall(): boolean {
+    return isEight && this.matchState.phase === 'playing' && this.canLocalPlayerAct() &&
+      !this.isPlacingCueBall && !this.strokeCtrl.getReadout().isStroking &&
+      eight.targets(this.matchState).some(b => b.id !== 'p8');
+  }
+
+  private toggleCallBall(id: string): void {
+    if (!this.canCallBall()) return;
+    const called = this.matchState.pool?.calledBallId === id ? null : id;
+    const next = eight.callBall(this.matchState, called);
+    if (next === this.matchState) {
+      this.showToast('请选择自己可以打进的目标球');
+      return;
+    }
+    if (this.appMode === 'online_1v1') {
+      this.onlineClient.sendCallBall(called);
+    } else {
+      this.matchState = next;
+      this.syncMatchHud();
+    }
   }
 
   private isMatchMode(): boolean {
@@ -1148,6 +1187,7 @@ class SnookerApp {
         this.matchState = placed;
       }
     }
+    if (action.calledBallId) this.matchState = eight.callBall(this.matchState, action.calledBallId);
     if (action.freeBallId && this.matchState.freeBallAvailable) {
       this.matchState = declareFreeBall(this.matchState, action.freeBallId);
     }
@@ -1400,7 +1440,10 @@ class SnookerApp {
       }
     }
     const target = this.getCurrentTargetDisplay();
-    this.elMatchMid.innerHTML = st.pool ? `<span>${target.label}</span><span class="pool-strip">${remaining(st)}</span>` : `
+    const canCall = this.canCallBall();
+    const called = st.phase === 'playing' && st.pool?.calledBallId;
+    const callLabel = called ? `<strong class="pool-call">已报 ${Number(called.slice(1))} 号</strong>` : '';
+    this.elMatchMid.innerHTML = st.pool ? `<span>${target.label} ${callLabel}</span><span class="pool-strip">${remaining(st, canCall)}</span>` : `
       <span><i class="target-dot" style="background:${hexToCss(target.colorHex)}"></i>${target.label}</span>
       <span>单杆 <b>${st.currentBreak}</b></span>
       <span>余分 <b>${st.remainingPointsOnTable}</b></span>
@@ -1408,6 +1451,7 @@ class SnookerApp {
 
     const touching = defaultPhysicsEngine.detectTouchingBalls(this.balls);
     const subParts: string[] = [];
+    if (canCall) subParts.push(called ? '再点取消 · 点空白处瞄准' : '组合球须报球 · Esc 后点要进袋的球或上方球号');
 
     if (this.isOpponentTurn() && st.phase !== 'frame_over') {
       const oppLabel =
@@ -1720,6 +1764,7 @@ class SnookerApp {
     this.isPlayingShot = true;
     this.elSubStrip.querySelectorAll<HTMLButtonElement>('[data-nom], [data-fb]')
       .forEach(button => { button.disabled = true; });
+    this.elMatchMid.querySelectorAll<HTMLButtonElement>('[data-call]').forEach(b => { b.disabled = true; });
     this.sound.beginShot(result.events, result.shot);
 
     this.sceneMgr.renderShotTrace(this.showTrace && this.appMode !== 'online_1v1' ? result : null);

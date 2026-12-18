@@ -48,6 +48,7 @@ body,
 .match-mid:has(.pool-strip) { flex-direction: column; gap: 4px; color: #e5dcc6; }
 .pool-strip { display: flex; gap: 3px; }
 .pool-chip {
+  border: 0;
   display: grid;
   place-items: center;
   width: 17px;
@@ -56,6 +57,13 @@ body,
   background: linear-gradient(var(--cap) 19%, var(--paint) 20% 80%, var(--cap) 81%);
   box-shadow: inset 0 1px 2px #fff5, inset 0 -1px 3px #0006;
 }
+.pool-chip:enabled { cursor: pointer; }
+.pool-chip:enabled:hover, .pool-chip[aria-pressed="true"] {
+  outline: 2px solid #ffda7e;
+  outline-offset: 1px;
+  transform: translateY(-2px);
+}
+.pool-call { color: #ffda7e; margin-left: 6px; }
 .pool-chip i {
   background: #faf7ec;
   color: #17181b;

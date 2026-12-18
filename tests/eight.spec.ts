@@ -4,7 +4,16 @@ import type { PhysicsEvent, ShotSimulationResult } from '../src/core/types';
 import { AdvancedPhysicsEngine, clothSeat } from '../src/physics/advancedEngine';
 import { mapStrokeSpeedToCueSpeed, yawDelta } from '../src/controls/strokeController';
 import { POOL_TABLE, HEAD, FOOT, groupOf } from '../src/eight/equipment';
-import { newRack, judge, decide, targets, place, validPlacement } from '../src/eight/rules';
+import {
+  newRack,
+  judge,
+  decide,
+  targets,
+  place,
+  validPlacement,
+  callBall,
+  combinationPots,
+} from '../src/eight/rules';
 import { poolAI, poolPhysics } from '../src/eight/ai';
 
 const shot = {
@@ -42,6 +51,80 @@ function play(s: State, first: string, pots: string[] = [], railIds: string[] = 
 }
 
 describe('Chinese eight-ball', () => {
+  it('requires a pre-shot call on a real 2-to-1 combination into the side pocket', () => {
+    const s = open();
+    for (const b of s.balls) {
+      if (b.id === 'cue' || b.id === 'p2' || b.id === 'p1') {
+        b.pos.x = 0;
+        b.pos.y = b.id === 'cue' ? -0.28 : b.id === 'p2' ? 0 : 0.24;
+      }
+    }
+    const result = poolPhysics.simulateShot(s.balls, { ...shot, aimAngle: Math.PI / 2, cueSpeed: 1.6 });
+    expect(result.telemetry.firstHitBallId).toBe('p2');
+    expect(combinationPots(s, result)).toEqual(['p1']);
+    const correct = callBall(s, 'p1');
+    const good = judge(correct, result);
+    expect(good.foul).toBeUndefined();
+    expect(good.nextState.activePlayer).toBe(0);
+    expect(good.nextState.pool?.groups[0]).toBe('solid');
+    expect(good.nextState.pool?.calledBallId).toBeUndefined();
+    for (const before of [s, callBall(s, 'p2'), callBall(correct, null)]) {
+      const ruling = judge(before, result);
+      expect(ruling.foul?.reasons).toContain('uncalled_combination');
+      expect(ruling.nextState.pool?.hand).toBe('table');
+      expect(ruling.nextState.pool?.calledBallId).toBeUndefined();
+      expect(ruling.nextState.pool?.groups[0]).toBeNull();
+      expect(ruling.nextState.activePlayer).toBe(1);
+      expect(ruling.nextState.balls.find((b) => b.id === 'p1')?.status).toBe('potted');
+    }
+    expect(callBall(good.nextState, 'p9')).toBe(good.nextState);
+    expect(callBall(good.nextState, 'p1')).toBe(good.nextState);
+    expect(callBall(s, 'p8')).toBe(s);
+    expect(callBall(s, 'cue')).toBe(s);
+  });
+
+  it('announces an AI combination before the stroke and applies the same call rule', () => {
+    const s = open();
+    const positions = new Map([
+      ['cue', -0.28],
+      ['p2', 0],
+      ['p1', 0.24],
+    ]);
+    for (const b of s.balls) {
+      const y = positions.get(b.id);
+      if (y !== undefined) b.pos = { ...b.pos, x: 0, y };
+      else if (b.id !== 'p8') b.status = 'potted';
+    }
+    s.pool.groups = ['solid', 'stripe'];
+    const action = poolAI.chooseShot(s, poolPhysics, 'club', 42);
+    expect(action.calledBallId).toBe('p1');
+    const before = callBall(s, action.calledBallId!);
+    const result = poolPhysics.simulateShot(before.balls, action.shot);
+    expect(judge(before, result).foul).toBeUndefined();
+    expect(judge(s, result).foul?.reasons).toContain('uncalled_combination');
+  });
+
+  it('exempts the break, direct bonus pots and missed combinations', () => {
+    const s = open();
+    const impact = { time: 0.1, impactSpeed: 1, position: s.balls[0].pos };
+    const result: ShotSimulationResult = {
+      ...empty,
+      initialBalls: s.balls,
+      finalBalls: s.balls.map((b) => ({ ...b, status: b.id === 'p1' ? 'potted' : b.status })),
+      events: [
+        { ...impact, type: 'ball_ball', ballId: 'cue', otherBallId: 'p2' },
+        { ...impact, type: 'ball_ball', ballId: 'p2', otherBallId: 'p3' },
+        { ...impact, type: 'ball_ball', ballId: 'p3', otherBallId: 'p1' },
+      ],
+    };
+    expect(judge(s, result).foul?.reasons).toContain('uncalled_combination');
+    expect(judge(newRack(), result).foul).toBeUndefined();
+    result.finalBalls.find((b) => b.id === 'p2')!.status = 'potted';
+    expect(judge(s, result).foul).toBeUndefined();
+    const missed = play(callBall(s, 'p1'), 'p2', [], ['p2']);
+    expect(missed.foul).toBeUndefined();
+    expect(missed.nextState.pool?.calledBallId).toBeUndefined();
+  });
   it('only extends a fast, long break delivery, leaving soft strokes and ordinary limits intact', () => {
     const speed = mapStrokeSpeedToCueSpeed;
     for (const gear of ['soft', 'normal', 'power'] as const) {
@@ -70,14 +153,16 @@ describe('Chinese eight-ball', () => {
     const cueSpeed = mapStrokeSpeedToCueSpeed(2.8, 'normal', 1, 0.32, true);
     const result = poolPhysics.simulateShot(rack.balls, { ...shot, cueSpeed });
     expect(judge(rack, result).foul).toBeUndefined();
-    const hit = result.events.find(e => e.type === 'ball_ball')!;
-    const frame = result.frames.find(f => f.time > hit.time + 0.001)!;
-    const energyRatio = frame.balls.reduce((sum, { vel }) =>
-      sum + vel.x ** 2 + vel.y ** 2 + vel.z ** 2, 0) / hit.impactSpeed ** 2;
+    const hit = result.events.find((e) => e.type === 'ball_ball')!;
+    const frame = result.frames.find((f) => f.time > hit.time + 0.001)!;
+    const energyRatio =
+      frame.balls.reduce((sum, { vel }) => sum + vel.x ** 2 + vel.y ** 2 + vel.z ** 2, 0) /
+      hit.impactSpeed ** 2;
     expect(energyRatio).toBeGreaterThan(0.65);
     expect(energyRatio).toBeLessThan(1);
-    const spread = result.finalBalls.slice(1).filter(b =>
-      b.status === 'potted' || Math.hypot(b.pos.x - 0.77, b.pos.y) > 0.5);
+    const spread = result.finalBalls
+      .slice(1)
+      .filter((b) => b.status === 'potted' || Math.hypot(b.pos.x - 0.77, b.pos.y) > 0.5);
     expect(spread.length).toBeGreaterThanOrEqual(8);
     const replay = poolPhysics.simulateShot(rack.balls, result.shot, false);
     expect(replay.finalBalls).toEqual(result.finalBalls);

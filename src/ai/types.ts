@@ -20,6 +20,8 @@ export interface AIAction {
   cueBallPlacement?: Vec2;
   intent: AIShotIntent;
   targetBallId?: string;
+  /** Object intended to drop on a Chinese eight-ball combination. */
+  calledBallId?: string;
   targetPocketId?: PocketId;
   /** Concise human-readable tactical summary shown in HUD while AI lines up */
   thoughtSummary: string;

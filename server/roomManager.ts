@@ -132,6 +132,9 @@ export class SnookerRoomManager {
       case 'aim_update':
         this.handleAimUpdate(client, msg);
         return;
+      case 'call_ball':
+        this.handleCallBall(client, msg.ballId);
+        return;
       case 'place_cue_ball':
         this.handlePlaceCueBall(client, msg.pos);
         return;
@@ -345,6 +348,23 @@ export class SnookerRoomManager {
       tipOffsetY: msg.tipOffsetY,
       cuePullback: msg.cuePullback,
     });
+  }
+
+  private handleCallBall(client: ClientTransport, id: string | null): void {
+    const ctx = this.getRoomAndSeat(client);
+    if (!ctx) return;
+    const { room, seat } = ctx;
+    if (room.matchState.activePlayer !== seat) {
+      client.send({ type: 'error', code: 'NOT_YOUR_TURN', message: '只能由击球方报球' });
+      return;
+    }
+    const next = eight.callBall(room.matchState, id);
+    if (next === room.matchState) {
+      client.send({ type: 'error', code: 'INVALID_ACTION', message: '当前不能声明该目标球' });
+      return;
+    }
+    room.matchState = next;
+    this.broadcastRoomUpdated(room);
   }
 
   private handlePlaceCueBall(

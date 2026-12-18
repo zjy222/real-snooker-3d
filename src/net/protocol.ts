@@ -25,6 +25,7 @@ export type ClientMessage =
       reconnectToken?: string;
     }
   | ({ type: 'aim_update' } & LiveAimPayload)
+  | { type: 'call_ball'; ballId: string | null }
   | { type: 'place_cue_ball'; pos: Vec2 }
   | { type: 'nominate_color'; color: ColorBall }
   | { type: 'declare_free_ball'; ballId: string }

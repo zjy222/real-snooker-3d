@@ -41,6 +41,39 @@ export function targets(s: State): BallState[] {
   return on.length ? on : objects.filter((b) => b.id === 'p8');
 }
 
+/** A declaration lasts one stroke. It never changes the legal first contact. */
+export function callBall(s: State, id: string | null): State {
+  if (!s.pool || s.phase !== 'playing') return s;
+  if (id !== null && (id === 'p8' || !targets(s).some((b) => b.id === id))) return s;
+  return { ...s, pool: { ...s.pool, calledBallId: id ?? undefined } };
+}
+
+// House rule: identify a combination by what first moved the scoring ball.
+// A cue-ball carom, bank or a bonus pot alongside a direct pot needs no call.
+export function combinationPots(s: State, r: ShotSimulationResult): string[] {
+  if (s.phase !== 'playing' || !s.pool) return [];
+  const legal = new Set(targets(s).map((b) => b.id));
+  const down = r.finalBalls.filter((b) => b.status === 'potted' && b.id !== 'p8' && legal.has(b.id));
+  if (!down.length) return [];
+  const first = r.events.find(
+    (e) => e.type === 'ball_ball' && (e.ballId === 'cue' || e.otherBallId === 'cue'),
+  );
+  if (!first) return [];
+  const indirect: string[] = [];
+  for (const b of down) {
+    const contact = r.events.find(
+      (e) => e.type === 'ball_ball' && (e.ballId === b.id || e.otherBallId === b.id),
+    );
+    if (!contact) continue;
+    if (contact.ballId !== 'cue' && contact.otherBallId !== 'cue') {
+      indirect.push(b.id);
+    } else if (contact.time <= first.time + 1e-6) {
+      return [];
+    }
+  }
+  return indirect;
+}
+
 function clear(pos: Vec2, balls: BallState[], id: string): boolean {
   return (
     Math.abs(pos.x) <= table.halfLength - R &&
@@ -148,6 +181,10 @@ export function judge(s: State, r: ShotSimulationResult): ShotEvaluation {
   )
     reasons.push('behind_string');
   if (weak) reasons.push('short_break');
+  const combinations = combinationPots(s, r);
+  if (combinations.length && !combinations.includes(pool.calledBallId ?? '')) {
+    reasons.push('uncalled_combination');
+  }
   const groups: [...typeof pool.groups] = [...pool.groups];
   const balls = start && (black || out) ? spot(r.finalBalls, 'p8') : r.finalBalls;
   const matched = pots.filter((b) => hit && groupOf(b) === groupOf(hit) && b.id !== 'p8');
@@ -213,7 +250,7 @@ export function judge(s: State, r: ShotSimulationResult): ShotEvaluation {
       offender: shooter,
       beneficiary: other,
       reasons,
-      offendingBallIds: [],
+      offendingBallIds: reasons.includes('uncalled_combination') ? combinations : [],
       penaltyPoints: 0,
       isMiss: false,
     };
@@ -231,7 +268,11 @@ export function judge(s: State, r: ShotSimulationResult): ShotEvaluation {
     }
     return result(
       hand(next, start ? 'head' : 'table'),
-      start ? '开球犯规 · 线后自由球' : '犯规 · 全台自由球',
+      start
+        ? '开球犯规 · 线后自由球'
+        : reasons.includes('uncalled_combination')
+          ? '组合球未正确报球 · 对手全台自由球'
+          : '犯规 · 全台自由球',
       foul,
     );
   }
