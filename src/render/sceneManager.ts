@@ -1,3 +1,4 @@
+import { stamp } from '../identity';
 import { numberTexture } from '../eight/textures';
 import { numberOf } from '../eight/equipment';
 import * as THREE from 'three';
@@ -280,7 +281,7 @@ export class SnookerSceneManager {
     const hemi = new THREE.HemisphereLight(0xdce6f5, 0x060b08, 0.14);
     this.scene.add(hemi);
 
-    // Three warm overhead Crucible spotlights with soft shadows across the full 12ft table
+    // Three warm overhead arena spotlights with soft shadows across the full 12ft table
     const lightXs = [-1.06, 0, 1.06];
     for (const lx of lightXs) {
       const spot = new THREE.SpotLight(0xffe9c8, 5.4, 7.8, Math.PI * 0.36, 0.72, 1.65);
@@ -303,7 +304,7 @@ export class SnookerSceneManager {
   }
 
   /**
-   * Builds a slender, hand-spliced championship English Ash snooker cue (John Parris / Riley style).
+   * Builds a slender, hand-spliced championship English Ash snooker cue.
    * Note: CylinderGeometry(radiusTop, radiusBottom, h) has radiusTop at +Y.
    * Rotating by -PI/2 around Z places radiusTop (thin tip!) toward +X (cue ball) and tapers smoothly thicker toward -X (butt)!
    */
@@ -469,6 +470,11 @@ export class SnookerSceneManager {
     bCtx.strokeStyle = '#5a4212';
     bCtx.lineWidth = 4;
     bCtx.strokeRect(212, 786, 88, 84);
+    stamp(bCtx, 222, 794, 68, '#352511');
+    bCtx.fillStyle = '#cba468';
+    for (const y of [905, 932]) bCtx.fillRect(0, y, bCanvas.width, 4);
+    bCtx.fillStyle = '#267467';
+    bCtx.fillRect(0, 913, bCanvas.width, 15);
 
     const shaft = new THREE.CanvasTexture(sCanvas);
     shaft.colorSpace = THREE.SRGBColorSpace;

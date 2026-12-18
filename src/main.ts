@@ -1,3 +1,4 @@
+import { seal } from './identity';
 import './style.css';
 import { isEight, TABLE, BALL_RADIUS, BAULK_LINE_X, D_RADIUS } from './render/tableProfile';
 import * as eight from './eight/rules';
@@ -435,7 +436,7 @@ class SnookerApp {
         if (this.isOpponentTurn() && !this.isPlayingShot) {
           const spec = this.sceneMgr.cycleSpectatorMode();
           this.showToast(
-            spec === 'tv_baulk' ? '对手观战视角：BBC 经典主镜头' : '对手观战视角：演播室跟拍',
+            spec === 'tv_baulk' ? '对手观战视角：球台全景' : '对手观战视角：演播室跟拍',
           );
         } else {
           this.cycleCameraMode();
@@ -537,13 +538,15 @@ class SnookerApp {
   private buildMarkup(): string {
     return `
       <div id="viewport"></div>
-      <div class="hud">
+      <div class="hud ${isEight ? 'eight' : 'snooker'}">
         <div class="panel top-left-bar">
-          <a class="btn lobby-back" href="./">‹ 大厅</a>
+          <a class="btn lobby-back" href="./">${seal} 大厅</a>
           <button id="btnModeAI" class="btn active">人机 1v1</button>
           <button id="btnModeLocal" class="btn">本地双人</button>
           <button id="btnModeOnline" class="btn">好友联机</button>
           <button id="btnModePractice" class="btn ${isEight ? 'hidden' : ''}">练球房</button>
+        </div>
+        <div class="panel action-bar">
           <span id="matchControls" style="display:flex;gap:6px;align-items:center">
             <select id="aiDiffSelect" class="select" title="AI 难度">
               <option value="amateur">AI: 业余</option>
@@ -558,7 +561,7 @@ class SnookerApp {
             <span class="online-pill"><i class="online-dot"></i><span id="onlineRoomBadge">未入房</span></span>
             <button id="btnCopyInvite" class="btn">复制链接</button>
             <button id="btnOnlineConcede" class="btn">认输</button>
-            <button id="btnLeaveRoom" class="btn">大厅</button>
+            <button id="btnLeaveRoom" class="btn">退房</button>
           </span>
           <span id="practiceControls" class="hidden" style="display:flex;gap:6px">
             <select id="drillSelect" class="select" title="切换练球阵型">
@@ -570,10 +573,9 @@ class SnookerApp {
             </select>
             <button id="btnRetry" class="btn" title="快捷键 R">↺ 重打 (R)</button>
           </span>
-          <button id="btnMenu" class="btn">⚙ 设置</button>
+          <button id="btnMenu" class="btn"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M2 7h4m6 0h10M2 17h10m6 0h4"/><circle cx="9" cy="7" r="3"/><circle cx="15" cy="17" r="3"/></svg>设置</button>
         </div>
 
-        <!-- Minimal Broadcast Scoreboard -->
         <div id="scoreboardWrap" class="scoreboard-wrap">
           <div class="panel scoreboard">
             <div id="p0Box" class="player-box active">
@@ -590,6 +592,7 @@ class SnookerApp {
         </div>
 
         <div id="settingsDrawer" class="panel settings-drawer hidden">
+          <div class="drawer-heading">球台设置 <small>${isEight ? '中式八球' : '斯诺克'}</small></div>
           <label class="setting-row" id="aiConcedeRow" style="${isEight ? 'display:none' : ''}" title="轮到 AI 时，即使清台仍落后所选分数，AI 就会认输">
             <span>AI 自动认输</span>
             <select id="aiConcedeSelect" class="select">
@@ -639,7 +642,7 @@ class SnookerApp {
             <span>巧粉 / 音效</span>
             <div style="display:flex;gap:4px">
               <button id="btnChalk" class="btn" style="min-width:52px">擦粉</button>
-              <button id="btnMute" class="btn" style="min-width:52px">🔊</button>
+              <button id="btnMute" class="btn" style="min-width:52px">有声</button>
             </div>
           </div>
         </div>
@@ -657,18 +660,22 @@ class SnookerApp {
           <div id="lastRuling"></div>
         </div>
 
-        <!-- Real Pool 3D flat 2D Cue Ball Overlay (visible ONLY while holding Left Mouse Button) -->
         <div id="tipOverlay" class="tip-overlay">
           <div class="tip-reticle">
+            <span class="north">高杆</span><span class="south">低杆</span>
+            <span class="west">左塞</span><span class="east">右塞</span>
             <div class="tip-reticle-h"></div>
             <div class="tip-reticle-v"></div>
             <div class="tip-reticle-miscue"></div>
             <div id="overlayDot" class="tip-reticle-dot" style="left:50%;top:50%"></div>
           </div>
-          <div id="overlayLabel" class="tip-overlay-label">0.0, 0.0 mm · 松开左键确认</div>
+          <div class="tip-data">
+            <div id="overlayLabel"></div>
+            <small>松开左键确认　·　X 归中</small>
+          </div>
         </div>
 
-        <div id="lockPrompt" class="lock-prompt">点击球台进入自由瞄准（Shift 精瞄 · 左键选点 · Ctrl 出杆 · 空格俯视）</div>
+        <div id="lockPrompt" class="lock-prompt"><b>点击球台瞄准</b><span><kbd>Shift</kbd>精瞄</span><span><kbd>左键</kbd>选点</span><span><kbd>Ctrl</kbd>出杆</span><span><kbd>空格</kbd>俯视</span></div>
 
         <!-- Whisper-thin stroke filament shown ONLY while holding Ctrl -->
         <div id="strokeFilament" class="stroke-filament">
@@ -680,7 +687,10 @@ class SnookerApp {
 
         <!-- Foul / Miss / Frame Over / Online Lobby Modal -->
         <div id="modalBackdrop" class="modal-backdrop hidden">
-          <div id="modalCard" class="panel modal-card"></div>
+          <div class="panel modal-frame">
+            <div class="modal-brand">${seal} 方寸台球 <i></i> ${isEight ? '中式八球' : '斯诺克'}</div>
+            <div id="modalCard" class="modal-card"></div>
+          </div>
         </div>
       </div>
     `;
@@ -880,7 +890,7 @@ class SnookerApp {
     btnMute.addEventListener('click', () => {
       this.sound.unlock();
       this.sound.setMuted(!this.sound.isMuted());
-      btnMute.textContent = this.sound.isMuted() ? '🔇' : '🔊';
+      btnMute.textContent = this.sound.isMuted() ? '静音' : '有声';
     });
   }
 
@@ -975,14 +985,14 @@ class SnookerApp {
       const inviteUrl = new URL(window.location.href);
       inviteUrl.searchParams.set('room', this.onlineRoomCode);
       this.elModalCard.innerHTML = `
-        <h2>🎱 等待朋友加入房间</h2>
+        <h2>等待朋友加入房间</h2>
         <div class="room-code-box">${this.onlineRoomCode}</div>
-        <p>把下方链接发给朋友，点开浏览器即可免安装 1v1 对打：</p>
+        <p>把链接或房间号发给好友，对方加入后自动开局。</p>
         <div class="input-row">
-          <input class="text-input" id="inviteUrlInput" readonly value="${inviteUrl.toString()}" />
+          <input class="text-input" id="inviteUrlInput" aria-label="邀请链接" readonly value="${inviteUrl.toString()}" />
         </div>
         <div class="modal-actions">
-          <button class="btn primary" id="btnModalCopy">📋 一键复制邀请链接</button>
+          <button class="btn primary" id="btnModalCopy">复制邀请链接</button>
           <button class="btn" id="btnCancelWait">返回单机模式</button>
         </div>
       `;
@@ -998,22 +1008,22 @@ class SnookerApp {
 
     const statusLine =
       this.onlineStatus === 'connecting'
-        ? `<p style="color:#7dd3fc">⏳ ${this.onlineStatusDetail || '正在连接联机房间服务...'}</p>`
+        ? `<p style="color:#7dd3fc">${this.onlineStatusDetail || '正在连接联机房间服务...'}</p>`
         : this.onlineStatus === 'error'
           ? `<p style="color:#fca5a5">⚠ ${this.onlineStatusDetail}</p>`
-          : `<p>无需注册登录，创建房间后复制链接发给朋友就能实时对战。</p>`;
+          : `<p>建房后将邀请链接发给好友，或输入好友的房间号。</p>`;
 
     this.elModalCard.innerHTML = `
-      <h2>🌐 好友在线 1v1 联机</h2>
+      <h2>好友对战</h2>
       ${statusLine}
       <div class="input-row">
-        <input class="text-input" id="nickInput" maxlength="12" placeholder="你的昵称（默认：我）" value="我" />
+        <label for="nickInput">昵称</label><input class="text-input" id="nickInput" maxlength="12" placeholder="你的昵称（默认：我）" value="我" />
       </div>
       <div class="modal-actions">
-        <button class="btn primary" id="btnCreateRoom">＋ 创建好友房并生成邀请链接</button>
+        <button class="btn primary" id="btnCreateRoom">创建房间并生成邀请链接</button>
       </div>
       <div class="input-row" style="margin-top:4px">
-        <input class="text-input" id="joinCodeInput" maxlength="8" placeholder="输入 6 位房间号" value="${prefillCode}" />
+        <input class="text-input" id="joinCodeInput" aria-label="房间号" maxlength="8" placeholder="输入 6 位房间号" value="${prefillCode}" />
         <button class="btn" id="btnJoinRoom">加入房间</button>
       </div>
       <div class="modal-actions">
@@ -1074,7 +1084,7 @@ class SnookerApp {
     }
     this.enterCueBallPlacement(false);
     this.showTurnBanner(
-      this.appMode === 'ai' ? '本局由你开球' : isEight ? '中式八球 · 本地双人' : 'WPBSA 本地 1v1 开局',
+      this.appMode === 'ai' ? '本局由你开球' : isEight ? '中式八球 · 本地双人' : '斯诺克 · 本地双人',
       '在' + this.placementArea + '选择开球位 · 左键放置 · 空格俯视全局',
     );
   }
@@ -1209,7 +1219,7 @@ class SnookerApp {
       this.matchState.phase === 'break_off' ? '本局由 AI 开球' : `AI (${DIFFICULTY_LABELS[this.aiDifficulty]}) 回合`,
       this.matchState.phase === 'break_off' && !navigator.userActivation?.hasBeenActive && !this.sound.isMuted()
         ? '点击球桌开启声音 · 按 V 切换观战视角'
-        : `${action.thoughtSummary} · 按 V 切换演播室 / BBC 主镜头`,
+        : `${action.thoughtSummary} · 按 V 切换演播室 / 球台全景`,
     );
   }
 
@@ -1429,8 +1439,8 @@ class SnookerApp {
       this.isPlacingCueBall = false;
       this.sceneMgr.updateCueBallPlacementVisual(false, this.placementPos, true, 0);
     }
-    this.elP0Name.textContent = this.getPlayerLabel(0);
-    this.elP1Name.textContent = this.getPlayerLabel(1);
+    this.elP0Name.title = this.elP0Name.textContent = this.getPlayerLabel(0);
+    this.elP1Name.title = this.elP1Name.textContent = this.getPlayerLabel(1);
     this.elP0Score.textContent = String(st.scores[0]);
     this.elP1Score.textContent = String(st.scores[1]);
     this.elP0Box.classList.toggle('active', st.activePlayer === 0 && st.phase !== 'frame_over');
@@ -1440,7 +1450,9 @@ class SnookerApp {
       for (const seat of [0,1] as const) {
         const label = seat === 0 ? this.elP0Name : this.elP1Name;
         const score = seat === 0 ? this.elP0Score : this.elP1Score;
-        label.textContent += ' · ' + groupName(st,seat);
+        const group = document.createElement('small');
+        group.textContent = groupName(st, seat);
+        label.append(group);
         score.textContent = st.pool.groups[seat] ? String(7-st.scores[seat]) : '–';
         score.title = '本组剩余球数';
       }
@@ -1462,8 +1474,8 @@ class SnookerApp {
     if (this.isOpponentTurn() && st.phase !== 'frame_over') {
       const oppLabel =
         this.appMode === 'ai'
-          ? `🤖 AI 思考与运杆中 (${defaultSnookerAI.name})`
-          : `👀 对手 (${this.getPlayerLabel(st.activePlayer)}) 瞄球中 · 按 V 切换观战机位`;
+          ? `AI 思考与运杆中 (${defaultSnookerAI.name})`
+          : `对手 (${this.getPlayerLabel(st.activePlayer)}) 瞄球中 · 按 V 切换观战机位`;
       subParts.push(`<span style="color:#38d9f5">${oppLabel}</span>`);
     } else {
       if (!isEight && touching.length > 0 && st.phase === 'playing') {
@@ -1479,7 +1491,7 @@ class SnookerApp {
           );
         } else {
           subParts.push(
-            `<button class="btn" id="btnRepickCue" style="padding:2px 9px;font-size:12px">✋ 重摆母球 (B)</button><span style="color:#7dd3fc">I/J/K/L 微调</span>`,
+            `<button class="btn" id="btnRepickCue" style="padding:2px 9px;font-size:12px">重摆母球 (B)</button><span style="color:#7dd3fc">I/J/K/L 微调</span>`,
           );
         }
       }
@@ -1624,7 +1636,7 @@ class SnookerApp {
       const p0L = this.getPlayerLabel(0);
       const p1L = this.getPlayerLabel(1);
       this.elModalCard.innerHTML = `
-        <h2>🏆 ${winnerLabel}</h2>
+        <h2>${winnerLabel}</h2>
         ${this.appMode === 'ai' && st.endReason === 'concession' && st.winner === 0 ? '<p>AI 已认输</p>' : ''}
         ${st.pool ? '<p>'+ (st.pool.ending ?? '认输结束') +'</p>' : `<p>最终比分：<b>${p0L} ${st.scores[0]} : ${st.scores[1]} ${p1L}</b><br/>单局最高杆：${p0L} (${st.highestBreak[0]}) / ${p1L} (${st.highestBreak[1]})</p>`}
         <div class="modal-actions">
@@ -2031,7 +2043,7 @@ class SnookerApp {
             this.sceneMgr.triggerCameraTransition(0.75);
             this.showTurnBanner(
               `轮到 ${this.getPlayerLabel(this.matchState.activePlayer)}`,
-              '按 V 可切换演播室 / BBC 主镜头观战',
+              '按 V 可切换演播室 / 球台全景观战',
             );
           }
         } else if (this.localEvaluation && this.appMode !== 'online_1v1') {
@@ -2206,10 +2218,13 @@ class SnookerApp {
     const xMm = (this.strokeCtrl.tipOffsetX * 1000).toFixed(1);
     const yMm = (this.strokeCtrl.tipOffsetY * 1000).toFixed(1);
     const spinName = this.describeSpin(nx, ny);
-    const isMiscueZone =
-      Math.hypot(nx, ny) >
-      defaultPhysicsEngine.config.muTipMax * (0.45 + 0.55 * this.strokeCtrl.chalkLevel);
-    this.elOverlayLabel.textContent = `${spinName} (${xMm}, ${yMm} mm)${isMiscueZone ? ' ⚠ 易滑杆' : ''} · X 归中`;
+    const tipLimit = defaultPhysicsEngine.config.muTipMax * (0.45 + 0.55 * this.strokeCtrl.chalkLevel);
+    const isMiscueZone = Math.hypot(nx, ny) > tipLimit;
+    if (readout.isSelectingTip) {
+      this.elTipOverlay.style.setProperty('--tip-limit', `${tipLimit * 100}%`);
+      this.elTipOverlay.classList.toggle('at-risk', isMiscueZone);
+      this.elOverlayLabel.textContent = `${spinName}　X ${xMm}　Y ${yMm} mm${isMiscueZone ? '　易滑杆' : ''}`;
+    }
     this.elTipOverlay.classList.toggle(
       'active',
       readout.isSelectingTip && !this.isPlayingShot && !aiActive && !onlineRemoteActive,

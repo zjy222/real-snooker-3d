@@ -1,3 +1,4 @@
+import { stamp } from '../identity';
 import * as THREE from 'three';
 import {
   isEight,
@@ -18,7 +19,7 @@ import type { BallColor } from '../core/types';
 import { physXYToThree } from './coord';
 
 /**
- * Generates a high-contrast Crucible tournament arena PMREM environment map:
+ * Generates a high-contrast tournament arena PMREM environment map:
  * blackout theater surround + slatted 3-bay overhead light canopy + dimmed bounce
  * so phenolic balls hold deep dark cores with crisp multi-bar specular highlights.
  */
@@ -67,7 +68,7 @@ export function createSnookerEnvironment(renderer: THREE.WebGLRenderer): THREE.T
     envScene.add(strip);
   }
 
-  // Deep Strachan green cloth bounce from below
+  // Deep green cloth bounce from below
   const greenBounce = new THREE.Mesh(
     new THREE.PlaneGeometry(5.8, 3.4),
     new THREE.MeshBasicMaterial({ color: 0x08381b, side: THREE.DoubleSide }),
@@ -76,7 +77,7 @@ export function createSnookerEnvironment(renderer: THREE.WebGLRenderer): THREE.T
   greenBounce.rotation.x = -Math.PI / 2;
   envScene.add(greenBounce);
 
-  // Darkened Crucible theatre walls
+  // Darkened theatre walls
   const wallColors = [0x08060a, 0x06080d, 0x08060a, 0x06080d];
   for (let i = 0; i < 4; i++) {
     const a = (i * Math.PI) / 2;
@@ -95,7 +96,7 @@ export function createSnookerEnvironment(renderer: THREE.WebGLRenderer): THREE.T
 }
 
 /**
- * High-resolution woven Strachan 6811 wool baize diffuse, RGB tangent-space normal,
+ * High-resolution woven wool baize diffuse, RGB tangent-space normal,
  * and micro-roughness maps with directional +X nap, rail & pocket mouth AO, and
  * official chalked baulk/D/spot markings.
  */
@@ -112,7 +113,7 @@ function createBaizeMaps(): {
   canvas.height = height;
   const ctx = canvas.getContext('2d')!;
 
-  // Base Crucible Strachan 6811 forest-emerald wool with rich overhead vignette
+  // Base forest-emerald wool with rich overhead vignette
   const baseGrad = ctx.createRadialGradient(
     width * 0.5,
     height * 0.5,
@@ -400,26 +401,22 @@ function createNameplateTexture(): THREE.CanvasTexture {
   canvas.height = 128;
   const ctx = canvas.getContext('2d')!;
 
-  ctx.fillStyle = '#151210';
+  ctx.fillStyle = '#0b201e';
   ctx.fillRect(0, 0, 512, 128);
-
-  ctx.strokeStyle = '#d9ae48';
-  ctx.lineWidth = 6;
-  ctx.strokeRect(8, 8, 496, 112);
-
-  ctx.strokeStyle = 'rgba(217, 174, 72, 0.5)';
-  ctx.lineWidth = 2;
-  ctx.strokeRect(18, 18, 476, 92);
-
-  ctx.fillStyle = '#ebd082';
-  ctx.font = 'bold 28px Georgia, serif';
+  ctx.strokeStyle = '#c59050';
+  ctx.lineWidth = 5;
+  ctx.strokeRect(6, 6, 500, 116);
+  stamp(ctx, 26, 21, 86, '#ffe2a0');
+  ctx.fillStyle = '#cb9f5a';
+  ctx.fillRect(131, 24, 2, 80);
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  ctx.fillText('STAR · CHAMPIONSHIP', 256, 52);
-
-  ctx.fillStyle = '#b9933c';
-  ctx.font = '14px Georgia, serif';
-  ctx.fillText('12 FT · WPBSA TOURNAMENT', 256, 86);
+  ctx.fillStyle = '#ffe5ac';
+  ctx.font = 'bold 44px Georgia, serif';
+  ctx.fillText('F A N G C U N', 316, 47);
+  ctx.fillStyle = '#dfb77a';
+  ctx.font = 'bold 19px Arial';
+  ctx.fillText(isEight ? '09 FT   /   CHINESE EIGHT-BALL' : '12 FT   /   SNOOKER', 316, 90);
 
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
@@ -427,8 +424,8 @@ function createNameplateTexture(): THREE.CanvasTexture {
   return tex;
 }
 
-/** High-resolution Aramith Pro-Cup style cue ball texture (6 crisp red spots + subtle chalk micro-marks) */
-export function createProCupCueBallTexture(): THREE.CanvasTexture {
+/** Ivory cue ball with four jade lozenges and two inset polar rings. */
+export function createCueBallTexture(): THREE.CanvasTexture {
   const w = 1024;
   const h = 512;
   const canvas = document.createElement('canvas');
@@ -462,15 +459,19 @@ export function createProCupCueBallTexture(): THREE.CanvasTexture {
     ctx.fill();
   }
 
-  ctx.fillStyle = '#b51319';
-  const rEq = 19;
+  ctx.fillStyle = '#185753';
   for (let i = 0; i < 4; i++) {
-    ctx.beginPath();
-    ctx.arc((i + 0.5) * (w / 4), h / 2, rEq, 0, Math.PI * 2);
-    ctx.fill();
+    ctx.save();
+    ctx.translate((i + 0.5) * (w / 4), h / 2);
+    ctx.rotate(Math.PI / 4);
+    ctx.fillRect(-14, -14, 28, 28);
+    ctx.fillStyle = '#eed395';
+    ctx.fillRect(-5, -5, 10, 10);
+    ctx.restore();
   }
-  ctx.fillRect(0, 0, w, 19);
-  ctx.fillRect(0, h - 19, w, 19);
+  // Full-width bands map to rings at the poles of the sphere.
+  ctx.fillRect(0, 7, w, 10);
+  ctx.fillRect(0, h - 17, w, 10);
 
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
@@ -479,17 +480,17 @@ export function createProCupCueBallTexture(): THREE.CanvasTexture {
 }
 
 /**
- * Generates realistic Aramith phenolic resin surface textures for ALL 22 snooker balls:
+ * Generates realistic phenolic resin surface textures for ALL 22 snooker balls:
  * - Subtle resin marbling + tiny tournament chalk-transfer/cloth micro-specks on reds & colours
  *   so pure roll, stun skid, and side-spin rotation read visibly (eliminating the "ice-skating" illusion!)
- * - Shared gloss/scuff roughnessMap for micro-shimmer under Crucible lights.
+ * - Shared gloss/scuff roughnessMap for micro-shimmer under lights.
  */
 export function createBallSurfaceTextures(): {
   cueMap: THREE.CanvasTexture;
   colorMaps: Record<Exclude<BallColor, 'cue'>, THREE.CanvasTexture>;
   roughnessMap: THREE.CanvasTexture;
 } {
-  const cueMap = createProCupCueBallTexture();
+  const cueMap = createCueBallTexture();
 
   // Shared phenolic micro-scuff & polish roughness map (dark = glossy, soft bright patches = faint chalk wear)
   const rW = 512;
@@ -747,7 +748,7 @@ function buildTurnedLegGeometry(): THREE.LatheGeometry {
 }
 
 /**
- * Builds a Championship 12ft Snooker Table (Star / Riley Aristocrat style)
+ * Builds a Championship 12ft Snooker Table
  * strictly aligned 1:1 with TABLE physics coordinates.
  */
 export function buildSnookerTableGroup(): THREE.Group {
@@ -988,7 +989,7 @@ export function buildSnookerTableGroup(): THREE.Group {
 
   // Baulk rail championship brass nameplate
   const nameplate = new THREE.Mesh(
-    new THREE.BoxGeometry(0.115, 0.022, 0.004),
+    new THREE.BoxGeometry(0.132, 0.028, 0.004),
     new THREE.MeshStandardMaterial({
       map: createNameplateTexture(),
       roughness: 0.25,
@@ -1217,7 +1218,7 @@ export function buildSnookerTableGroup(): THREE.Group {
     }
   }
 
-  // 6. Crucible Tournament Arena Floor, Crimson Carpet Trim, Perimeter Barrier & 3-Bay Light Canopy
+  // 6. Tournament Arena Floor, jade Carpet Trim, Perimeter Barrier & 3-Bay Light Canopy
   const floorMat = new THREE.MeshStandardMaterial({
     color: 0x05070b,
     roughness: 0.94,
@@ -1229,10 +1230,10 @@ export function buildSnookerTableGroup(): THREE.Group {
   floor.receiveShadow = true;
   group.add(floor);
 
-  // Darkened crimson border framing the charcoal arena carpet
+  // Darkened jade border framing the charcoal arena carpet
   const carpetTrim = new THREE.Mesh(
     new THREE.PlaneGeometry(L + 2.9, W + 2.5),
-    new THREE.MeshStandardMaterial({ color: 0x240a0e, roughness: 0.94 }),
+    new THREE.MeshStandardMaterial({ color: 0x12342f, roughness: 0.94 }),
   );
   carpetTrim.rotation.x = -Math.PI / 2;
   carpetTrim.position.y = floorY + 0.002;
@@ -1247,7 +1248,7 @@ export function buildSnookerTableGroup(): THREE.Group {
   carpet.receiveShadow = true;
   group.add(carpet);
 
-  // Darkened Crucible arena perimeter barrier boards
+  // Darkened arena perimeter barrier boards
   const barrierMat = new THREE.MeshStandardMaterial({ color: 0x090b11, roughness: 0.88, metalness: 0.06 });
   const barrierTrimMat = new THREE.MeshStandardMaterial({ color: 0x6c5322, roughness: 0.38, metalness: 0.65 });
   const bxSpan = 7.4;

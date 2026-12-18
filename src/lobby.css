@@ -50,7 +50,8 @@
   letter-spacing: 0.22em;
 }
 .club .brand small {
-  font-size: 10px;
+  font-size: 9px;
+  letter-spacing: .16em;
   margin-top: 3px;
 }
 .club button {
@@ -63,13 +64,7 @@
   border-radius: 28px;
   cursor: pointer;
 }
-.club button span {
-  font: bold 12px/16px Arial;
-  text-align: center;
-  width: 18px;
-  border-radius: 50%;
-  border: 1px solid;
-}
+
 .club button:hover {
   border-color: var(--gold);
   color: var(--gold);
