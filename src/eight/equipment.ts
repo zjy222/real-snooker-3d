@@ -90,7 +90,8 @@ export function poolRack(): BallState[] {
   });
   const balls = [make(0, -0.85, 0)];
   const order = [1, 10, 3, 6, 8, 14, 11, 2, 13, 7, 5, 15, 4, 12, 9];
-  const spacing = POOL_RADIUS * 2 + 0.00001;
+  // Rack in contact so the first compression wave can travel down both flanks.
+  const spacing = POOL_RADIUS * 2;
   for (let row = 0; row < 5; row++)
     for (let i = 0; i <= row; i++) {
       balls.push(

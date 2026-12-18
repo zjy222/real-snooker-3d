@@ -66,7 +66,7 @@ export const poolAI: ISnookerAI = {
     };
     if (opening) {
       for (const y of [0.22, -0.26, 0, 0.1, -0.34]) {
-        propose({ x: -0.86, y }, Math.atan2(-y, FOOT + 0.86), 4.2 + skill * 0.14, on[0], 0, 'break_off');
+        propose({ x: -0.86, y }, Math.atan2(-y, FOOT + 0.86), 5.4 + skill * 0.45, on[0], 0, 'break_off');
       }
     } else {
       for (const t of on) {

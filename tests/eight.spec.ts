@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { SNOOKER_TABLE, DEFAULT_CUE_MASS } from '../src/core/constants';
 import type { PhysicsEvent, ShotSimulationResult } from '../src/core/types';
 import { AdvancedPhysicsEngine, clothSeat } from '../src/physics/advancedEngine';
-import { yawDelta } from '../src/controls/strokeController';
+import { mapStrokeSpeedToCueSpeed, yawDelta } from '../src/controls/strokeController';
 import { POOL_TABLE, HEAD, FOOT, groupOf } from '../src/eight/equipment';
 import { newRack, judge, decide, targets, place, validPlacement } from '../src/eight/rules';
 import { poolAI, poolPhysics } from '../src/eight/ai';
@@ -42,6 +42,47 @@ function play(s: State, first: string, pots: string[] = [], railIds: string[] = 
 }
 
 describe('Chinese eight-ball', () => {
+  it('only extends a fast, long break delivery, leaving soft strokes and ordinary limits intact', () => {
+    const speed = mapStrokeSpeedToCueSpeed;
+    for (const gear of ['soft', 'normal', 'power'] as const) {
+      expect(speed(0.75, gear, 1, 0.35, true)).toBe(speed(0.75, gear, 1, 0.35));
+      expect(speed(4, gear, 1, 0.08, true)).toBe(speed(4, gear, 1, 0.08));
+    }
+    expect(speed(5, 'soft', 1, 0.4, true)).toBe(speed(5, 'soft', 1, 0.4));
+    expect(speed(10, 'normal', 1, 0.4)).toBeCloseTo(3.4);
+    expect(speed(10, 'power', 1, 0.4)).toBeCloseTo(4.8);
+    expect(speed(10, 'normal', 1, 0.4, true)).toBeCloseTo(6);
+    expect(speed(10, 'power', 1, 0.4, true)).toBeCloseTo(7.5);
+  });
+
+  it('transfers a single strike through a touching rack without adding translational energy', () => {
+    const rack = newRack();
+    const objects = rack.balls.slice(1);
+    let touching = 0;
+    for (const [i, a] of objects.entries()) {
+      for (const b of objects.slice(i + 1)) {
+        const gap = Math.hypot(a.pos.x - b.pos.x, a.pos.y - b.pos.y) - 2 * POOL_TABLE.ballRadius;
+        expect(gap).toBeGreaterThan(-1e-10);
+        if (gap < 1e-10) touching++;
+      }
+    }
+    expect(touching).toBe(30);
+    const cueSpeed = mapStrokeSpeedToCueSpeed(2.8, 'normal', 1, 0.32, true);
+    const result = poolPhysics.simulateShot(rack.balls, { ...shot, cueSpeed });
+    expect(judge(rack, result).foul).toBeUndefined();
+    const hit = result.events.find(e => e.type === 'ball_ball')!;
+    const frame = result.frames.find(f => f.time > hit.time + 0.001)!;
+    const energyRatio = frame.balls.reduce((sum, { vel }) =>
+      sum + vel.x ** 2 + vel.y ** 2 + vel.z ** 2, 0) / hit.impactSpeed ** 2;
+    expect(energyRatio).toBeGreaterThan(0.65);
+    expect(energyRatio).toBeLessThan(1);
+    const spread = result.finalBalls.slice(1).filter(b =>
+      b.status === 'potted' || Math.hypot(b.pos.x - 0.77, b.pos.y) > 0.5);
+    expect(spread.length).toBeGreaterThanOrEqual(8);
+    const replay = poolPhysics.simulateShot(rack.balls, result.shot, false);
+    expect(replay.finalBalls).toEqual(result.finalBalls);
+  });
+
   it('sizes the table, centres the eight and splits the two back corners', () => {
     const s = newRack();
     expect(POOL_TABLE).toMatchObject({ length: 2.54, width: 1.27, ballMass: 0.165, ballRadius: 0.028575 });

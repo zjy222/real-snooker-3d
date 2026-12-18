@@ -102,6 +102,7 @@ export class SnookerSceneManager {
   private cameraMode: CameraMode = 'aim';
   private spectatorMode: SpectatorCameraView = 'broadcast_side';
   private preOverheadMode: CameraMode = 'aim';
+  private onlineMatch = false;
   private aimAidLevel: AimAidLevel = 'novice';
   private orbitYaw = Math.PI; // looking from baulk toward black initially
   private orbitPitch = 0.55;
@@ -861,14 +862,14 @@ export class SnookerSceneManager {
     this.cueStick.quaternion.setFromUnitVectors(xAxis, dirThree);
 
     // Update aiming aids (real physics-driven spin-aware preview!)
-    if (this.aimAidLevel === 'pro') {
+    if (this.getAimAidLevel() === 'pro') {
       this.aimGroup.visible = false;
       return;
     }
 
     this.aimGroup.visible = true;
 
-    if (this.aimAidLevel === 'amateur') {
+    if (this.getAimAidLevel() === 'amateur') {
       const cueStart = physXYToThree(cueBall.pos.x, cueBall.pos.y, BALL_RADIUS);
       const shortEnd = physXYToThree(
         cueBall.pos.x + ux * 0.62,
@@ -1057,7 +1058,7 @@ export class SnookerSceneManager {
       this.traceGroup.remove(child);
       child.geometry.dispose();
     }
-    if (!result || result.frames.length < 2) return;
+    if (this.onlineMatch || !result || result.frames.length < 2) return;
 
     // Draw cue ball path segmented by sliding (amber) vs rolling (cyan)
     const slidePts: THREE.Vector3[] = [];
@@ -1153,12 +1154,20 @@ export class SnookerSceneManager {
     this.camDirector.beginTransition(durationSec);
   }
 
+  setOnlineMatch(online: boolean): void {
+    this.onlineMatch = online;
+    this.aimGroup.visible = false;
+    this.lastPreviewKey = '';
+    this.renderShotTrace(null);
+  }
+
   setAimAidLevel(level: AimAidLevel): void {
+    if (this.onlineMatch) return;
     this.aimAidLevel = level;
   }
 
   getAimAidLevel(): AimAidLevel {
-    return this.aimAidLevel;
+    return this.onlineMatch ? 'pro' : this.aimAidLevel;
   }
 
   adjustOrbit(dYaw: number, dPitch: number, dZoom = 0): void {

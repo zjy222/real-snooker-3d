@@ -102,6 +102,8 @@ body,
   border-color: rgba(255, 255, 255, 0.3);
 }
 
+.btn:disabled { cursor: not-allowed; opacity: 0.6; }
+
 .btn.active {
   background: rgba(22, 152, 86, 0.36);
   border-color: #46e095;

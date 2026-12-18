@@ -49,7 +49,7 @@ function clear(pos: Vec2, balls: BallState[], id: string): boolean {
       (b) =>
         b.status !== 'on_table' ||
         b.id === id ||
-        Math.hypot(b.pos.x - pos.x, b.pos.y - pos.y) >= 2 * R + 0.00001 - 1e-10,
+        Math.hypot(b.pos.x - pos.x, b.pos.y - pos.y) >= 2 * R + (id === 'cue' ? 0.00001 : 0) - 1e-10,
     )
   );
 }

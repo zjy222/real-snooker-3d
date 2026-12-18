@@ -7,7 +7,7 @@ import { objective, remaining, groupName, breakDialog } from './eight/hud';
 import { DEFAULT_CONCEDE_MARGIN, defaultSnookerAI as snookerAI, shouldAIConcede, type AIAction, type AIDifficulty } from './ai';
 import { SnookerSoundEngine } from './audio/soundEngine';
 import { computeCueClearance } from './controls/cueClearance';
-import { CUE_SPEED_LIMIT, MouseStrokeController, type PowerGear } from './controls/strokeController';
+import { MouseStrokeController, type PowerGear } from './controls/strokeController';
 import {
   BALL_HEX_COLORS,
   createPracticeDrill,
@@ -231,6 +231,7 @@ class SnookerApp {
         this.sceneMgr.skipIntroFlyover();
       },
       BALL_RADIUS,
+      () => isEight && this.matchState.phase === 'break_off',
     );
 
     this.onlineClient = new SnookerOnlineClient({
@@ -753,16 +754,12 @@ class SnookerApp {
 
     const btnAid = root.querySelector('#btnAid') as HTMLButtonElement;
     const aidOrder: AimAidLevel[] = ['novice', 'amateur', 'pro'];
-    const aidLabels: Record<AimAidLevel, string> = {
-      novice: '新手全辅助',
-      amateur: '进阶短线',
-      pro: '职业无辅助',
-    };
     btnAid.addEventListener('click', () => {
+      if (this.appMode === 'online_1v1') return;
       const idx = aidOrder.indexOf(this.sceneMgr.getAimAidLevel());
       const next = aidOrder[(idx + 1) % aidOrder.length];
       this.sceneMgr.setAimAidLevel(next);
-      btnAid.textContent = aidLabels[next];
+      this.syncAimSettings();
     });
 
     const btnProStr = root.querySelector('#btnProStr') as HTMLButtonElement;
@@ -790,9 +787,9 @@ class SnookerApp {
 
     const btnTrace = root.querySelector('#btnTrace') as HTMLButtonElement;
     btnTrace.addEventListener('click', () => {
+      if (this.appMode === 'online_1v1') return;
       this.showTrace = !this.showTrace;
-      btnTrace.classList.toggle('active', this.showTrace);
-      btnTrace.textContent = this.showTrace ? '开启' : '关闭';
+      this.syncAimSettings();
       this.sceneMgr.renderShotTrace(this.showTrace ? this.activeResult : null);
     });
 
@@ -848,8 +845,21 @@ class SnookerApp {
     });
   }
 
+  private syncAimSettings(): void {
+    const online = this.appMode === 'online_1v1';
+    const aid = document.querySelector<HTMLButtonElement>('#btnAid')!;
+    const trace = document.querySelector<HTMLButtonElement>('#btnTrace')!;
+    const labels: Record<AimAidLevel, string> = { novice: '新手全辅助', amateur: '进阶短线', pro: '职业无辅助' };
+    aid.disabled = trace.disabled = online;
+    aid.textContent = online ? '联机禁用' : labels[this.sceneMgr.getAimAidLevel()];
+    trace.textContent = online ? '联机禁用' : this.showTrace ? '开启' : '关闭';
+    trace.classList.toggle('active', !online && this.showTrace);
+  }
+
   private switchMode(mode: AppMode, autoJoinRoomCode?: string): void {
     this.appMode = mode;
+    this.sceneMgr.setOnlineMatch(mode === 'online_1v1');
+    this.syncAimSettings();
     this.elLastRuling.textContent = '';
     this.cancelAITurn();
     this.isPlacingCueBall = false;
@@ -1593,7 +1603,8 @@ class SnookerApp {
       normal: '标准 (2)',
       power: '大力 (3)',
     };
-    btn.textContent = labels[this.strokeCtrl.powerGear];
+    const opening = isEight && this.matchState.phase === 'break_off';
+    btn.textContent = (opening ? '开球 · ' : '') + labels[this.strokeCtrl.powerGear];
   }
 
   private describeSpin(nx: number, ny: number): string {
@@ -1711,7 +1722,7 @@ class SnookerApp {
       .forEach(button => { button.disabled = true; });
     this.sound.beginShot(result.events, result.shot);
 
-    this.sceneMgr.renderShotTrace(this.showTrace ? result : null);
+    this.sceneMgr.renderShotTrace(this.showTrace && this.appMode !== 'online_1v1' ? result : null);
     this.renderTelemetry(result);
 
     if (result.telemetry.miscued) {
@@ -2086,7 +2097,7 @@ class SnookerApp {
       now / 1000,
     );
 
-    const basePreviewSpeed = CUE_SPEED_LIMIT[readout.powerGear] * 0.45;
+    const basePreviewSpeed = this.strokeCtrl.cueSpeedLimit * 0.45;
     const rawPreviewSpeed =
       readout.isStroking && !aiActive && !onlineRemoteActive
         ? readout.liveSpeedMs || basePreviewSpeed
@@ -2156,7 +2167,7 @@ class SnookerApp {
     this.elStrokeFilament.classList.toggle('active', readout.isStroking && !this.isPlayingShot);
     if (readout.isStroking) {
       this.elFilamentText.textContent = `拉杆 ${(Math.max(0, readout.cuePullback) * 100).toFixed(1)} cm · ${readout.liveSpeedMs.toFixed(2)} m/s`;
-      this.elMeterFill.style.width = `${Math.min(100, (readout.liveSpeedMs / CUE_SPEED_LIMIT[readout.powerGear]) * 100)}%`;
+      this.elMeterFill.style.width = `${Math.min(100, (readout.liveSpeedMs / this.strokeCtrl.cueSpeedLimit) * 100)}%`;
     }
     this.syncGearButton();
   };

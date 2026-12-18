@@ -37,6 +37,15 @@ export const CUE_SPEED_LIMIT: Record<PowerGear, number> = {
   power: 4.8,
 };
 
+// Tip speeds, not ball speeds. Only the initial Chinese eight-ball stroke
+// allows the longer accelerating delivery used for a power break.
+const BREAK_SPEED_LIMIT: Record<PowerGear, number> = { soft: CUE_SPEED_LIMIT.soft, normal: 6, power: 7.5 };
+
+function smoothRamp(t: number): number {
+  const u = Math.max(0, Math.min(1, t));
+  return u * u * (3 - 2 * u);
+}
+
 // Measure the delivery into the ball, not the fastest movement during feathering.
 // Weight partial mouse reports by their overlap with the last 48 ms.
 export function computeForwardStrokeMetrics(samples: readonly MotionSample[]): {
@@ -74,6 +83,7 @@ export function mapStrokeSpeedToCueSpeed(
   powerGear: PowerGear,
   powerSensitivity: number,
   maxBackswing: number,
+  poolBreak = false,
 ): number {
   const speed = Math.max(0, pxPerMs * powerSensitivity);
   // Give slow deliveries more mouse travel. Only a sustained, long delivery
@@ -86,8 +96,13 @@ export function mapStrokeSpeedToCueSpeed(
   // v² <= 2as. Limit a short jab even when a high-DPI mouse saturates.
   // Effective acceleration ramps from 27 to 30 m/s² over a longer backswing.
   const extension = Math.min(1, Math.max(0, (maxBackswing - 0.12) / 0.15));
-  const reachable = Math.sqrt((54 + 6 * extension) * Math.max(0, maxBackswing));
-  return Math.min(reachable, CUE_SPEED_LIMIT[powerGear] * response);
+  const breakDrive = poolBreak && powerGear !== 'soft'
+    ? smoothRamp((maxBackswing - 0.09) / 0.2) * smoothRamp((speed - 0.85) / 1.0)
+    : 0;
+  const limit = CUE_SPEED_LIMIT[powerGear];
+  const ceiling = limit + breakDrive * (BREAK_SPEED_LIMIT[powerGear] - limit);
+  const reachable = Math.sqrt((54 + 6 * extension + 96 * breakDrive) * Math.max(0, maxBackswing));
+  return Math.min(reachable, ceiling * response);
 }
 
 /**
@@ -149,6 +164,7 @@ export class MouseStrokeController {
     onOrbitZoom?: (delta: number) => void,
     onUserGesture?: () => void,
     private readonly radius = BALL_RADIUS,
+    private readonly isPoolBreak: () => boolean = () => false,
   ) {
     this.canvas = canvas;
     this.onFireShot = onFireShot;
@@ -191,6 +207,10 @@ export class MouseStrokeController {
     const smooth = 1 - Math.exp(-Math.min(0.05, dt) * (this.isShiftDown ? 34 : 48));
     this.aimAngle += (this.targetAimAngle - this.aimAngle) * smooth;
     this.aimPitch += (this.targetAimPitch - this.aimPitch) * smooth;
+  }
+
+  get cueSpeedLimit(): number {
+    return (this.isPoolBreak() ? BREAK_SPEED_LIMIT : CUE_SPEED_LIMIT)[this.powerGear];
   }
 
   setEnabled(enabled: boolean): void {
@@ -492,6 +512,7 @@ export class MouseStrokeController {
       this.powerGear,
       this.powerSensitivity,
       this.maxBackswingInStroke,
+      this.isPoolBreak(),
     );
 
     if (prevPullback > 0 && this.cuePullback <= 0 && this.maxBackswingInStroke >= 0.032) {
