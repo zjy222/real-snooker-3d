@@ -41,7 +41,7 @@ import {
   nominateColor,
   placeCueBallInD,
 } from './rules/snookerRules';
-import type { ColorBall, PlayerIndex, SnookerMatchState } from './rules/types';
+import type { ColorBall, FoulDetail, FoulReason, PlayerIndex, ShotEvaluation, SnookerMatchState } from './rules/types';
 
 type AppMode = 'ai' | 'local_1v1' | 'online_1v1' | 'practice';
 
@@ -55,6 +55,21 @@ const COLOR_LABELS: Record<BallColor, string> = {
   pink: '粉球(6)',
   black: '黑球(7)',
 };
+
+const FOUL_LABELS: Record<FoulReason, string> = {
+  no_ball_hit: '白球未碰到目标球',
+  wrong_ball_first: '先碰错球',
+  wrong_ball_potted: '非目标球入袋',
+  in_off: '白球入袋',
+  off_table: '球跳出台面',
+  double_hit: '连击（杆头二次触球）',
+  push_shot: '推杆犯规',
+  snookered_by_free_ball: '用自由球做成斯诺克',
+};
+
+function foulReasons(foul: FoulDetail): string {
+  return foul.reasons.map(reason => FOUL_LABELS[reason]).join('、');
+}
 
 const DIFFICULTY_LABELS: Record<AIDifficulty, string> = {
   amateur: '业余',
@@ -132,6 +147,7 @@ class SnookerApp {
   private preShotAimAngle = 0;
 
   private activeResult: ShotSimulationResult | null = null;
+  private localEvaluation: ShotEvaluation | null = null;
   private playbackTime = 0;
   private playbackFrameIdx = 0;
   private playedEventIdx = 0;
@@ -170,6 +186,7 @@ class SnookerApp {
   private elFilamentText!: HTMLElement;
   private elTelemetryPanel!: HTMLElement;
   private elTelemetryBody!: HTMLElement;
+  private elLastRuling!: HTMLElement;
   private elToast!: HTMLElement;
   private toastTimer = 0;
   private elTurnBanner!: HTMLElement;
@@ -214,6 +231,7 @@ class SnookerApp {
         this.onlineSeat = msg.seat;
         this.onlinePlayers = msg.players;
         this.matchState = msg.matchState;
+        this.elLastRuling.textContent = '';
         this.balls = cloneBalls(msg.matchState.balls);
         this.sceneMgr.syncBallsInitial(this.balls);
         this.sceneMgr.renderShotTrace(null);
@@ -299,12 +317,16 @@ class SnookerApp {
       },
       onShotCommitted: (msg) => {
         this.onlineWaitingShotAck = false;
+        const before = msg.authoritativeState.preShotSnapshot;
+        // A peer can still be finishing the previous animation. Replay from
+        // the same positions and cue input used by the room's referee.
+        if (before) this.balls = cloneBalls(before.balls);
         this.onlinePendingAuthoritative = {
           state: msg.authoritativeState,
           announcement: msg.refereeAnnouncement,
-          prevActive: this.matchState.activePlayer,
-          prevBreak: this.matchState.currentBreak,
-          prevPhase: this.matchState.phase,
+          prevActive: msg.strikerSeat,
+          prevBreak: before?.currentBreak ?? this.matchState.currentBreak,
+          prevPhase: before?.phase ?? this.matchState.phase,
         };
         this.executeShotLocal(msg.shot);
       },
@@ -576,6 +598,7 @@ class SnookerApp {
           <div id="telemetryBody">
             <div class="stat-row"><span>状态</span><span>等待出杆</span></div>
           </div>
+          <div id="lastRuling"></div>
         </div>
 
         <!-- Real Pool 3D flat 2D Cue Ball Overlay (visible ONLY while holding Left Mouse Button) -->
@@ -634,6 +657,7 @@ class SnookerApp {
     this.elFilamentText = root.querySelector('#filamentText')!;
     this.elTelemetryPanel = root.querySelector('#telemetryPanel')!;
     this.elTelemetryBody = root.querySelector('#telemetryBody')!;
+    this.elLastRuling = root.querySelector('#lastRuling')!;
     this.elToast = root.querySelector('#toast')!;
     this.elTurnBanner = root.querySelector('#turnBanner')!;
     this.elTurnTitle = root.querySelector('#turnTitle')!;
@@ -810,6 +834,7 @@ class SnookerApp {
 
   private switchMode(mode: AppMode, autoJoinRoomCode?: string): void {
     this.appMode = mode;
+    this.elLastRuling.textContent = '';
     this.cancelAITurn();
     this.isPlacingCueBall = false;
     this.sceneMgr.updateCueBallPlacementVisual(false, this.placementPos, true, 0);
@@ -959,6 +984,8 @@ class SnookerApp {
     this.isPlayingShot = false;
     this.isPlacingCueBall = false;
     this.activeResult = null;
+    this.localEvaluation = null;
+    this.elLastRuling.textContent = '';
     this.matchState = createNewFrame(0);
     this.balls = cloneBalls(this.matchState.balls);
     this.sceneMgr.syncBallsInitial(this.balls);
@@ -1039,9 +1066,10 @@ class SnookerApp {
           : dec === 'force_opponent_play'
             ? 'AI 决定：让你原地继续击球'
             : 'AI 决定：自己接手击球';
-      this.showToast(decLabel);
+      const foul = this.matchState.pendingFoul;
+      this.showToast(`${this.foulMessage(foul)} · ${decLabel}`, 4600);
       window.setTimeout(() => {
-        if (this.appMode !== 'ai' || this.matchState.phase !== 'awaiting_foul_decision') return;
+        if (this.appMode !== 'ai' || this.matchState.pendingFoul !== foul) return;
         this.matchState = applyFoulDecision(this.matchState, dec);
         this.ensureCueBallPlacedInD();
         this.balls = cloneBalls(this.matchState.balls);
@@ -1385,6 +1413,7 @@ class SnookerApp {
 
       this.elSubStrip.querySelectorAll<HTMLButtonElement>('[data-nom]').forEach((btn) => {
         btn.addEventListener('click', () => {
+          if (!this.canLocalPlayerAct()) return;
           const color = btn.dataset.nom as ColorBall;
           if (this.appMode === 'online_1v1') {
             this.onlineClient.sendNominateColor(color);
@@ -1398,6 +1427,7 @@ class SnookerApp {
 
       this.elSubStrip.querySelectorAll<HTMLButtonElement>('[data-fb]').forEach((btn) => {
         btn.addEventListener('click', () => {
+          if (!this.canLocalPlayerAct()) return;
           const id = btn.dataset.fb!;
           if (this.appMode === 'online_1v1') {
             this.onlineClient.sendDeclareFreeBall(id);
@@ -1430,7 +1460,7 @@ class SnookerApp {
 
       this.elModalCard.innerHTML = `
         <h2>${f.isMiss ? '犯规并判未击中 (Foul & a Miss)' : '犯规判定 (Foul)'}</h2>
-        <p>${offenderName} 犯规，${benName} 获得 <b>+${f.penaltyPoints} 分</b>。<br/>请决定下一杆处理方式：${freeHint}</p>
+        <p>${offenderName} 犯规（${foulReasons(f)}），${benName} 获得 <b>+${f.penaltyPoints} 分</b>。<br/>请决定下一杆处理方式：${freeHint}</p>
         <div class="modal-actions">
           <button class="btn primary" data-dec="play_on">${benName} 自己继续打${st.freeBallAvailable ? ' (含自由球)' : ''}</button>
           <button class="btn" data-dec="force_opponent_play">让 ${offenderName} 原地继续打</button>
@@ -1534,6 +1564,7 @@ class SnookerApp {
     this.isPlayingShot = false;
     this.isPlacingCueBall = false;
     this.activeResult = null;
+    this.localEvaluation = null;
     this.balls = createPracticeDrill(drill);
     this.preShotBalls = cloneBalls(this.balls);
     this.sceneMgr.syncBallsInitial(this.balls);
@@ -1583,8 +1614,8 @@ class SnookerApp {
   }
 
   private handlePlayerShotSubmit(rawShot: ShotInput): void {
+    if (!this.canLocalPlayerAct() || this.isPlacingCueBall) return;
     if (this.appMode === 'online_1v1') {
-      if (!this.canLocalPlayerAct()) return;
       const clearance = computeCueClearance(this.balls, rawShot.aimAngle, rawShot.tipOffsetY);
       const shot: ShotInput = {
         ...rawShot,
@@ -1605,22 +1636,28 @@ class SnookerApp {
       this.balls = cloneBalls(this.matchState.balls);
     }
 
-    const clearance = computeCueClearance(this.balls, rawShot.aimAngle, rawShot.tipOffsetY);
-    const shot: ShotInput = {
-      ...rawShot,
-      elevation: Math.max(rawShot.elevation, clearance.minElevation),
-    };
+    let shot = rawShot;
+    if (this.appMode !== 'online_1v1') {
+      const clearance = computeCueClearance(this.balls, rawShot.aimAngle, rawShot.tipOffsetY);
+      shot = { ...rawShot, elevation: Math.max(rawShot.elevation, clearance.minElevation) };
+    }
 
     this.preShotBalls = cloneBalls(this.balls);
     this.preShotAimAngle = this.strokeCtrl.aimAngle;
     this.strokeCtrl.setEnabled(false);
 
     const result = defaultPhysicsEngine.simulateShot(this.balls, shot);
+    // Lock the referee's decision to the target and free ball at impact. Only
+    // publish it after the very last drop animation, even on a long slow roll.
+    this.localEvaluation = this.appMode === 'ai' || this.appMode === 'local_1v1'
+      ? evaluateShot(this.matchState, result) : null;
     this.activeResult = result;
     this.playbackTime = 0;
     this.playbackFrameIdx = 0;
     this.playedEventIdx = 0;
     this.isPlayingShot = true;
+    this.elSubStrip.querySelectorAll<HTMLButtonElement>('[data-nom], [data-fb]')
+      .forEach(button => { button.disabled = true; });
     this.sound.beginShot(result.events, result.shot);
 
     this.sceneMgr.renderShotTrace(this.showTrace ? result : null);
@@ -1653,13 +1690,41 @@ class SnookerApp {
     `;
   }
 
-  private showToast(msg: string): void {
+  private foulMessage(foul: FoulDetail): string {
+    return `犯规：${foulReasons(foul)} · ${this.getPlayerLabel(foul.beneficiary)} +${foul.penaltyPoints} 分`;
+  }
+
+  private showRuling(result: ShotSimulationResult, striker: PlayerIndex, announcement: string, foul?: FoulDetail): void {
+    const message = foul ? this.foulMessage(foul) : announcement;
+    // Retain the player's last call while the AI/opponent plays the next shot.
+    if (!this.isRemoteStriker(striker)) {
+      const name = (id: string | null): string => {
+        const ball = result.initialBalls.find(b => b.id === id);
+        return ball ? COLOR_LABELS[ball.color] : '无';
+      };
+      const pots = result.events.filter(e => e.type === 'ball_pocket').map(e => name(e.ballId));
+      const label = this.appMode === 'local_1v1' ? this.getPlayerLabel(striker) : '你';
+      const { firstHitBallId, distanceToFirstHit } = result.telemetry;
+      const distance = distanceToFirstHit === null ? '' : `，白球走行 ${(distanceToFirstHit * 1000).toFixed(1)} mm`;
+      this.elLastRuling.textContent = `${label}的上一杆 · 首碰 ${name(firstHitBallId)}${distance} · 入袋 ${pots.join('、') || '无'} · ${message}`;
+    }
+    if (!(this.appMode === 'ai' && this.matchState.pendingFoul?.beneficiary === 1)) {
+      this.showToast(message, foul ? 4600 : 2400);
+    }
+  }
+
+  private isRemoteStriker(striker: PlayerIndex): boolean {
+    return (this.appMode === 'ai' && striker === 1) ||
+      (this.appMode === 'online_1v1' && striker !== this.onlineSeat);
+  }
+
+  private showToast(msg: string, duration = 2400): void {
     this.elToast.textContent = msg;
     this.elToast.classList.add('show');
     window.clearTimeout(this.toastTimer);
     this.toastTimer = window.setTimeout(() => {
       this.elToast.classList.remove('show');
-    }, 2400);
+    }, duration);
   }
 
   private stepAIAnimation(dt: number): void {
@@ -1829,7 +1894,7 @@ class SnookerApp {
           this.matchState = auth.state;
           this.balls = cloneBalls(this.matchState.balls);
           this.sceneMgr.applyBallStates(this.balls);
-          this.showToast(auth.announcement);
+          this.showRuling(res, auth.prevActive, auth.announcement, auth.state.pendingFoul ?? undefined);
           this.syncMatchHud();
           this.maybeTriggerApplause(auth.prevBreak, auth.prevPhase, this.matchState);
 
@@ -1854,11 +1919,12 @@ class SnookerApp {
               '按 V 可切换演播室 / BBC 主镜头观战',
             );
           }
-        } else if (this.isMatchMode() && this.appMode !== 'online_1v1') {
+        } else if (this.localEvaluation && this.appMode !== 'online_1v1') {
           const prevActive = this.matchState.activePlayer;
           const prevBreak = this.matchState.currentBreak;
           const prevPhase = this.matchState.phase;
-          const evalRes = evaluateShot(this.matchState, res);
+          const evalRes = this.localEvaluation;
+          this.localEvaluation = null;
           this.matchState = evalRes.nextState;
           if (
             this.matchState.phase !== 'awaiting_foul_decision' &&
@@ -1868,7 +1934,10 @@ class SnookerApp {
           }
           this.balls = cloneBalls(this.matchState.balls);
           this.sceneMgr.applyBallStates(this.balls);
-          this.showToast(evalRes.refereeAnnouncement);
+          const call = evalRes.pointsAwarded > 0 && this.matchState.phase === 'playing'
+            ? `${this.getPlayerLabel(prevActive)} +${evalRes.pointsAwarded} 分 · 单杆 ${this.matchState.currentBreak} 分`
+            : evalRes.refereeAnnouncement;
+          this.showRuling(res, prevActive, call, evalRes.foul);
           this.syncMatchHud();
           this.maybeTriggerApplause(prevBreak, prevPhase, this.matchState);
           if (

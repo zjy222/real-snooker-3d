@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { buildSoundEvents } from '../src/audio/soundEngine';
 import { computeCueClearance } from '../src/controls/cueClearance';
 import {
   computeForwardStrokeMetrics,
@@ -46,6 +47,31 @@ function makeShot(overrides: Partial<ShotInput> = {}): ShotInput {
 describe('Slow pots through to the referee', () => {
   const engine = new AdvancedPhysicsEngine();
   const state = { ...createNewFrame(), phase: 'playing' as const, cueBallInHand: false };
+
+  it.each([
+    { gap: 0.01, cueSpeed: 0.31058, foul: false },
+    { gap: 0.005, cueSpeed: 0.29257, foul: true },
+  ])('uses the same late drop for playback, sound and adjudication at gap $gap', ({ gap, cueSpeed, foul }) => {
+    const balls = [
+      ball('cue', 'cue', 0, 0.67 - 2 * BALL_RADIUS - gap),
+      ball('red_1', 'red', 0, 0.67), ball('black', 'black', 1.1, 0.25),
+    ];
+    const result = engine.simulateShot(balls, makeShot({ cueSpeed, aimAngle: Math.PI / 2, elevation: 0.028 }));
+    const drops = result.events.filter(e => e.type === 'ball_pocket');
+    expect(drops).toHaveLength(1);
+    expect(drops[0]).toMatchObject({ ballId: 'red_1', pocketId: 'middle_left' });
+    expect(drops[0].time).toBeCloseTo(result.duration, 8);
+    expect(drops[0].impactSpeed).toBeLessThan(0.1);
+    expect(buildSoundEvents(result.events).filter(e => e.type === 'ball_pocket')).toEqual(drops);
+    const decision = evaluateShot({ ...state, balls }, result);
+    if (foul) {
+      expect(decision.foul?.reasons).toEqual(['double_hit']);
+      expect(decision.nextState).toMatchObject({ scores: [0, 4], phase: 'awaiting_foul_decision' });
+    } else {
+      expect(decision.foul).toBeUndefined();
+      expect(decision.nextState).toMatchObject({ scores: [1, 0], activePlayer: 0, currentBreak: 1, targetMode: 'color' });
+    }
+  });
 
   it.each([
     { pocket: 'middle_left', x: 0, y: 0.5, angle: Math.PI / 2, speed: 0.5965 },
