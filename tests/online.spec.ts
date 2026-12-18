@@ -48,6 +48,31 @@ function makeShot(overrides: Partial<ShotInput> = {}): ShotInput {
 }
 
 describe('Authoritative 1v1 Online Snooker RoomManager (Sprint 4)', () => {
+  it('keeps eight-ball rooms isolated, authoritative and in the right mode after rematch', () => {
+    const mgr = new SnookerRoomManager();
+    const host = new MockClient('pool-host');
+    const friend = new MockClient('pool-friend');
+    mgr.handleMessage(host, { type: 'create_room', playerName: 'Host', game: 'eight' });
+    const { roomCode, matchState } = host.lastOf('room_joined')!;
+    expect(matchState.balls).toHaveLength(16);
+    const join = { type: 'join_room', playerName: 'Guest', roomCode } as const;
+    mgr.handleMessage(friend, join);
+    expect(friend.lastOf('error')?.code).toBe('INVALID_ACTION');
+    mgr.handleMessage(friend, { ...join, game: 'eight' });
+    expect(friend.lastOf('room_joined')?.matchState.pool?.hand).toBe('head');
+    mgr.handleMessage(host, { type: 'place_cue_ball', pos: { x: -1, y: 0 } });
+    mgr.handleMessage(host, { type: 'submit_shot', shot: makeShot({ cueSpeed: .1 }) });
+    const state = host.lastOf('shot_committed')!.authoritativeState;
+    expect(state.preShotSnapshot!.balls[0].pos.x).toBe(-1);
+    expect(state.pool?.choice).toBe('short');
+    expect(friend.lastOf('shot_committed')!.authoritativeState).toEqual(state);
+    mgr.handleMessage(friend, { type: 'foul_decision', decision: 'play_on' });
+    expect(host.lastOf('room_updated')!.matchState.pool?.hand).toBe('table');
+    mgr.handleMessage(friend, { type: 'concede' });
+    mgr.handleMessage(host, { type: 'request_rematch' });
+    expect(friend.lastOf('room_updated')!.matchState.pool?.hand).toBe('head');
+  });
+
   it('1. creates a room, lets friend join, and initializes a 147-point frame', () => {
     const mgr = new SnookerRoomManager();
     const p1 = new MockClient('c1');

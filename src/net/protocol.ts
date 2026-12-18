@@ -16,9 +16,10 @@ export interface LiveAimPayload {
 }
 
 export type ClientMessage =
-  | { type: 'create_room'; playerName: string }
+  | { type: 'create_room'; game?: 'snooker' | 'eight'; playerName: string }
   | {
       type: 'join_room';
+      game?: 'snooker' | 'eight';
       roomCode: string;
       playerName: string;
       reconnectToken?: string;

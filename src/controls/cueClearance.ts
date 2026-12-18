@@ -1,4 +1,4 @@
-import { BALL_RADIUS, HALF_LENGTH, HALF_WIDTH } from '../core/constants';
+import { SNOOKER_TABLE } from '../core/constants';
 import type { BallState } from '../core/types';
 
 export type RestType = 'none' | 'cross' | 'spider';
@@ -21,7 +21,9 @@ export function computeCueClearance(
   balls: readonly BallState[],
   aimAngle: number,
   tipOffsetY: number,
+  table = SNOOKER_TABLE,
 ): CueClearanceInfo {
+  const { ballRadius: BALL_RADIUS, halfLength: HALF_LENGTH, halfWidth: HALF_WIDTH } = table;
   const cue = balls.find((b) => b.id === 'cue' && b.status === 'on_table');
   if (!cue) {
     return { minElevation: 0.028, obstructedBy: 'none', restType: 'none' };

@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { BALL_RADIUS } from '../core/constants';
+import { BALL_RADIUS } from './tableProfile';
 import type { PocketDefinition, Vec3 } from '../core/types';
 import { physOmegaToThree, physToThree } from './coord';
 

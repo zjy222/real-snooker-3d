@@ -1,3 +1,5 @@
+import { numberTexture } from '../eight/textures';
+import { numberOf } from '../eight/equipment';
 import * as THREE from 'three';
 import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
 import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
@@ -6,10 +8,11 @@ import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPa
 import {
   BALL_RADIUS,
   BAULK_LINE_X,
+  isEight,
   D_RADIUS,
   DEFAULT_CUE_MASS,
-  SNOOKER_TABLE,
-} from '../core/constants';
+  TABLE,
+} from './tableProfile';
 import type {
   BallState,
   IPhysicsEngine,
@@ -109,7 +112,7 @@ export class SnookerSceneManager {
     ...defaultPhysicsEngine.config,
     maxSimTime: 2.35,
     recordInterval: 1 / 90,
-  });
+  }, TABLE);
   private lastPreviewKey = '';
   private lastPreviewMs = 0;
   private tmpAxis = new THREE.Vector3();
@@ -143,7 +146,7 @@ export class SnookerSceneManager {
     this.lightCanopy = tableGroup.getObjectByName('overhead_light_canopy') ?? null;
     this.scene.add(tableGroup);
 
-    for (const p of SNOOKER_TABLE.pockets) {
+    for (const p of TABLE.pockets) {
       const hood = tableGroup.getObjectByName(`pocket_hood_${p.id}`);
       const net = tableGroup.getObjectByName(`pocket_net_${p.id}`);
       this.pocketVisuals.set(p.id, {
@@ -200,7 +203,7 @@ export class SnookerSceneManager {
     this.placementGroup.visible = false;
 
     const dShape = new THREE.Shape();
-    dShape.absarc(0, 0, D_RADIUS, Math.PI * 0.5, Math.PI * 1.5, false);
+    dShape.absarc(0, 0, D_RADIUS || 0.1, Math.PI * 0.5, Math.PI * 1.5, false);
     dShape.closePath();
     const dFill = new THREE.Mesh(
       new THREE.ShapeGeometry(dShape, 40),
@@ -263,9 +266,8 @@ export class SnookerSceneManager {
       this.placementBeamMat,
     );
 
+    if (!isEight) this.placementGroup.add(dFill, dBorder);
     this.placementGroup.add(
-      dFill,
-      dBorder,
       this.placementRing,
       this.placementDot,
       this.placementBeam,
@@ -531,7 +533,7 @@ export class SnookerSceneManager {
 
   triggerPocketDrop(ev: PhysicsEvent, entryVel: Vec3, entryOmega: Vec3): void {
     if (!ev.pocketId) return;
-    const pocket = SNOOKER_TABLE.pockets.find((p) => p.id === ev.pocketId);
+    const pocket = TABLE.pockets.find((p) => p.id === ev.pocketId);
     if (!pocket) return;
     this.pocketAnimator.startDrop(ev.ballId, pocket, ev.position, entryVel, entryOmega);
   }
@@ -563,7 +565,7 @@ export class SnookerSceneManager {
     this.placementDotMat.color.setHex(tint);
     this.placementBeamMat.color.setHex(tint);
 
-    const hoverHeight = 0.085 + 0.007 * Math.sin(timeSec * 4.5);
+    const hoverHeight = (isEight ? 0.022 : 0.085) + 0.007 * Math.sin(timeSec * 4.5);
     const hoverPos: Vec3 = { x: pos.x, y: pos.y, z: BALL_RADIUS + hoverHeight };
 
     const cueMesh = this.ballMeshes.get('cue');
@@ -591,7 +593,7 @@ export class SnookerSceneManager {
     this.placementBeam.position.copy(physXYToThree(pos.x, pos.y, 0.002 + beamLen * 0.5));
   }
 
-  triggerCueBallDrop(pos: Vec2, startZ = BALL_RADIUS + 0.085): void {
+  triggerCueBallDrop(pos: Vec2, startZ = BALL_RADIUS + (isEight ? 0.022 : 0.085)): void {
     this.placementGroup.visible = false;
     this.cueDropAnim = {
       active: true,
@@ -672,7 +674,7 @@ export class SnookerSceneManager {
     balls.forEach((b, idx) => {
       const mat = new THREE.MeshPhysicalMaterial({
         color: 0xffffff,
-        map: b.color === 'cue' ? cueMap : colorMaps[b.color],
+        map: b.color === 'cue' ? cueMap : isEight ? numberTexture(numberOf(b)) : colorMaps[b.color],
         roughnessMap,
         ior: 1.60,
         roughness: 0.085,
@@ -689,7 +691,7 @@ export class SnookerSceneManager {
       mesh.visible = b.status === 'on_table';
       if (b.color !== 'cue') {
         mesh.quaternion.setFromEuler(
-          new THREE.Euler((idx * 1.7) % 6.28, (idx * 2.3) % 6.28, (idx * 0.9) % 6.28),
+          isEight ? new THREE.Euler(-0.74, -Math.PI / 2, 0, 'YXZ') : new THREE.Euler((idx * 1.7) % 6.28, (idx * 2.3) % 6.28, (idx * 0.9) % 6.28),
         );
       }
       physToThree(b.pos, mesh.position);
@@ -882,9 +884,9 @@ export class SnookerSceneManager {
 
     // Novice mode: Real physics preview showing Squirt, Swerve, CIT/SIT, Topspin Follow, Stun, Backspin Draw, and Cushion Side Rebound!
     const previewSpeed = aim.previewCueSpeed ?? 1.55;
-    const previewKey = `${cueBall.pos.x.toFixed(4)}|${cueBall.pos.y.toFixed(4)}|${aim.aimAngle.toFixed(5)}|${aim.elevation.toFixed(3)}|${aim.tipOffsetX.toFixed(5)}|${aim.tipOffsetY.toFixed(5)}|${previewSpeed.toFixed(2)}|${balls.filter((b) => b.status === 'on_table').length}`;
+    const previewKey = `${cueBall.pos.x.toFixed(4)}|${cueBall.pos.y.toFixed(4)}|${aim.aimAngle.toFixed(8)}|${aim.elevation.toFixed(3)}|${aim.tipOffsetX.toFixed(5)}|${aim.tipOffsetY.toFixed(5)}|${previewSpeed.toFixed(2)}|${balls.filter((b) => b.status === 'on_table').length}`;
     const nowMs = performance.now();
-    if (previewKey !== this.lastPreviewKey && nowMs - this.lastPreviewMs >= 20) {
+    if (previewKey !== this.lastPreviewKey && nowMs - this.lastPreviewMs >= 7) {
       this.lastPreviewKey = previewKey;
       this.lastPreviewMs = nowMs;
       this.updatePhysicsAimPreview(cueBall, balls, aim, previewSpeed);
@@ -974,16 +976,27 @@ export class SnookerSceneManager {
       }
     }
 
+    // The collision event is the centre-to-centre midpoint at impact.
+    // Use it instead of snapping the ghost to the last recorded frame.
+    const target = hitBallId && balls.find(b => b.id === hitBallId);
+    if (target && firstEv) {
+      const { x, y } = firstEv.position;
+      ghostPos = physXYToThree(2 * x - target.pos.x, 2 * y - target.pos.y, BALL_RADIUS);
+      prePts.push(ghostPos);
+      if (postCuePts.length) postCuePts[0] = ghostPos;
+      objPts.unshift(physXYToThree(target.pos.x, target.pos.y, BALL_RADIUS));
+    }
+
     if (prePts.length < 2) {
       const ux = Math.cos(aim.aimAngle);
       const uy = Math.sin(aim.aimAngle);
       let maxStep = 0.5;
       if (Math.abs(ux) > 1e-4) {
-        const edgeX = ux > 0 ? SNOOKER_TABLE.halfLength : -SNOOKER_TABLE.halfLength;
+        const edgeX = ux > 0 ? TABLE.halfLength : -TABLE.halfLength;
         maxStep = Math.min(maxStep, Math.max(0.02, (edgeX - cueBall.pos.x) / ux));
       }
       if (Math.abs(uy) > 1e-4) {
-        const edgeY = uy > 0 ? SNOOKER_TABLE.halfWidth : -SNOOKER_TABLE.halfWidth;
+        const edgeY = uy > 0 ? TABLE.halfWidth : -TABLE.halfWidth;
         maxStep = Math.min(maxStep, Math.max(0.02, (edgeY - cueBall.pos.y) / uy));
       }
       prePts.push(

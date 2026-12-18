@@ -1,3 +1,4 @@
+import { POOL_TABLE } from '../eight/equipment';
 import { SNOOKER_TABLE } from '../core/constants';
 import type {
   BallState, CushionSegment, FrameBallSnapshot, IPhysicsEngine, PhysicsConfig, PhysicsEvent,
@@ -15,9 +16,18 @@ const STOP_SPEED = 0.0001;
 // The rounded slate lip starts at the middle cushion line, 6 mm before the drop circle.
 const LIP_WIDTH = 0.006;
 // Effective cloth indentation, not a change in ball height or collision radius.
-// A triangular resistance profile over 0.7 mm costs m*g*h at full release.
+// A triangular resistance profile across the seat costs m*g*h at full release.
 const SEAT_DEPTH = 0.000028;
 const SEAT_WIDTH = 0.0007;
+
+// Effective Hertz-type indentation on the same cloth. The depth is a
+// calibration, not a displacement of the collision surface or a visual dent.
+export function clothSeat(table: TableGeometry) {
+  const load = table.ballMass / SNOOKER_TABLE.ballMass;
+  const size = table.ballRadius / SNOOKER_TABLE.ballRadius;
+  const depth = SEAT_DEPTH * Math.cbrt(load * load / size);
+  return { depth, width: SEAT_WIDTH * Math.sqrt(size * depth / SEAT_DEPTH) };
+}
 const STOP_SPIN = 0.15;
 const DEFAULT_CCD_STEP = 1 / 250;
 const MAX_CLUSTER_ITERATIONS = 96;
@@ -211,7 +221,7 @@ function spinStopTime(spin: number, rate: number): number {
 /** A slow roll can tip over the bevel before it reaches the vertical pocket wall. */
 function applyLipGravity(body: Body, speed: number, gravity: number, table: TableGeometry): void {
   const { pos, vel } = body.ball;
-  if (table !== SNOOKER_TABLE || speed >= 0.12 ||
+  if ((table !== SNOOKER_TABLE && table !== POOL_TABLE) || speed >= 0.12 ||
       (Math.abs(pos.x) < table.halfLength - 0.04 && Math.abs(pos.y) < table.halfWidth - 0.04)) return;
   for (const pocket of table.pockets) {
     const dx = pocket.dropCenter.x - pos.x;
@@ -230,7 +240,7 @@ function applyLipGravity(body: Body, speed: number, gravity: number, table: Tabl
 }
 
 /** Set the constant acceleration for the current cloth-contact phase. */
-function prepareMotion(body: Body, config: PhysicsConfig, table: TableGeometry): number {
+function prepareMotion(body: Body, config: PhysicsConfig, table: TableGeometry, seat: ReturnType<typeof clothSeat>): number {
   const radius = table.ballRadius;
   const { ball } = body;
   const v = ball.vel;
@@ -288,13 +298,13 @@ function prepareMotion(body: Body, config: PhysicsConfig, table: TableGeometry):
   let seatStep = Infinity;
   if (body.seated && config.muRoll > 0) {
     const distance = Math.hypot(ball.pos.x - body.restX, ball.pos.y - body.restY);
-    if (distance >= SEAT_WIDTH) {
+    if (distance >= seat.width) {
       body.seated = false;
     } else {
       // For a rolling solid sphere K = 0.7 m v². Sliding over the seat
       // already consumes part of its width. Resolve the remainder locally.
-      drag += config.gravity * (2 * SEAT_DEPTH / (1.4 * SEAT_WIDTH)) * (1 - distance / SEAT_WIDTH);
-      seatStep = SEAT_WIDTH / (24 * speed);
+      drag += config.gravity * (2 * seat.depth / (1.4 * seat.width)) * (1 - distance / seat.width);
+      seatStep = seat.width / (24 * speed);
     }
   }
   // Bend across the nap by applying only the component perpendicular to motion.
@@ -473,7 +483,7 @@ function findHits(bodies: readonly Body[], moving: readonly Body[], rails: reado
 
     // The stock table has no static geometry in this inner rectangle. Custom tables
     // still test every supplied feature, including interior cushions or pockets.
-    if (table === SNOOKER_TABLE && a.minX > table.ballRadius - table.halfLength &&
+    if ((table === SNOOKER_TABLE || table === POOL_TABLE) && a.minX > table.ballRadius - table.halfLength &&
         a.maxX < table.halfLength - table.ballRadius && a.minY > table.ballRadius - table.halfWidth &&
         a.maxY < table.halfWidth - table.ballRadius) continue;
 
@@ -1187,6 +1197,7 @@ export class AdvancedPhysicsEngine implements IPhysicsEngine {
 
   /** Rule previews can keep just the initial and final snapshots without changing the simulation. */
   simulateShot(inputBalls: readonly BallState[], shot: ShotInput, recordPlayback = true): ShotSimulationResult {
+    const seat = clothSeat(this.table);
     const initialBalls = inputBalls.map(copyBall);
     const { config, table } = this;
     const radius = table.ballRadius;
@@ -1256,7 +1267,7 @@ export class AdvancedPhysicsEngine implements IPhysicsEngine {
       if (tipArmed && tip.releaseTime > time + TIME_EPS) until = Math.min(until, tip.releaseTime - time);
       for (const body of bodies) {
         if (!body.awake) continue;
-        const transition = prepareMotion(body, config, table);
+        const transition = prepareMotion(body, config, table, seat);
         until = Math.min(until, Math.max(transition, TIME_EPS));
         if (body.moving) moving.push(body);
         else resetBounds(body);

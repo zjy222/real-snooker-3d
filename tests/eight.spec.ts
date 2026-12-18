@@ -1,0 +1,151 @@
+import { describe, expect, it } from 'vitest';
+import { SNOOKER_TABLE, DEFAULT_CUE_MASS } from '../src/core/constants';
+import type { PhysicsEvent, ShotSimulationResult } from '../src/core/types';
+import { AdvancedPhysicsEngine, clothSeat } from '../src/physics/advancedEngine';
+import { yawDelta } from '../src/controls/strokeController';
+import { POOL_TABLE, HEAD, FOOT, groupOf } from '../src/eight/equipment';
+import { newRack, judge, decide, targets, place, validPlacement } from '../src/eight/rules';
+import { poolAI, poolPhysics } from '../src/eight/ai';
+
+const shot = {
+  cueSpeed: 4.2,
+  aimAngle: 0,
+  cueMass: DEFAULT_CUE_MASS,
+  elevation: 0.028,
+  tipOffsetX: 0,
+  tipOffsetY: 0,
+  chalkLevel: 1,
+  lateralErrorRad: 0,
+};
+const open = () => ({
+  ...newRack(),
+  phase: 'playing' as const,
+  cueBallInHand: false,
+  pool: { ...newRack().pool!, hand: null },
+});
+type State = ReturnType<typeof newRack>;
+const empty = poolPhysics.simulateShot(newRack().balls, { ...shot, cueSpeed: 0 }, false);
+function play(s: State, first: string, pots: string[] = [], railIds: string[] = [], off: string[] = []) {
+  const impact = { time: 0.1, ballId: 'cue', impactSpeed: 1, position: { x: 0, y: 0, z: 0.028575 } };
+  const events: PhysicsEvent[] = [{ ...impact, type: 'ball_ball', otherBallId: first }];
+  for (const id of railIds) events.push({ ...impact, time: 0.2, type: 'ball_cushion', ballId: id });
+  const result: ShotSimulationResult = {
+    ...empty,
+    initialBalls: s.balls,
+    events,
+    finalBalls: s.balls.map((b) => ({
+      ...b,
+      status: pots.includes(b.id) ? 'potted' : off.includes(b.id) ? 'off_table' : b.status,
+    })),
+  };
+  return judge(s, result);
+}
+
+describe('Chinese eight-ball', () => {
+  it('sizes the table, centres the eight and splits the two back corners', () => {
+    const s = newRack();
+    expect(POOL_TABLE).toMatchObject({ length: 2.54, width: 1.27, ballMass: 0.165, ballRadius: 0.028575 });
+    expect(s.balls).toHaveLength(16);
+    expect(s.balls[1].pos.x).toBe(FOOT);
+    expect(s.balls[5].id).toBe('p8');
+    expect(groupOf(s.balls[11])).not.toBe(groupOf(s.balls[15]));
+    expect(validPlacement(s, { x: HEAD, y: 0 })).toBe(false);
+    expect(place(s, { x: 0, y: 0 })).toBe(s);
+    expect(place(s, { x: -1, y: 0.41 }).balls[0].pos.y).toBe(0.41);
+  });
+  it('a heavier ball seats deeper and leaves the tip more slowly at equal cue speed', () => {
+    expect(clothSeat(SNOOKER_TABLE).depth).toBe(0.000028);
+    expect(clothSeat(POOL_TABLE).depth).toBeGreaterThan(clothSeat(SNOOKER_TABLE).depth);
+    expect(poolPhysics.computeCueImpact(shot).vel.x).toBeLessThan(
+      new AdvancedPhysicsEngine().computeCueImpact(shot).vel.x,
+    );
+  });
+  it('makes a heavier seated object travel less at the same incoming ball speed', () => {
+    const distance = (ballMass: number) => {
+      const engine = new AdvancedPhysicsEngine({}, { ...POOL_TABLE, ballMass });
+      const balls = newRack().balls.slice(0, 2);
+      balls[0].pos.x = 0;
+      balls[1].pos.x = 0.0574;
+      const input = { ...shot, elevation: 0, cueSpeed: 1 };
+      input.cueSpeed = 0.04 / engine.computeCueImpact(input).vel.x;
+      const result = engine.simulateShot(balls, input, false);
+      expect(result.telemetry.cueBallInitialSpeed).toBeCloseTo(0.04, 8);
+      return result.finalBalls[1].pos.x - 0.0574;
+    };
+    const heavy = distance(0.165);
+    expect(heavy).toBeGreaterThan(0);
+    expect(heavy).toBeLessThan(0.001);
+    expect(heavy).toBeLessThan(distance(0.142));
+  });
+  it('uses exactly 0.001 degrees per fine count in either direction and continuous normal gain', () => {
+    expect((yawDelta(1, true, 8) * 180) / Math.PI).toBeCloseTo(0.001, 9);
+    expect((yawDelta(-100, true, 0.1) * 180) / Math.PI).toBeCloseTo(-0.1, 9);
+    expect((yawDelta(1, false, 0.06) * 180) / Math.PI).toBeCloseTo(0.004, 9);
+    expect(yawDelta(1, false, 1)).toBeGreaterThan(yawDelta(1, false, 0.1));
+  });
+  it('counts distinct object balls on the break, allows either rebreak and adjudicates a repeated short break', () => {
+    const s = play(newRack(), 'p1', [], ['cue', 'p1', 'p1', 'p2', 'p3']).nextState;
+    expect(s.pool?.choice).toBe('short');
+    expect(decide(s, 'play_on').pool?.hand).toBe('table');
+    expect(decide(s, 'force_opponent_play').activePlayer).toBe(1);
+    const retry = decide(s, 'reset_and_replay');
+    expect(retry.activePlayer).toBe(0);
+    expect(play(retry, 'p1').nextState.winner).toBe(1);
+    expect(play(newRack(), 'p1', [], ['p1', 'p2', 'p3', 'p4']).nextState.phase).toBe('playing');
+  });
+  it('respots the black on the break and keeps groups open', () => {
+    const s = play(newRack(), 'p1', ['p8', 'p1']).nextState;
+    expect(s.activePlayer).toBe(0);
+    expect(s.pool?.groups).toEqual([null, null]);
+    expect(s.balls.find((b) => b.id === 'p8')).toMatchObject({ status: 'on_table', pos: { x: FOOT } });
+    const blocked = play(newRack(), 'p1', ['p8']).nextState;
+    expect(blocked.balls.find((b) => b.id === 'p8')!.pos.x).toBeGreaterThan(FOOT);
+    expect(play(newRack(), 'p1', ['p8', 'cue']).nextState.pool?.hand).toBe('head');
+  });
+  it('switches on an open cross-group pot but assigns groups after a clean pot', () => {
+    const s = play(open(), 'p1', ['p10']).nextState;
+    expect(s.activePlayer).toBe(1);
+    expect(s.pool?.groups).toEqual([null, null]);
+    const t = play(s, 'p9', ['p9']).nextState;
+    expect(t.pool?.groups).toEqual(['solid', 'stripe']);
+    expect(t.scores).toEqual([0, 2]);
+    expect(play(t, 'p3', ['p3']).foul?.reasons).toContain('wrong_ball_first');
+  });
+  it('checks rail and scratch fouls and prevents placing on another ball', () => {
+    const s = play(open(), 'p8', [], ['cue']);
+    expect(s.foul?.reasons).toContain('wrong_ball_first');
+    expect(play(open(), 'p1').foul?.reasons).toContain('no_rail');
+    const hand = play(open(), 'p1', ['cue', 'p1']).nextState;
+    expect(hand.pool?.hand).toBe('table');
+    expect(validPlacement(hand, { x: 0.2, y: 0.2 })).toBe(true);
+    expect(validPlacement(hand, hand.balls[2].pos)).toBe(false);
+    expect(hand.pool?.groups).toEqual([null, null]);
+  });
+  it('requires a separate legal eight and adjudicates scratches and jumping off', () => {
+    const six = play(open(), 'p1', ['p1', 'p2', 'p3', 'p4', 'p5', 'p6']).nextState;
+    expect(play(six, 'p7', ['p7', 'p8']).nextState.winner).toBe(1);
+    const clear = play(six, 'p7', ['p7']).nextState;
+    expect(targets(clear).map((b) => b.id)).toEqual(['p8']);
+    expect(play(clear, 'p8', ['p8']).nextState.winner).toBe(0);
+    expect(play(clear, 'p8', ['p8', 'cue']).nextState.winner).toBe(1);
+    expect(play(clear, 'p8', [], [], ['p8']).nextState.winner).toBe(1);
+    expect(play(clear, 'p8', ['cue']).nextState.winner).toBeNull();
+  });
+  it('uses the actual pool engine to break, play on and take ball in hand', () => {
+    let s = newRack();
+    for (const difficulty of ['club', 'pro', 'master'] as const) {
+      if (difficulty === 'master') s = play(s, 'p8', ['cue']).nextState;
+      const action = poolAI.chooseShot(s, poolPhysics, difficulty, 42);
+      if (s.cueBallInHand) {
+        expect(validPlacement(s, action.cueBallPlacement!)).toBe(true);
+        s = place(s, action.cueBallPlacement!);
+      }
+      const r = poolPhysics.simulateShot(s.balls, action.shot);
+      const result = judge(s, r);
+      expect(result.foul).toBeUndefined();
+      expect(result.nextState.phase).toBe('playing');
+      expect(r.telemetry.firstHitBallId).toBeTruthy();
+      s = result.nextState;
+    }
+  });
+});

@@ -108,7 +108,7 @@ export class SnookerOnlineClient {
   private timers = new Set<number>();
   private sessionSeq = 0;
 
-  constructor(callbacks: OnlineClientCallbacks) {
+  constructor(callbacks: OnlineClientCallbacks, private readonly game: 'snooker' | 'eight' = 'snooker') {
     this.callbacks = callbacks;
   }
 
@@ -128,7 +128,7 @@ export class SnookerOnlineClient {
     const cleanName = playerName.trim() || '房主';
     const wsUrl = resolveWebSocketUrl();
     if (wsUrl) {
-      this.connectWebSocket(wsUrl, { type: 'create_room', playerName: cleanName }, () => {
+      this.connectWebSocket(wsUrl, { type: 'create_room', game: this.game, playerName: cleanName }, () => {
         void this.startRelayHost(cleanName);
       });
     } else {
@@ -145,7 +145,7 @@ export class SnookerOnlineClient {
     if (wsUrl) {
       this.connectWebSocket(
         wsUrl,
-        { type: 'join_room', roomCode: code, playerName: cleanName, reconnectToken: savedToken },
+        { type: 'join_room', game: this.game, roomCode: code, playerName: cleanName, reconnectToken: savedToken },
         () => {
           void this.startRelayGuest(code, cleanName, savedToken);
         },
@@ -357,7 +357,7 @@ export class SnookerOnlineClient {
       },
     };
     this.hostLocalTransport = hostTransport;
-    mgr.handleMessage(hostTransport, { type: 'create_room', playerName });
+    mgr.handleMessage(hostTransport, { type: 'create_room', game: this.game, playerName });
 
     if (!initialJoined) {
       this.setStatus('error', '创建本地房间失败');
@@ -522,7 +522,7 @@ export class SnookerOnlineClient {
           });
 
           const joinPayload = JSON.stringify({
-            type: 'join_room',
+            type: 'join_room', game: this.game,
             roomCode,
             playerName,
             reconnectToken,
@@ -591,7 +591,7 @@ export class SnookerOnlineClient {
       },
     };
     this.hostLocalTransport = hostTransport;
-    mgr.handleMessage(hostTransport, { type: 'create_room', playerName });
+    mgr.handleMessage(hostTransport, { type: 'create_room', game: this.game, playerName });
 
     if (!initialJoined) {
       this.setStatus('error', '创建本地房间失败');
@@ -691,7 +691,7 @@ export class SnookerOnlineClient {
         this.timers.delete(connectTimeout);
         this.setStatus('connected');
         this.send({
-          type: 'join_room',
+          type: 'join_room', game: this.game,
           roomCode,
           playerName,
           reconnectToken,

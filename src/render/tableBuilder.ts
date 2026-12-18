@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import {
+  isEight,
   BALL_HEX_COLORS,
   BALL_RADIUS,
   BAULK_LINE_X,
@@ -10,9 +11,9 @@ import {
   HALF_WIDTH,
   MIDDLE_JAW_RADIUS,
   MIDDLE_RAIL_SETBACK,
-  SNOOKER_TABLE,
+  TABLE,
   SPOTS,
-} from '../core/constants';
+} from './tableProfile';
 import type { BallColor } from '../core/types';
 import { physXYToThree } from './coord';
 
@@ -120,9 +121,9 @@ function createBaizeMaps(): {
     height * 0.5,
     width * 0.60,
   );
-  baseGrad.addColorStop(0, '#0d5e2e');
-  baseGrad.addColorStop(0.55, '#094922');
-  baseGrad.addColorStop(1, '#052d14');
+  baseGrad.addColorStop(0, isEight ? '#116995' : '#0d5e2e');
+  baseGrad.addColorStop(0.55, isEight ? '#0d527e' : '#094922');
+  baseGrad.addColorStop(1, isEight ? '#08304c' : '#052d14');
   ctx.fillStyle = baseGrad;
   ctx.fillRect(0, 0, width, height);
 
@@ -182,7 +183,7 @@ function createBaizeMaps(): {
   const toCanvasY = (py: number) => ((HALF_WIDTH - py) / (2 * HALF_WIDTH)) * height;
 
   // Radial AO shadow shading around all 6 pocket mouths & jaws
-  for (const p of SNOOKER_TABLE.pockets) {
+  for (const p of TABLE.pockets) {
     const px = toCanvasX(p.dropCenter.x);
     const py = toCanvasY(p.dropCenter.y);
     const rOuter = 76;
@@ -207,7 +208,7 @@ function createBaizeMaps(): {
 
   const dRadPx = (D_RADIUS / (2 * HALF_LENGTH)) * width;
   ctx.beginPath();
-  ctx.arc(baulkCx, toCanvasY(0), dRadPx, Math.PI * 0.5, Math.PI * 1.5, false);
+  if (!isEight) ctx.arc(baulkCx, toCanvasY(0), dRadPx, Math.PI * 0.5, Math.PI * 1.5, false);
   ctx.stroke();
 
   // Official color spots (chalk dot + subtle dark pin core)
@@ -747,21 +748,21 @@ function buildTurnedLegGeometry(): THREE.LatheGeometry {
 
 /**
  * Builds a Championship 12ft Snooker Table (Star / Riley Aristocrat style)
- * strictly aligned 1:1 with SNOOKER_TABLE physics coordinates.
+ * strictly aligned 1:1 with TABLE physics coordinates.
  */
 export function buildSnookerTableGroup(): THREE.Group {
   const group = new THREE.Group();
-  const L = SNOOKER_TABLE.length;
-  const W = SNOOKER_TABLE.width;
-  const HL = SNOOKER_TABLE.halfLength;
-  const HW = SNOOKER_TABLE.halfWidth;
+  const L = TABLE.length;
+  const W = TABLE.width;
+  const HL = TABLE.halfLength;
+  const HW = TABLE.halfWidth;
   const dc = CORNER_RAIL_SETBACK;
   const rc = CORNER_JAW_RADIUS;
   const dm = MIDDLE_RAIL_SETBACK;
   const rm = MIDDLE_JAW_RADIUS;
 
   const railDepth = 0.062;
-  const railHeight = 0.036;
+  const railHeight = isEight ? 0.039 : 0.036;
   const frameOuter = 0.148;
   const woodThick = frameOuter - railDepth;
 
@@ -781,7 +782,7 @@ export function buildSnookerTableGroup(): THREE.Group {
   });
 
   const cushionClothMat = new THREE.MeshPhysicalMaterial({
-    color: 0x094e26,
+    color: isEight ? 0x104e79 : 0x094e26,
     normalMap: baizeNormal,
     normalScale: new THREE.Vector2(0.50, 0.50),
     roughnessMap: baizeRough,
@@ -855,7 +856,7 @@ export function buildSnookerTableGroup(): THREE.Group {
   bedShape.lineTo(-HL - 0.04, HW + 0.04);
   bedShape.closePath();
 
-  for (const p of SNOOKER_TABLE.pockets) {
+  for (const p of TABLE.pockets) {
     const hole = new THREE.Path();
     hole.absarc(p.dropCenter.x, p.dropCenter.y, p.dropRadius, 0, Math.PI * 2, true);
     bedShape.holes.push(hole);
@@ -885,7 +886,7 @@ export function buildSnookerTableGroup(): THREE.Group {
   deepSlate.position.y = -0.10;
   group.add(deepSlate);
 
-  // 2. Six seamless curved-jaw cushion rails aligned 1:1 with SNOOKER_TABLE
+  // 2. Six seamless curved-jaw cushion rails aligned 1:1 with TABLE
   const cushionShapes: THREE.Shape[] = [
     buildLongCushionRail(-HL + dc, -dm, 1, rc, rm, railDepth),
     buildLongCushionRail(dm, HL - dc, 1, rm, rc, railDepth),
@@ -1007,7 +1008,7 @@ export function buildSnookerTableGroup(): THREE.Group {
   });
   const plateBevel = 0.006;
 
-  for (const p of SNOOKER_TABLE.pockets) {
+  for (const p of TABLE.pockets) {
     const isMiddle = p.id === 'middle_left' || p.id === 'middle_right';
     const cx = p.dropCenter.x;
     const cy = p.dropCenter.y;
@@ -1189,6 +1190,8 @@ export function buildSnookerTableGroup(): THREE.Group {
   apronTrim.position.y = -0.246;
   group.add(apronTrim);
 
+  // 0.786 m plus the 39 mm rail puts the pool rail top at 825 mm.
+  const floorY = isEight ? -0.786 : -0.87;
   const legXs = [-HL + 0.12, -HL * 0.34, HL * 0.34, HL - 0.12];
   const legYs = [-HW - 0.01, HW + 0.01];
   const turnedLegGeo = buildTurnedLegGeometry();
@@ -1198,7 +1201,8 @@ export function buildSnookerTableGroup(): THREE.Group {
   for (const lx of legXs) {
     for (const ly of legYs) {
       const leg = new THREE.Mesh(turnedLegGeo, mahoganyMat);
-      leg.position.copy(physXYToThree(lx, ly, -0.53));
+      leg.position.copy(physXYToThree(lx, ly, (floorY - 0.19) / 2));
+      leg.scale.y = (-0.19 - floorY) / 0.68;
       leg.castShadow = true;
       group.add(leg);
 
@@ -1208,7 +1212,7 @@ export function buildSnookerTableGroup(): THREE.Group {
       group.add(collar);
 
       const foot = new THREE.Mesh(footCupGeo, brassMat);
-      foot.position.copy(physXYToThree(lx, ly, -0.832));
+      foot.position.copy(physXYToThree(lx, ly, floorY + 0.038));
       group.add(foot);
     }
   }
@@ -1221,7 +1225,7 @@ export function buildSnookerTableGroup(): THREE.Group {
   });
   const floor = new THREE.Mesh(new THREE.PlaneGeometry(24, 20), floorMat);
   floor.rotation.x = -Math.PI / 2;
-  floor.position.y = -0.87;
+  floor.position.y = floorY;
   floor.receiveShadow = true;
   group.add(floor);
 
@@ -1231,7 +1235,7 @@ export function buildSnookerTableGroup(): THREE.Group {
     new THREE.MeshStandardMaterial({ color: 0x240a0e, roughness: 0.94 }),
   );
   carpetTrim.rotation.x = -Math.PI / 2;
-  carpetTrim.position.y = -0.868;
+  carpetTrim.position.y = floorY + 0.002;
   group.add(carpetTrim);
 
   const carpet = new THREE.Mesh(
@@ -1239,7 +1243,7 @@ export function buildSnookerTableGroup(): THREE.Group {
     new THREE.MeshStandardMaterial({ color: 0x0a0d14, roughness: 0.96 }),
   );
   carpet.rotation.x = -Math.PI / 2;
-  carpet.position.y = -0.865;
+  carpet.position.y = floorY + 0.005;
   carpet.receiveShadow = true;
   group.add(carpet);
 
@@ -1249,7 +1253,7 @@ export function buildSnookerTableGroup(): THREE.Group {
   const bxSpan = 7.4;
   const bzSpan = 5.4;
   const barrierH = 0.68;
-  const barrierY = -0.87 + barrierH * 0.5;
+  const barrierY = floorY + barrierH * 0.5;
   const walls: Array<{ w: number; d: number; x: number; z: number }> = [
     { w: bxSpan, d: 0.08, x: 0, z: bzSpan * 0.5 },
     { w: bxSpan, d: 0.08, x: 0, z: -bzSpan * 0.5 },
@@ -1265,7 +1269,7 @@ export function buildSnookerTableGroup(): THREE.Group {
       new THREE.BoxGeometry(wSpec.w + 0.02, 0.022, wSpec.d + 0.02),
       barrierTrimMat,
     );
-    topRail.position.set(wSpec.x, -0.87 + barrierH + 0.01, wSpec.z);
+    topRail.position.set(wSpec.x, floorY + barrierH + 0.01, wSpec.z);
     group.add(topRail);
   }
 

@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { BALL_RADIUS, BAULK_LINE_X, HALF_LENGTH } from '../core/constants';
+import { isEight, BALL_RADIUS, BAULK_LINE_X, HALF_LENGTH } from './tableProfile';
 import type { BallState, Vec3 } from '../core/types';
 import { physToThree, physXYToThree } from './coord';
 
@@ -113,7 +113,9 @@ export class SnookerCameraDirector {
       const e = easeInOutCubic(p);
 
       // Compute final resting pose to land seamlessly on (D-zone placement if placing cue ball, else aim)
-      if (ctx.isPlacingCueBall) {
+      if (ctx.isPlacingCueBall && isEight) {
+        this.overhead(camera.aspect);
+      } else if (ctx.isPlacingCueBall) {
         physToThree({ x: BAULK_LINE_X - 1.12, y: 0, z: 1.18 }, this.desiredPos);
         physToThree({ x: BAULK_LINE_X + 0.28, y: 0, z: 0 }, this.desiredLook);
       } else {
@@ -131,12 +133,12 @@ export class SnookerCameraDirector {
         .addScaledVector(midArcPos, 2 * inv * e)
         .addScaledVector(this.desiredPos, e * e);
       this.currentLook.lerpVectors(startLook, this.desiredLook, easeOutCubic(p));
-      const targetFov = ctx.isPlacingCueBall ? 40 : 37;
+      const targetFov = ctx.isPlacingCueBall ? (isEight ? 38 : 40) : 37;
       this.currentFov = 44 + (targetFov - 44) * e;
 
       this.applyToCamera(camera);
       this.initialized = true;
-      this.lastLogicalMode = ctx.isPlacingCueBall ? 'ball_placement' : 'player_aim';
+      this.lastLogicalMode = ctx.isPlacingCueBall ? (isEight ? 'overhead' : 'ball_placement') : 'player_aim';
 
       if (p >= 1) {
         this.flyoverActive = false;
@@ -172,8 +174,7 @@ export class SnookerCameraDirector {
       physToThree(cuePos, this.desiredLook);
     } else if (logicalMode === 'overhead') {
       desiredFov = 38;
-      this.desiredPos.set(0, 4.38, 0.01);
-      this.desiredLook.set(0, 0, 0);
+      this.overhead(camera.aspect);
     } else if (logicalMode === 'ball_placement') {
       desiredFov = 40;
       physToThree({ x: BAULK_LINE_X - 1.12, y: 0, z: 1.18 }, this.desiredPos);
@@ -259,6 +260,12 @@ export class SnookerCameraDirector {
     this.applyToCamera(camera);
   }
 
+  private overhead(aspect: number): void {
+    const offset = isEight ? -0.115 : 0;
+    this.desiredPos.set(0, isEight ? Math.max(3.12, 4.65 / aspect) : 4.38, offset + 0.01);
+    this.desiredLook.set(0, 0, offset);
+  }
+
   private resolveLogicalMode(ctx: CameraContext): string {
     if (ctx.isSimulating) {
       return ctx.playerView === 'overhead' ? 'overhead' : 'shot_follow';
@@ -270,7 +277,7 @@ export class SnookerCameraDirector {
         : 'opponent_broadcast_side';
     }
     if (ctx.isPlacingCueBall) {
-      return ctx.playerView === 'overhead' ? 'overhead' : 'ball_placement';
+      return isEight || ctx.playerView === 'overhead' ? 'overhead' : 'ball_placement';
     }
     if (ctx.playerView === 'overhead') return 'overhead';
     if (ctx.playerView === 'orbit') return 'orbit';

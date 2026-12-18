@@ -1,14 +1,16 @@
 import './style.css';
-import { DEFAULT_CONCEDE_MARGIN, defaultSnookerAI, shouldAIConcede, type AIAction, type AIDifficulty } from './ai';
+import { isEight, TABLE, BALL_RADIUS, BAULK_LINE_X, D_RADIUS } from './render/tableProfile';
+import * as eight from './eight/rules';
+import { poolAI, poolPhysics } from './eight/ai';
+import { numberOf } from './eight/equipment';
+import { objective, remaining, groupName, breakDialog } from './eight/hud';
+import { DEFAULT_CONCEDE_MARGIN, defaultSnookerAI as snookerAI, shouldAIConcede, type AIAction, type AIDifficulty } from './ai';
 import { SnookerSoundEngine } from './audio/soundEngine';
 import { computeCueClearance } from './controls/cueClearance';
 import { CUE_SPEED_LIMIT, MouseStrokeController, type PowerGear } from './controls/strokeController';
 import {
   BALL_HEX_COLORS,
-  BALL_RADIUS,
-  BAULK_LINE_X,
   createPracticeDrill,
-  D_RADIUS,
   type PracticeDrillId,
 } from './core/constants';
 import type {
@@ -26,22 +28,29 @@ import {
   type OnlinePlayerSummary,
 } from './net/onlineClient';
 import type { LiveAimPayload } from './net/protocol';
-import { defaultPhysicsEngine } from './physics';
+import { defaultPhysicsEngine as snookerPhysics } from './physics';
 import {
   SnookerSceneManager,
   type AimAidLevel,
   type CameraMode,
 } from './render/sceneManager';
 import {
-  applyFoulDecision,
+  applyFoulDecision as snookerApplyFoulDecision,
   concedeFrame,
-  createNewFrame,
+  createNewFrame as snookerCreateNewFrame,
   declareFreeBall,
-  evaluateShot,
+  evaluateShot as snookerEvaluateShot,
   nominateColor,
-  placeCueBallInD,
+  placeCueBallInD as snookerPlaceCueBallInD,
 } from './rules/snookerRules';
 import type { ColorBall, FoulDetail, FoulReason, PlayerIndex, ShotEvaluation, SnookerMatchState } from './rules/types';
+
+const defaultPhysicsEngine = isEight ? poolPhysics : snookerPhysics;
+const defaultSnookerAI = isEight ? poolAI : snookerAI;
+const createNewFrame = isEight ? eight.newRack : snookerCreateNewFrame;
+const evaluateShot = isEight ? eight.judge : snookerEvaluateShot;
+const placeCueBallInD = isEight ? eight.place : snookerPlaceCueBallInD;
+const applyFoulDecision = isEight ? eight.decide : snookerApplyFoulDecision;
 
 type AppMode = 'ai' | 'local_1v1' | 'online_1v1' | 'practice';
 
@@ -57,6 +66,9 @@ const COLOR_LABELS: Record<BallColor, string> = {
 };
 
 const FOUL_LABELS: Record<FoulReason, string> = {
+  short_break: '不足四颗目标球碰库',
+  no_rail: '碰球后未进球也未碰库',
+  behind_string: '线后自由球违规',
   no_ball_hit: '白球未碰到目标球',
   wrong_ball_first: '先碰错球',
   wrong_ball_potted: '非目标球入袋',
@@ -218,12 +230,13 @@ class SnookerApp {
         this.sound.unlock();
         this.sceneMgr.skipIntroFlyover();
       },
+      BALL_RADIUS,
     );
 
     this.onlineClient = new SnookerOnlineClient({
       onStatusChange: (status, detail) => {
         this.onlineStatus = status;
-        this.onlineStatusDetail = detail ?? '';
+        this.onlineStatusDetail = detail?.replace(/[<>]/g, '') ?? '';
         if (this.appMode === 'online_1v1' && (!this.onlineRoomCode || status === 'error')) {
           this.renderOnlineLobbyModal();
         }
@@ -267,7 +280,10 @@ class SnookerApp {
         this.onlinePlayers = msg.players;
         const nowBoth = Boolean(msg.players[0] && msg.players[1]);
 
-        if (!this.isPlayingShot) {
+        if (this.isPlayingShot && this.onlinePendingAuthoritative) {
+          // A quicker peer can resolve a foul before our replay has ended.
+          this.onlinePendingAuthoritative.state = msg.matchState;
+        } else if (!this.isPlayingShot) {
           this.matchState = msg.matchState;
           this.balls = cloneBalls(msg.matchState.balls);
           this.sceneMgr.applyBallStates(this.balls);
@@ -284,7 +300,7 @@ class SnookerApp {
           this.showTurnBanner('好友已加入，开局！', `房间 ${msg.roomCode}`);
         } else if (
           nowBoth &&
-          prevPhase === 'awaiting_foul_decision' &&
+          (prevPhase === 'awaiting_foul_decision' || prevPhase === 'frame_over') &&
           this.matchState.phase !== 'awaiting_foul_decision' &&
           this.canLocalPlayerAct() &&
           this.matchState.cueBallInHand &&
@@ -336,18 +352,18 @@ class SnookerApp {
         this.onlineWaitingShotAck = false;
         this.showToast(`联机提示：${message}`);
         if (this.appMode === 'online_1v1' && !this.onlineRoomCode) {
-          this.onlineStatusDetail = message;
+          this.onlineStatusDetail = message.replace(/[<>]/g, '');
           this.renderOnlineLobbyModal();
         } else if (this.appMode === 'online_1v1' && !this.isPlayingShot) {
           this.strokeCtrl.setEnabled(this.canLocalPlayerAct());
         }
       },
-    });
+    }, isEight ? 'eight' : 'snooker');
 
     this.bindHud(root);
 
     // Auto-detect invite link (?room=XXXXXX) on startup!
-    const urlRoom = new URLSearchParams(window.location.search).get('room');
+    const urlRoom = new URLSearchParams(window.location.search).get('room')?.replace(/[^a-z0-9]/gi, '').slice(0, 8);
     if (urlRoom && urlRoom.trim().length >= 4) {
       this.switchMode('online_1v1', urlRoom.trim().toUpperCase());
     } else {
@@ -365,16 +381,13 @@ class SnookerApp {
       const pt = this.sceneMgr.screenToTableXY(e.clientX, e.clientY);
       if (!pt) return;
       this.placementPos = this.clampToBaulkD(pt);
-      this.placementValid = defaultPhysicsEngine.isValidDPosition(
-        this.placementPos,
-        this.matchState.balls,
-      );
+      this.placementValid = this.legalPosition(this.placementPos);
       const hintEl = document.querySelector('#placementHint') as HTMLElement | null;
       if (hintEl) {
         hintEl.style.color = this.placementValid ? '#4ade80' : '#fca5a5';
         hintEl.textContent = this.placementValid
-          ? '🎱 D区摆球：拖动选位 · 左键放置'
-          : '⚠ 与其他球重叠：请移至 D 区空位';
+          ? this.placementArea + '摆球 · 移动选位 · 左键放置'
+          : '⚠ 与其他球重叠：请选择空位';
       }
     });
 
@@ -486,10 +499,11 @@ class SnookerApp {
       <div id="viewport"></div>
       <div class="hud">
         <div class="panel top-left-bar">
+          <a class="btn lobby-back" href="./">‹ 大厅</a>
           <button id="btnModeAI" class="btn active">人机 1v1</button>
           <button id="btnModeLocal" class="btn">本地双人</button>
           <button id="btnModeOnline" class="btn">好友联机</button>
-          <button id="btnModePractice" class="btn">练球房</button>
+          <button id="btnModePractice" class="btn ${isEight ? 'hidden' : ''}">练球房</button>
           <span id="matchControls" style="display:flex;gap:6px;align-items:center">
             <select id="aiDiffSelect" class="select" title="AI 难度">
               <option value="amateur">AI: 业余</option>
@@ -536,7 +550,7 @@ class SnookerApp {
         </div>
 
         <div id="settingsDrawer" class="panel settings-drawer hidden">
-          <label class="setting-row" id="aiConcedeRow" title="轮到 AI 时，即使清台仍落后所选分数，AI 就会认输">
+          <label class="setting-row" id="aiConcedeRow" style="${isEight ? 'display:none' : ''}" title="轮到 AI 时，即使清台仍落后所选分数，AI 就会认输">
             <span>AI 自动认输</span>
             <select id="aiConcedeSelect" class="select">
               <option value="16">超分 16 分</option>
@@ -614,7 +628,7 @@ class SnookerApp {
           <div id="overlayLabel" class="tip-overlay-label">0.0, 0.0 mm · 松开左键确认</div>
         </div>
 
-        <div id="lockPrompt" class="lock-prompt">点击球台进入自由瞄准（按住左键选点 · 按住 Ctrl 出杆 · 空格俯视）</div>
+        <div id="lockPrompt" class="lock-prompt">点击球台进入自由瞄准（Shift 精瞄 · 左键选点 · Ctrl 出杆 · 空格俯视）</div>
 
         <!-- Whisper-thin stroke filament shown ONLY while holding Ctrl -->
         <div id="strokeFilament" class="stroke-filament">
@@ -866,7 +880,13 @@ class SnookerApp {
     if (mode === 'practice') {
       this.loadDrill(this.currentDrill);
     } else if (mode === 'online_1v1') {
-      this.balls = cloneBalls(createNewFrame(0).balls);
+      this.sound.cancelShot();
+      this.sceneMgr.clearPocketAnimations();
+      this.activeResult = null;
+      this.localEvaluation = null;
+      this.isPlayingShot = false;
+      this.matchState = createNewFrame(0);
+      this.balls = cloneBalls(this.matchState.balls);
       this.sceneMgr.syncBallsInitial(this.balls);
       this.strokeCtrl.setEnabled(false);
       this.strokeCtrl.releaseCursor();
@@ -932,7 +952,7 @@ class SnookerApp {
         ? `<p style="color:#7dd3fc">⏳ ${this.onlineStatusDetail || '正在连接联机房间服务...'}</p>`
         : this.onlineStatus === 'error'
           ? `<p style="color:#fca5a5">⚠ ${this.onlineStatusDetail}</p>`
-          : `<p>无需注册登录，创建房间后复制链接发给朋友就能实时 1v1 斯诺克。</p>`;
+          : `<p>无需注册登录，创建房间后复制链接发给朋友就能实时对战。</p>`;
 
     this.elModalCard.innerHTML = `
       <h2>🌐 好友在线 1v1 联机</h2>
@@ -1005,8 +1025,8 @@ class SnookerApp {
     }
     this.enterCueBallPlacement(false);
     this.showTurnBanner(
-      this.appMode === 'ai' ? '本局由你开球' : 'WPBSA 本地 1v1 开局',
-      '请移动鼠标选择 D 区开球位 · 左键放置 · 空格俯视全局',
+      this.appMode === 'ai' ? '本局由你开球' : isEight ? '中式八球 · 本地双人' : 'WPBSA 本地 1v1 开局',
+      '在' + this.placementArea + '选择开球位 · 左键放置 · 空格俯视全局',
     );
   }
 
@@ -1025,7 +1045,9 @@ class SnookerApp {
     if (!cue) return;
     const live = this.balls.filter((b) => b.status === 'on_table' && b.color !== 'cue');
     let candidates: BallState[] = [];
-    if (this.matchState.targetMode === 'red') {
+    if (isEight) {
+      candidates = eight.targets(this.matchState);
+    } else if (this.matchState.targetMode === 'red') {
       candidates = live.filter((b) => b.color === 'red');
     } else if (this.matchState.targetMode === 'color') {
       candidates = live.filter((b) => b.color !== 'red');
@@ -1095,7 +1117,7 @@ class SnookerApp {
 
   private beginAIShot(): void {
     this.strokeCtrl.setEnabled(false);
-    if (this.isAITurn() && shouldAIConcede(this.matchState, this.aiConcedeMargin)) {
+    if (!isEight && this.isAITurn() && shouldAIConcede(this.matchState, this.aiConcedeMargin)) {
       this.cancelAITurn();
       this.matchState = concedeFrame(this.matchState, 1);
       this.syncMatchHud();
@@ -1141,13 +1163,23 @@ class SnookerApp {
     );
   }
 
+  private legalPosition(pos: Vec2): boolean {
+    return isEight ? eight.validPlacement(this.matchState, pos) :
+      defaultPhysicsEngine.isValidDPosition(pos, this.matchState.balls);
+  }
+
+  private get placementArea(): string {
+    return isEight ? (this.matchState.pool?.hand === 'head' ? '开球线后' : '全台') : 'D 区';
+  }
+
   private ensureCueBallPlacedInD(): void {
+    if (isEight) return;
     if (!this.matchState.cueBallInHand) return;
     const cue = this.matchState.balls.find((b) => b.id === 'cue');
     if (
       cue &&
       cue.status === 'on_table' &&
-      defaultPhysicsEngine.isValidDPosition(cue.pos, this.matchState.balls)
+      this.legalPosition(cue.pos)
     ) {
       if (this.matchState.phase === 'ball_in_hand_d') {
         this.matchState = placeCueBallInD(this.matchState, { x: cue.pos.x, y: cue.pos.y });
@@ -1182,6 +1214,11 @@ class SnookerApp {
   }
 
   private clampToBaulkD(pos: Vec2): Vec2 {
+    if (isEight) {
+      const xMax = this.matchState.pool?.hand === 'head' ? BAULK_LINE_X - 0.0001 : TABLE.halfLength - BALL_RADIUS;
+      return {x: Math.max(-TABLE.halfLength + BALL_RADIUS, Math.min(xMax,pos.x)),
+        y: Math.max(-TABLE.halfWidth + BALL_RADIUS, Math.min(TABLE.halfWidth - BALL_RADIUS,pos.y))};
+    }
     const x = Math.min(BAULK_LINE_X, pos.x);
     let y = pos.y;
     const dx = x - BAULK_LINE_X;
@@ -1195,6 +1232,7 @@ class SnookerApp {
   }
 
   private findDefaultValidDPos(): Vec2 {
+    if (isEight) return eight.defaultPosition(this.matchState);
     const candidates: Vec2[] = [
       { x: BAULK_LINE_X - 0.14, y: -0.11 },
       { x: BAULK_LINE_X - 0.14, y: 0.11 },
@@ -1203,14 +1241,14 @@ class SnookerApp {
       { x: BAULK_LINE_X - 0.08, y: 0.18 },
     ];
     for (const c of candidates) {
-      if (defaultPhysicsEngine.isValidDPosition(c, this.matchState.balls)) {
+      if (this.legalPosition(c)) {
         return c;
       }
     }
     for (let r = 0.04; r <= D_RADIUS - 0.01; r += 0.03) {
       for (let a = Math.PI * 0.55; a <= Math.PI * 1.45; a += 0.25) {
         const pos = { x: BAULK_LINE_X + Math.cos(a) * r, y: Math.sin(a) * r };
-        if (defaultPhysicsEngine.isValidDPosition(pos, this.matchState.balls)) {
+        if (this.legalPosition(pos)) {
           return pos;
         }
       }
@@ -1231,30 +1269,27 @@ class SnookerApp {
     if (
       cue &&
       cue.status === 'on_table' &&
-      defaultPhysicsEngine.isValidDPosition(cue.pos, this.matchState.balls)
+      this.legalPosition(cue.pos)
     ) {
       this.placementPos = { x: cue.pos.x, y: cue.pos.y };
     } else {
       this.placementPos = this.findDefaultValidDPos();
     }
-    this.placementValid = defaultPhysicsEngine.isValidDPosition(
-      this.placementPos,
-      this.matchState.balls,
-    );
+    this.placementValid = this.legalPosition(this.placementPos);
     this.isPlacingCueBall = true;
     this.strokeCtrl.setEnabled(false);
     this.strokeCtrl.releaseCursor();
     this.syncMatchHud();
     if (showHint) {
-      this.showToast('拖动鼠标选择 D 区位置，按下左键放置母球');
+      this.showToast('移动鼠标在' + this.placementArea + '选位，按下左键放置母球');
     }
   }
 
   private confirmCueBallPlacement(): void {
     if (!this.isPlacingCueBall) return;
-    if (!defaultPhysicsEngine.isValidDPosition(this.placementPos, this.matchState.balls)) {
+    if (!this.legalPosition(this.placementPos)) {
       this.placementValid = false;
-      this.showToast('该位置与其他球重叠，请移到 D 区空位');
+      this.showToast('该位置与其他球重叠，请选择空位');
       return;
     }
     const next = placeCueBallInD(this.matchState, this.placementPos);
@@ -1270,7 +1305,7 @@ class SnookerApp {
       this.onlineClient.sendPlaceCueBall(this.placementPos);
     }
 
-    if (this.matchState.phase === 'break_off') {
+    if (this.matchState.phase === 'break_off' && !isEight) {
       this.strokeCtrl.setAimAngleImmediate(0);
     } else {
       this.autoPreAimAtTarget();
@@ -1299,13 +1334,14 @@ class SnookerApp {
     if (this.appMode === 'ai') return seat === 0 ? '你' : `AI (${DIFFICULTY_LABELS[this.aiDifficulty]})`;
     if (this.appMode === 'online_1v1') {
       const p = this.onlinePlayers[seat];
-      const base = p ? p.name : `等待中`;
+      const base = p ? p.name.replace(/[<>]/g, '') : `等待中`;
       return seat === this.onlineSeat ? `${base} (你)` : base;
     }
     return `P${seat + 1}`;
   }
 
   private getCurrentTargetDisplay(): { label: string; colorHex: number } {
+    if (isEight) return { label: objective(this.matchState), colorHex: 0xf4c26e };
     if (this.matchState.freeBallId) {
       const fb = this.matchState.balls.find((b) => b.id === this.matchState.freeBallId);
       if (fb) {
@@ -1344,8 +1380,17 @@ class SnookerApp {
     this.elP0Box.classList.toggle('active', st.activePlayer === 0 && st.phase !== 'frame_over');
     this.elP1Box.classList.toggle('active', st.activePlayer === 1 && st.phase !== 'frame_over');
 
+    if (st.pool) {
+      for (const seat of [0,1] as const) {
+        const label = seat === 0 ? this.elP0Name : this.elP1Name;
+        const score = seat === 0 ? this.elP0Score : this.elP1Score;
+        label.textContent += ' · ' + groupName(st,seat);
+        score.textContent = st.pool.groups[seat] ? String(7-st.scores[seat]) : '–';
+        score.title = '本组剩余球数';
+      }
+    }
     const target = this.getCurrentTargetDisplay();
-    this.elMatchMid.innerHTML = `
+    this.elMatchMid.innerHTML = st.pool ? `<span>${target.label}</span><span class="pool-strip">${remaining(st)}</span>` : `
       <span><i class="target-dot" style="background:${hexToCss(target.colorHex)}"></i>${target.label}</span>
       <span>单杆 <b>${st.currentBreak}</b></span>
       <span>余分 <b>${st.remainingPointsOnTable}</b></span>
@@ -1361,7 +1406,7 @@ class SnookerApp {
           : `👀 对手 (${this.getPlayerLabel(st.activePlayer)}) 瞄球中 · 按 V 切换观战机位`;
       subParts.push(`<span style="color:#38d9f5">${oppLabel}</span>`);
     } else {
-      if (touching.length > 0 && st.phase === 'playing') {
+      if (!isEight && touching.length > 0 && st.phase === 'playing') {
         subParts.push(
           `<span style="color:#fde047">⚠ 贴球 (${touching.map((t) => COLOR_LABELS[t.color]).join(',')})：请向远离方向击球</span>`,
         );
@@ -1370,7 +1415,7 @@ class SnookerApp {
       if (st.cueBallInHand && st.phase !== 'awaiting_foul_decision' && st.phase !== 'frame_over') {
         if (this.isPlacingCueBall) {
           subParts.push(
-            `<span id="placementHint" style="color:${this.placementValid ? '#4ade80' : '#fca5a5'}">${this.placementValid ? '🎱 D区摆球：拖动选位 · 左键放置' : '⚠ 与其他球重叠：请移至 D 区空位'}</span>`,
+            `<span id="placementHint" style="color:${this.placementValid ? '#4ade80' : '#fca5a5'}">${this.placementValid ? this.placementArea + '摆球 · 移动选位 · 左键放置' : '⚠ 与其他球重叠：请选择空位'}</span>`,
           );
         } else {
           subParts.push(
@@ -1464,7 +1509,7 @@ class SnookerApp {
       const benName = this.getPlayerLabel(f.beneficiary);
       const freeHint = st.freeBallAvailable ? '（已形成斯诺克，选自己打可声明自由球）' : '';
 
-      this.elModalCard.innerHTML = `
+      this.elModalCard.innerHTML = st.pool ? breakDialog(st) : `
         <h2>${f.isMiss ? '犯规并判未击中 (Foul & a Miss)' : '犯规判定 (Foul)'}</h2>
         <p>${offenderName} 犯规（${foulReasons(f)}），${benName} 获得 <b>+${f.penaltyPoints} 分</b>。<br/>请决定下一杆处理方式：${freeHint}</p>
         <div class="modal-actions">
@@ -1489,7 +1534,7 @@ class SnookerApp {
             this.balls = cloneBalls(this.matchState.balls);
             this.sceneMgr.applyBallStates(this.balls);
             this.syncMatchHud();
-            if (dec === 'reset_and_replay') {
+            if (!isEight && dec === 'reset_and_replay') {
               this.showToast('已复位至犯规前球位，请重打');
             }
             this.beginAIShot();
@@ -1505,7 +1550,7 @@ class SnookerApp {
               this.syncMatchHud();
               this.strokeCtrl.setEnabled(true);
             }
-            if (dec === 'reset_and_replay') {
+            if (!isEight && dec === 'reset_and_replay') {
               this.showToast('已复位至犯规前球位，请重打');
             }
           }
@@ -1521,7 +1566,7 @@ class SnookerApp {
       this.elModalCard.innerHTML = `
         <h2>🏆 ${winnerLabel}</h2>
         ${this.appMode === 'ai' && st.endReason === 'concession' && st.winner === 0 ? '<p>AI 已认输</p>' : ''}
-        <p>最终比分：<b>${p0L} ${st.scores[0]} : ${st.scores[1]} ${p1L}</b><br/>单局最高杆：${p0L} (${st.highestBreak[0]}) / ${p1L} (${st.highestBreak[1]})</p>
+        ${st.pool ? '<p>'+ (st.pool.ending ?? '认输结束') +'</p>' : `<p>最终比分：<b>${p0L} ${st.scores[0]} : ${st.scores[1]} ${p1L}</b><br/>单局最高杆：${p0L} (${st.highestBreak[0]}) / ${p1L} (${st.highestBreak[1]})</p>`}
         <div class="modal-actions">
           <button class="btn primary" id="btnRematch">再来一局</button>
         </div>
@@ -1622,7 +1667,7 @@ class SnookerApp {
   private handlePlayerShotSubmit(rawShot: ShotInput): void {
     if (!this.canLocalPlayerAct() || this.isPlacingCueBall) return;
     if (this.appMode === 'online_1v1') {
-      const clearance = computeCueClearance(this.balls, rawShot.aimAngle, rawShot.tipOffsetY);
+      const clearance = computeCueClearance(this.balls, rawShot.aimAngle, rawShot.tipOffsetY, TABLE);
       const shot: ShotInput = {
         ...rawShot,
         elevation: Math.max(rawShot.elevation, clearance.minElevation),
@@ -1644,7 +1689,7 @@ class SnookerApp {
 
     let shot = rawShot;
     if (this.appMode !== 'online_1v1') {
-      const clearance = computeCueClearance(this.balls, rawShot.aimAngle, rawShot.tipOffsetY);
+      const clearance = computeCueClearance(this.balls, rawShot.aimAngle, rawShot.tipOffsetY, TABLE);
       shot = { ...rawShot, elevation: Math.max(rawShot.elevation, clearance.minElevation) };
     }
 
@@ -1697,6 +1742,7 @@ class SnookerApp {
   }
 
   private foulMessage(foul: FoulDetail): string {
+    if (isEight) return '犯规 · ' + foulReasons(foul) + ' · ' + (this.matchState.pool?.choice ? '等待选择' : this.placementArea + '自由球');
     return `犯规：${foulReasons(foul)} · ${this.getPlayerLabel(foul.beneficiary)} +${foul.penaltyPoints} 分`;
   }
 
@@ -1706,7 +1752,7 @@ class SnookerApp {
     if (!this.isRemoteStriker(striker)) {
       const name = (id: string | null): string => {
         const ball = result.initialBalls.find(b => b.id === id);
-        return ball ? COLOR_LABELS[ball.color] : '无';
+        return ball ? (isEight && ball.id !== 'cue' ? numberOf(ball)+' 号' : COLOR_LABELS[ball.color]) : '无';
       };
       const pots = result.events.filter(e => e.type === 'ball_pocket').map(e => name(e.ballId));
       const label = this.appMode === 'local_1v1' ? this.getPlayerLabel(striker) : '你';
@@ -1964,7 +2010,7 @@ class SnookerApp {
                 const targetDisp = this.getCurrentTargetDisplay();
                 this.showTurnBanner(
                   this.appMode === 'ai' ? '轮到你击球' : `轮到 P${this.matchState.activePlayer + 1} 击球`,
-                  `${targetDisp.label} · 台面余分 ${this.matchState.remainingPointsOnTable}`,
+                  isEight ? targetDisp.label : `${targetDisp.label} · 台面余分 ${this.matchState.remainingPointsOnTable}`,
                 );
               }
               this.strokeCtrl.setEnabled(true);
@@ -2007,7 +2053,7 @@ class SnookerApp {
       : onlineRemoteActive
         ? this.remoteAim.tipOffsetY
         : this.strokeCtrl.tipOffsetY;
-    const clearance = computeCueClearance(this.balls, activeAngle, activeTipY);
+    const clearance = computeCueClearance(this.balls, activeAngle, activeTipY, TABLE);
     const effectiveElevation = Math.max(
       aiActive
         ? this.aiPendingAction!.shot.elevation

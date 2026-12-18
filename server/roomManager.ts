@@ -1,3 +1,5 @@
+import * as eight from '../src/eight/rules';
+import { poolPhysics } from '../src/eight/ai';
 import { BAULK_LINE_X, D_RADIUS } from '../src/core/constants';
 import type { IPhysicsEngine } from '../src/core/types';
 import type {
@@ -122,10 +124,10 @@ export class SnookerRoomManager {
         client.send({ type: 'pong', ts: msg.ts });
         return;
       case 'create_room':
-        this.handleCreateRoom(client, msg.playerName);
+        this.handleCreateRoom(client, msg.playerName, msg.game === 'eight');
         return;
       case 'join_room':
-        this.handleJoinRoom(client, msg.roomCode, msg.playerName, msg.reconnectToken);
+        this.handleJoinRoom(client, msg.roomCode, msg.playerName, msg.game === 'eight', msg.reconnectToken);
         return;
       case 'aim_update':
         this.handleAimUpdate(client, msg);
@@ -160,7 +162,7 @@ export class SnookerRoomManager {
     }
   }
 
-  private handleCreateRoom(client: ClientTransport, playerName: string): void {
+  private handleCreateRoom(client: ClientTransport, playerName: string, pool: boolean): void {
     this.handleDisconnect(client.id);
 
     let code = generateRoomCode();
@@ -179,7 +181,7 @@ export class SnookerRoomManager {
     const room: RoomState = {
       code,
       players: [host, null],
-      matchState: createNewFrame(0),
+      matchState: pool ? eight.newRack() : createNewFrame(0),
       shotSeq: 0,
       nextFrameStarter: 1,
       lastActivityAt: Date.now(),
@@ -202,11 +204,16 @@ export class SnookerRoomManager {
     client: ClientTransport,
     rawCode: string,
     playerName: string,
+    pool: boolean,
     reconnectToken?: string,
   ): void {
     this.handleDisconnect(client.id);
     const code = rawCode.trim().toUpperCase();
     const room = this.rooms.get(code);
+    if (room && !!room.matchState.pool !== pool) {
+      client.send({ type: 'error', code: 'INVALID_ACTION', message: '球种不匹配，请使用房主分享的链接进入' });
+      return;
+    }
     if (!room) {
       client.send({
         type: 'error',
@@ -336,7 +343,7 @@ export class SnookerRoomManager {
       client.send({ type: 'error', code: 'NOT_YOUR_TURN', message: '现在不是你的回合' });
       return;
     }
-    const next = placeCueBallInD(room.matchState, pos);
+    const next = (room.matchState.pool ? eight.place : placeCueBallInD)(room.matchState, pos);
     if (next !== room.matchState) {
       room.matchState = next;
       this.broadcastRoomUpdated(room);
@@ -354,6 +361,7 @@ export class SnookerRoomManager {
       client.send({ type: 'error', code: 'NOT_YOUR_TURN', message: '现在不是你的回合' });
       return;
     }
+    if (room.matchState.pool) return;
     const next = nominateColor(room.matchState, color);
     if (next !== room.matchState) {
       room.matchState = next;
@@ -369,6 +377,7 @@ export class SnookerRoomManager {
       client.send({ type: 'error', code: 'NOT_YOUR_TURN', message: '现在不是你的回合' });
       return;
     }
+    if (room.matchState.pool) return;
     const next = declareFreeBall(room.matchState, ballId);
     if (next !== room.matchState) {
       room.matchState = next;
@@ -415,8 +424,8 @@ export class SnookerRoomManager {
     // Ensure cue ball is legally placed in D before evaluating
     this.ensureValidDPlacement(room);
 
-    const simResult = this.physics.simulateShot(room.matchState.balls, shot);
-    const evalRes = evaluateShot(room.matchState, simResult);
+    const simResult = (st.pool ? poolPhysics : this.physics).simulateShot(room.matchState.balls, shot);
+    const evalRes = (st.pool ? eight.judge : evaluateShot)(room.matchState, simResult);
     room.matchState = evalRes.nextState;
     if (
       room.matchState.phase !== 'awaiting_foul_decision' &&
@@ -465,7 +474,7 @@ export class SnookerRoomManager {
       return;
     }
 
-    const next = applyFoulDecision(room.matchState, decision);
+    const next = (room.matchState.pool ? eight.decide : applyFoulDecision)(room.matchState, decision);
     if (next === room.matchState) {
       client.send({
         type: 'error',
@@ -483,7 +492,7 @@ export class SnookerRoomManager {
         : decision === 'force_opponent_play'
           ? '对手选择：让犯规方原地继续打'
           : '对手选择：自己继续击球';
-    this.broadcastRoomUpdated(room, label);
+    this.broadcastRoomUpdated(room, next.pool ? (next.phase === 'break_off' ? '重新开球' : '继续击球') : label);
   }
 
   private handleConcede(client: ClientTransport): void {
@@ -510,14 +519,14 @@ export class SnookerRoomManager {
     }
     const starter = room.nextFrameStarter;
     room.nextFrameStarter = starter === 0 ? 1 : 0;
-    room.matchState = createNewFrame(starter);
+    room.matchState = room.matchState.pool ? eight.newRack(starter) : createNewFrame(starter);
     room.shotSeq = 0;
     const starterName = room.players[starter]?.name ?? `P${starter + 1}`;
     this.broadcastRoomUpdated(room, `新开一局！由 ${starterName} 开球`);
   }
 
   private ensureValidDPlacement(room: RoomState): void {
-    if (!room.matchState.cueBallInHand) return;
+    if (room.matchState.pool || !room.matchState.cueBallInHand) return;
     const cue = room.matchState.balls.find((b) => b.id === 'cue');
     if (
       cue &&

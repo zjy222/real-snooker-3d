@@ -1,6 +1,15 @@
 import { BALL_RADIUS, DEFAULT_CUE_MASS } from '../core/constants';
 import type { ShotInput } from '../core/types';
 
+const DEG = Math.PI / 180;
+// A single slow report stays precise regardless of mouse polling rate.
+// A fast sweep retains the turn range of the original control.
+export function yawDelta(dx: number, shift: boolean, travelPerMs: number): number {
+  const ramp = Math.min(1, Math.max(0, (travelPerMs - 0.15) / 1.12));
+  const gain = shift ? 0.001 : 0.004 + 0.115 * ramp * ramp * (3 - 2 * ramp);
+  return dx * gain * DEG;
+}
+
 export type PowerGear = 'soft' | 'normal' | 'power';
 
 export interface StrokeReadout {
@@ -118,6 +127,8 @@ export class MouseStrokeController {
   private cueLateralOffset = 0;
   private samples: MotionSample[] = [];
   private lastMouseX: number | null = null;
+  private lastAimTime = 0;
+  private recentYaw = 0;
   private lastMouseY: number | null = null;
 
   private liveSpeedMs = 0;
@@ -137,6 +148,7 @@ export class MouseStrokeController {
     onOrbitDrag?: (dx: number, dy: number) => void,
     onOrbitZoom?: (delta: number) => void,
     onUserGesture?: () => void,
+    private readonly radius = BALL_RADIUS,
   ) {
     this.canvas = canvas;
     this.onFireShot = onFireShot;
@@ -161,7 +173,7 @@ export class MouseStrokeController {
       this.liveSpeedMs = 0;
     }
     if (this.enabled && !this.isStroking && !this.isSelectingTip) {
-      const keyRate = this.isShiftDown ? 0.012 : 0.09; // rad/s (Shift = 0.69 deg/s ultra-fine!)
+      const keyRate = this.isShiftDown ? DEG * 0.06 : 0.06;
       if (this.keysHeld.has('a') || this.keysHeld.has('ArrowLeft')) {
         this.targetAimAngle += keyRate * dt;
       }
@@ -176,8 +188,7 @@ export class MouseStrokeController {
       }
     }
 
-    // Ultra-tight exponential sub-pixel smoothing (tau ~ 16ms): kills discrete 1px stepping with zero sluggishness
-    const smooth = 1 - Math.exp(-Math.min(0.05, dt) * 62);
+    const smooth = 1 - Math.exp(-Math.min(0.05, dt) * (this.isShiftDown ? 34 : 48));
     this.aimAngle += (this.targetAimAngle - this.aimAngle) * smooth;
     this.aimPitch += (this.targetAimPitch - this.aimPitch) * smooth;
   }
@@ -216,16 +227,16 @@ export class MouseStrokeController {
     const clamped = r > 0.85 ? 0.85 / r : 1;
     const physNx = nx * clamped;
     const physNy = ny * clamped;
-    this.tipOffsetX = physNx * BALL_RADIUS;
-    this.tipOffsetY = physNy * BALL_RADIUS;
+    this.tipOffsetX = physNx * this.radius;
+    this.tipOffsetY = physNy * this.radius;
     this.rawTipNx = this.invertCurveHorizontal(physNx);
     this.rawTipNy = physNy;
   }
 
   getTipNormalized(): { nx: number; ny: number } {
     return {
-      nx: this.tipOffsetX / BALL_RADIUS,
-      ny: this.tipOffsetY / BALL_RADIUS,
+      nx: this.tipOffsetX / this.radius,
+      ny: this.tipOffsetY / this.radius,
     };
   }
 
@@ -331,17 +342,15 @@ export class MouseStrokeController {
       } else if (this.isSelectingTip) {
         this.handleTipSelectMove(dx, dy);
       } else if (this.isPointerLocked) {
-        // Velocity-adaptive sub-millimeter aiming:
-        // Slow 1-2px mouse movement -> 0.00024 rad/px (~0.5 mm at 2.5m, effortless long-pot precision!)
-        // Fast sweeping mouse movement -> smoothly ramps up to ~0.0020 rad/px for snappy 360° turns
-        // Shift held -> Sniper mode (0.00007 rad/px = 0.17 mm at 2.5m!)
         this.onOrbitDrag?.(dx, dy);
-        const absDx = Math.abs(dx);
-        const adaptiveYaw = this.isShiftDown
-          ? 0.00007
-          : 0.00024 + Math.min(0.0018, Math.pow(absDx, 1.15) * 0.00018);
         const pitchSens = this.isShiftDown ? 0.00035 : 0.0018;
-        this.targetAimAngle -= dx * adaptiveYaw;
+        // A short time-weighted history makes fast turns work even when
+        // high-polling mice deliver only one count per event.
+        const elapsed = Math.max(0, e.timeStamp - this.lastAimTime);
+        const decay = Math.exp(-elapsed / 12);
+        this.recentYaw = this.recentYaw * decay + dx * (elapsed ? (1 - decay) / Math.min(32, elapsed) : 1 / 12);
+        this.targetAimAngle -= yawDelta(dx, this.isShiftDown, Math.abs(this.recentYaw));
+        this.lastAimTime = e.timeStamp;
         this.targetAimPitch = Math.max(0.05, Math.min(1.25, this.targetAimPitch + dy * pitchSens));
       }
     });
@@ -412,6 +421,7 @@ export class MouseStrokeController {
   }
 
   private beginStroke(): void {
+    this.targetAimAngle = this.aimAngle; // Lock the displayed line during delivery.
     this.isStroking = true;
     this.cuePullback = 0.025;
     this.maxBackswingInStroke = 0.025;
