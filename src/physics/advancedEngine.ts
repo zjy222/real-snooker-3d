@@ -255,7 +255,10 @@ function prepareMotion(body: Body, config: PhysicsConfig, table: TableGeometry):
   const slipSq = slipX * slipX + slipY * slipY;
   if (slipSq > SPEED_EPS * SPEED_EPS) {
     const slip = Math.sqrt(slipSq);
-    const friction = config.muSlide * config.gravity;
+    // Cloth friction follows slip at the contact patch, not centre speed.
+    // Cap the increase at 5% even on a hard stun or a reversing rail contact.
+    const fastSlip = Math.max(0, slip - 1);
+    const friction = config.muSlide * config.gravity * (1 + 0.05 * fastSlip / (fastSlip + 1.5));
     body.ax = -friction * (slipX / slip);
     body.ay = -friction * (slipY / slip);
     body.wxRate = 2.5 * body.ay / radius;
@@ -277,7 +280,11 @@ function prepareMotion(body: Body, config: PhysicsConfig, table: TableGeometry):
   const speed = Math.sqrt(speedSq);
   const ux = v.x / speed;
   const uy = v.y / speed;
-  let drag = Math.max(0, config.muRoll - config.napBias * ux) * config.gravity;
+  // Preserve the slow roll and the final drift. At pace the directional
+  // difference fades towards the same rolling resistance in either direction.
+  const fastRoll = Math.max(0, speed - 0.8);
+  const nap = config.napBias / (1 + fastRoll * fastRoll);
+  let drag = Math.max(0, config.muRoll - nap * ux) * config.gravity;
   let seatStep = Infinity;
   if (body.seated && config.muRoll > 0) {
     const distance = Math.hypot(ball.pos.x - body.restX, ball.pos.y - body.restY);
@@ -488,6 +495,19 @@ function findHits(bodies: readonly Body[], moving: readonly Body[], rails: reado
   return first;
 }
 
+function cushionRestitution(base: number, normal: number, tangent: number): number {
+  // Effective rubber loss, separate from the subsequent cloth slide. Leave
+  // square and slow hits unchanged. At oblique incidence the tangential
+  // impulse also dissipates energy, so soften the high-speed loss gradually.
+  const floor = Math.min(0.48, base);
+  const square = Math.max(floor, base - 0.048 * normal);
+  if (normal <= 1.35) return square;
+  const cross = tangent * tangent;
+  const oblique = cross / (cross + 0.16 * normal * normal);
+  const limited = 1.35 + 0.5 * Math.tanh((normal - 1.35) / 0.5);
+  return square + oblique * (Math.max(floor, base - 0.048 * limited) - square);
+}
+
 function contactFor(hit: SolidHit, table: TableGeometry, config: PhysicsConfig): Contact | null {
   const a = hit.a.ball;
   const radius = table.ballRadius;
@@ -541,10 +561,11 @@ function contactFor(hit: SolidHit, table: TableGeometry, config: PhysicsConfig):
   const vy = a.vel.y - bv.y;
   const closing = vx * nx + vy * ny + (a.vel.z - bv.z) * nz;
   const speed = Math.max(0, closing);
+  const vt = vx * tx + vy * ty;
   const e = hit.kind === 'pair' ? config.eBallBall : hit.kind === 'cushion'
-    ? Math.max(Math.min(0.48, config.eCushion), config.eCushion - 0.048 * speed)
+    ? cushionRestitution(config.eCushion, speed, vt)
     : Math.max(Math.min(0.45, config.eJaw), config.eJaw - 0.04 * speed);
-  const slip = vx * tx + vy * ty + radius * horizontal * (a.omega.z + (b?.ball.omega.z ?? 0)) +
+  const slip = vt + radius * horizontal * (a.omega.z + (b?.ball.omega.z ?? 0)) +
     radius * nz * (-ty * (a.omega.x + (b?.ball.omega.x ?? 0)) + tx * (a.omega.y + (b?.ball.omega.y ?? 0)));
   // Slip speed makes ball-ball throw strongest on slow cuts. On cushions/jaws, signed
   // Running vs Check Side friction differentiates easing from checking without a dead zone.
@@ -552,7 +573,6 @@ function contactFor(hit: SolidHit, table: TableGeometry, config: PhysicsConfig):
   if (hit.kind === 'pair') {
     mu = config.muBallBall * (0.36 + 1.12 / (1 + Math.abs(slip) / 0.40 + speed / 2.4));
   } else {
-    const vt = vx * tx + vy * ty;
     const vSpin = radius * horizontal * a.omega.z;
     const spinSpeed = Math.abs(vSpin);
     const spinRatio = spinSpeed / (speed + 0.35);
@@ -564,8 +584,10 @@ function contactFor(hit: SolidHit, table: TableGeometry, config: PhysicsConfig):
     } else if (vt * vSpin < -1e-6) {
       if (slip * vSpin <= 0) {
         // Light/medium Running Side (顺塞): spin cancels rail slip -> reduced cushion drag
-        const cancelFrac = Math.min(1, spinSpeed / (Math.abs(vt) + 0.15));
-        muAngled = config.muCushion * (1 - 0.65 * cancelFrac);
+        const cancelFrac = spinSpeed / (Math.abs(vt) + 0.15);
+        // As running side approaches rolling contact, less of the normal
+        // impulse is needed to take up slip. The solver still caps at no slip.
+        muAngled = config.muCushion * (1 - 0.82 * cancelFrac);
       } else {
         // Heavy Running Side driving forward along rail -> grips and widens cleanly
         muAngled = config.muCushion + 0.22 * Math.tanh(Math.max(0, spinRatio - 0.15) * 0.95);

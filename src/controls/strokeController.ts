@@ -67,10 +67,17 @@ export function mapStrokeSpeedToCueSpeed(
   maxBackswing: number,
 ): number {
   const speed = Math.max(0, pxPerMs * powerSensitivity);
-  const response = Math.tanh((0.70 * speed + 0.94 * speed * speed) / CUE_SPEED_LIMIT.normal);
-  // v² <= 2as. A short jab cannot deliver full power, and a long backswing
-  // alone adds no energy to a slow delivery. 30 m/s² is a gameplay calibration.
-  const reachable = Math.sqrt(60 * Math.max(0, maxBackswing));
+  // Give slow deliveries more mouse travel. Only a sustained, long delivery
+  // in power gear gets the steeper upper range; sensitivity never raises a cap.
+  const drive = powerGear === 'power'
+    ? Math.min(1, Math.max(0, (maxBackswing - 0.18) / 0.12)) *
+      Math.min(1, Math.max(0, (speed - 1.10) / 0.65))
+    : 0;
+  const response = Math.tanh((0.65 * speed + (0.90 + 0.21 * drive) * speed * speed) / CUE_SPEED_LIMIT.normal);
+  // v² <= 2as. Limit a short jab even when a high-DPI mouse saturates.
+  // Effective acceleration ramps from 27 to 30 m/s² over a longer backswing.
+  const extension = Math.min(1, Math.max(0, (maxBackswing - 0.12) / 0.15));
+  const reachable = Math.sqrt((54 + 6 * extension) * Math.max(0, maxBackswing));
   return Math.min(reachable, CUE_SPEED_LIMIT[powerGear] * response);
 }
 

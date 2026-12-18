@@ -8,6 +8,7 @@ import {
 import {
   BALL_POINTS,
   BALL_RADIUS,
+  BAULK_LINE_X,
   createStandardRack,
   DEFAULT_CUE_MASS,
   HALF_LENGTH,
@@ -111,6 +112,50 @@ describe('Slow pots through to the referee', () => {
 });
 
 describe('Delivery and cloth response', () => {
+  it('never boosts a normal or soft delivery relative to the previous controls', () => {
+    for (const gear of ['soft', 'normal'] as const) {
+      for (const pull of [0.04, 0.16, 0.3, 0.42]) {
+        let previous = 0;
+        for (let i = 0; i <= 80; i++) {
+          const speed = i / 20;
+          const oldResponse = Math.tanh((0.70 * speed + 0.94 * speed * speed) / 3.4);
+          const oldLimit = Math.min(Math.sqrt(60 * pull), (gear === 'soft' ? 1.65 : 3.4) * oldResponse);
+          const delivered = mapStrokeSpeedToCueSpeed(speed, gear, 1, pull);
+          expect(delivered).toBeGreaterThanOrEqual(previous);
+          expect(delivered).toBeLessThanOrEqual(oldLimit);
+          previous = delivered;
+        }
+      }
+    }
+  });
+
+  it('requires both a long backswing and a fast delivery for extra power gear response', () => {
+    const power = (speed: number, pull: number) => mapStrokeSpeedToCueSpeed(speed, 'power', 1.3, pull);
+    expect(power(0.5, 0.32)).toBe(power(0.5, 0.12));
+    expect(power(1.3, 0.16)).toBeLessThan(3);
+    expect(power(1.3, 0.32)).toBeGreaterThan(4);
+    expect(power(1.3, 0.32)).toBeLessThan(4.3);
+  });
+
+  it('allows a two-cushion return with normal gear while retaining sensitivity to red thickness', () => {
+    const balls = createStandardRack();
+    const cue = balls[0].pos;
+    const corner = balls.find(b => b.id === 'red_11')!.pos;
+    const dx = corner.x - cue.x;
+    const dy = corner.y - cue.y;
+    const deliver = (edge: number) => defaultPhysicsEngine.simulateShot(balls, makeShot({
+      cueSpeed: mapStrokeSpeedToCueSpeed(1.5, 'normal', 1.3, 0.30),
+      aimAngle: Math.atan2(dy, dx) - Math.asin(edge * 2 * BALL_RADIUS / Math.hypot(dx, dy)),
+      tipOffsetX: -0.12 * BALL_RADIUS, tipOffsetY: 0.35 * BALL_RADIUS, elevation: 0.028,
+    }));
+    const thin = deliver(0.86);
+    expect(thin.telemetry.firstHitBallId).toBe('red_11');
+    expect(thin.events.filter(e => e.type === 'ball_cushion' && e.ballId === 'cue')).toHaveLength(2);
+    expect(thin.finalBalls[0].status).toBe('on_table');
+    expect(thin.finalBalls[0].pos.x).toBeLessThan(BAULK_LINE_X - 0.20);
+    expect(deliver(0.76).finalBalls[0].pos.x).toBeGreaterThan(BAULK_LINE_X);
+  });
+
   it('measures the final delivery independently of an early surge or mouse report rate', () => {
     for (const dt of [2, 8, 16, 24]) {
       const samples = [{ t: 0, dy: -100, dx: 50 }];
@@ -320,6 +365,29 @@ describe('Snooker Physics Acceptance Criteria (SPEC v0.1)', () => {
 
 describe('Sprint 2 continuous physics', () => {
   const losslessCloth = { muSlide: 0, muRoll: 0, napBias: 0, spinDecayZ: 0 };
+
+  it('keeps square returns unchanged and redistributes side spin without adding rail energy', () => {
+    const engine = new AdvancedPhysicsEngine({ ...losslessCloth, maxSimTime: 0.08 });
+    const energy = (b: BallState) => b.vel.x ** 2 + b.vel.y ** 2 +
+      0.4 * BALL_RADIUS ** 2 * (b.omega.x ** 2 + b.omega.y ** 2 + b.omega.z ** 2);
+    const rebound = (normal: number, tangent: number, side: number) => {
+      const object = ball('red_1', 'red', HALF_LENGTH - BALL_RADIUS - 0.04, 0);
+      object.vel.x = normal;
+      object.vel.y = tangent;
+      object.omega.z = side / BALL_RADIUS;
+      const result = engine.simulateShot([ball('cue', 'cue', 0, 0), object], makeShot({ cueSpeed: 0 }));
+      const after = result.finalBalls[1];
+      expect(result.events.filter(e => e.type === 'ball_cushion')).toHaveLength(1);
+      expect(energy(after)).toBeLessThanOrEqual(energy(object) + 1e-9);
+      return after.vel;
+    };
+    expect(rebound(3, 0, 0).x).toBeCloseTo(-3 * 0.48, 6);
+    expect(rebound(1, 1, 0).x).toBeCloseTo(-(0.62 - 0.048), 6);
+    const plain = rebound(3, 3, 0);
+    expect(plain.x).toBeLessThan(-1.5);
+    expect(rebound(3, 3, -1.2).y).toBeGreaterThan(plain.y);
+    expect(rebound(3, 3, 1.2).y).toBeLessThan(plain.y);
+  });
 
   it('breaks a dense mirrored rack symmetrically, independently of ball order', () => {
     const rack = createStandardRack();
