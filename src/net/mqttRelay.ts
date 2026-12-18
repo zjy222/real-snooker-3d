@@ -132,7 +132,7 @@ export class MqttPacketStreamParser {
       if (packetType === 2 && body.length >= 2) {
         packets.push({ type: 'connack', returnCode: body[1] });
       } else if (packetType === 9 && body.length >= 2) {
-        packets.push({ type: 'suback', packetId: (body[0] << 8) | body[1] });
+        packets.push({ type: 'suback', packetId: (body[0] << 8) | body[1], returnCode: body[2] });
       } else if (packetType === 13) {
         packets.push({ type: 'pingresp' });
       } else if (packetType === 3 && body.length >= 2) {
@@ -240,7 +240,7 @@ export class MqttWssClient {
               const res = this.subackResolvers.get(pkt.packetId);
               if (res) {
                 this.subackResolvers.delete(pkt.packetId);
-                res();
+                res(pkt.returnCode === 0 ? undefined : new Error('MQTT subscription refused'));
               }
             } else if (pkt.type === 'publish' && pkt.topic !== undefined) {
               for (const handler of this.messageHandlers) {

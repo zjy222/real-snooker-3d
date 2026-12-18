@@ -60,6 +60,10 @@ describe('Authoritative 1v1 Online Snooker RoomManager (Sprint 4)', () => {
     expect(friend.lastOf('error')?.code).toBe('INVALID_ACTION');
     mgr.handleMessage(friend, { ...join, game: 'eight' });
     expect(friend.lastOf('room_joined')?.matchState.pool?.hand).toBe('head');
+    const token = friend.lastOf('room_joined')!.reconnectToken;
+    mgr.handleMessage(friend, { ...join, game: 'eight' });
+    expect(friend.inbox.filter(msg => msg.type === 'room_joined')).toHaveLength(2);
+    expect(friend.lastOf('room_joined')!.reconnectToken).toBe(token);
     mgr.handleMessage(host, { type: 'place_cue_ball', pos: { x: -1, y: 0 } });
     mgr.handleMessage(host, { type: 'submit_shot', shot: makeShot({ cueSpeed: .1 }) });
     const state = host.lastOf('shot_committed')!.authoritativeState;
@@ -255,6 +259,7 @@ describe('Zero-Server MQTT-over-WSS Packet Codec & Streaming Parser', () => {
   it('2. reassembles fragmented frames and splits coalesced multi-packet frames', () => {
     const parser = new MqttPacketStreamParser();
     const connack = new Uint8Array([0x20, 0x02, 0x00, 0x00]);
+    expect(new MqttPacketStreamParser().push(new Uint8Array([0x90, 3, 0, 1, 128]))[0].returnCode).toBe(128);
     const suback = new Uint8Array([0x90, 0x03, 0x00, 0x01, 0x00]);
     const pub = buildPublishPacket('realsnooker3d/v1/room/XYZ999/c2h/g1', '{"type":"ping","ts":42}');
     const connectPkt = buildConnectPacket('test_client');

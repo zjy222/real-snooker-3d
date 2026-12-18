@@ -207,7 +207,6 @@ export class SnookerRoomManager {
     pool: boolean,
     reconnectToken?: string,
   ): void {
-    this.handleDisconnect(client.id);
     const code = rawCode.trim().toUpperCase();
     const room = this.rooms.get(code);
     if (room && !!room.matchState.pool !== pool) {
@@ -224,6 +223,22 @@ export class SnookerRoomManager {
     }
 
     room.lastActivityAt = Date.now();
+
+    // A lost join acknowledgement can cause a retry on a second relay.
+    // Acknowledge the same transport without dropping its assigned seat.
+    const current = this.clientToSeat.get(client.id);
+    if (current?.roomCode === code) {
+      const session = room.players[current.seat];
+      if (session?.client === client) {
+        client.send({
+          type: 'room_joined', roomCode: code, seat: current.seat,
+          reconnectToken: session.reconnectToken, players: this.summarizePlayers(room),
+          matchState: room.matchState,
+        });
+        return;
+      }
+    }
+    this.handleDisconnect(client.id);
 
     // 1. Check reconnect token match first (seamless page-refresh recovery!)
     if (reconnectToken) {

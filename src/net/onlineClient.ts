@@ -84,6 +84,7 @@ export function resolveWebSocketUrl(): string | null {
  */
 export class SnookerOnlineClient {
   private ws: WebSocket | null = null;
+  private hostRelays = new Set<MqttWssClient>();
   private relayClient: MqttWssClient | null = null;
   private relayRoomCode: string | null = null;
   private relayGuestId: string | null = null;
@@ -104,6 +105,7 @@ export class SnookerOnlineClient {
   private roomCode: string | null = null;
   private seat: PlayerIndex | null = null;
   private lastAimSentMs = 0;
+  private lastAim: LiveAimPayload | null = null;
   private pingTimer = 0;
   private timers = new Set<number>();
   private sessionSeq = 0;
@@ -182,6 +184,9 @@ export class SnookerOnlineClient {
     }
     this.relayRoomCode = null;
     this.relayGuestId = null;
+    for (const relay of this.hostRelays) relay.close();
+    this.hostRelays.clear();
+    this.lastAim = null;
     this.relayTransports.clear();
     this.relayHostReplyReady = false;
 
@@ -222,7 +227,15 @@ export class SnookerOnlineClient {
 
   sendAimUpdate(payload: LiveAimPayload): void {
     const now = performance.now();
-    if (now - this.lastAimSentMs < 65) return;
+    const relay = this.mode === 'relay_host' || this.mode === 'relay_guest';
+    const elapsed = now - this.lastAimSentMs;
+    if (elapsed < (relay ? 105 : 65)) return;
+    // Leave capacity for rulings on shared brokers, especially while stationary.
+    const prev = this.lastAim;
+    if (relay && prev && elapsed < 1000 && payload.aimAngle === prev.aimAngle &&
+        payload.elevation === prev.elevation && payload.tipOffsetX === prev.tipOffsetX &&
+        payload.tipOffsetY === prev.tipOffsetY && payload.cuePullback === prev.cuePullback) return;
+    this.lastAim = { ...payload };
     this.lastAimSentMs = now;
     this.send({ type: 'aim_update', ...payload });
   }
@@ -369,14 +382,11 @@ export class SnookerOnlineClient {
     this.relayRoomCode = roomCode;
     const c2hPrefix = `${RELAY_TOPIC_PREFIX}/${roomCode}/c2h/`;
 
-    for (let idx = 0; idx < RELAY_BROKERS.length; idx++) {
-      if (seq !== this.sessionSeq) return;
-      const brokerUrl = RELAY_BROKERS[idx];
-      this.setStatus(
-        'connecting',
-        idx === 0 ? '正在连接免服务器云中继创建房间...' : '正在切换备用云中继创建房间...',
-      );
-
+    // Host and guest may reach different brokers. Listen on both and only
+    // send a reply on the route the guest actually used.
+    let ready = false;
+    const routes = new Map<string, MqttWssClient>();
+    await Promise.all(RELAY_BROKERS.map(async (brokerUrl) => {
       const client = new MqttWssClient();
       const hostMqttId = `snk_h_${roomCode}_${Math.random().toString(36).slice(2, 8)}`;
 
@@ -392,7 +402,7 @@ export class SnookerOnlineClient {
           return;
         }
 
-        this.relayClient = client;
+        this.hostRelays.add(client);
 
         client.onMessage((topic, payload) => {
           if (seq !== this.sessionSeq || !topic.startsWith(c2hPrefix)) return;
@@ -404,15 +414,18 @@ export class SnookerOnlineClient {
             if (parsed.type === '__bye__') {
               mgr.handleDisconnect(guestId);
               this.relayTransports.delete(guestId);
+              routes.delete(guestId);
               return;
             }
 
+            if (parsed.type === 'join_room') routes.set(guestId, client);
+            if (routes.get(guestId) !== client) return;
             let remoteTransport = this.relayTransports.get(guestId);
             if (!remoteTransport) {
               remoteTransport = {
                 id: guestId,
                 send: (msg: ServerMessage) => {
-                  client.publish(
+                  routes.get(guestId)?.publish(
                     `${RELAY_TOPIC_PREFIX}/${roomCode}/h2c/${guestId}`,
                     JSON.stringify(msg),
                   );
@@ -428,18 +441,21 @@ export class SnookerOnlineClient {
 
         client.onClose(() => {
           if (seq !== this.sessionSeq || this.mode !== 'relay_host') return;
-          this.setStatus('error', '云中继连接已断开，请重新创建房间');
+          this.hostRelays.delete(client);
+          if (!this.hostRelays.size || [...routes.values()].includes(client)) this.setStatus('error', '云中继连接已断开，请重新创建房间');
         });
 
-        this.setStatus('connected');
-        this.handleMessage(joinedSnapshot);
-        return;
+        if (!ready) {
+          ready = true;
+          this.setStatus('connected');
+          this.handleMessage(joinedSnapshot);
+        }
       } catch {
         client.close();
       }
-    }
+    }));
 
-    if (seq !== this.sessionSeq) return;
+    if (seq !== this.sessionSeq || ready) return;
     // All WSS relay brokers failed -> fall back cleanly to PeerJS P2P
     this.startP2PHost(playerName);
   }
