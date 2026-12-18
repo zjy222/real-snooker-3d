@@ -1,0 +1,180 @@
+.coach {
+  position: absolute;
+  left: var(--edge);
+  top: calc(var(--edge) + 55px);
+  width: min(292px, 94vw);
+  max-height: calc(100dvh - 95px);
+  overflow: auto;
+  scrollbar-width: thin;
+  padding: 14px 16px 16px;
+  border-color: #c3a47351;
+  background: linear-gradient(135deg, #1b3330e8, #081516f5 65%);
+  color: #f7f2e7;
+  font-size: 13px;
+}
+.coach-head,
+.coach-choices,
+.coach-actions,
+.coach-example {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.coach-head {
+  justify-content: space-between;
+  color: var(--gold);
+  letter-spacing: 0.16em;
+  font-weight: 600;
+  margin-bottom: 10px;
+}
+.coach-head:after {
+  content: '';
+  height: 1px;
+  background: var(--line);
+  flex: 1;
+}
+.coach-head button {
+  order: 1;
+  width: 24px;
+  height: 24px;
+  color: inherit;
+  background: none;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  font-size: 18px;
+  cursor: pointer;
+}
+.coach-head button:hover {
+  background: #ffffff16;
+}
+.coach-choices button,
+.coach-actions button {
+  flex: 1;
+}
+.coach-choices [aria-pressed='true'] {
+  background: var(--wash);
+  color: var(--accent);
+  border-color: #8de3bb66;
+}
+.coach-actions button:first-child {
+  flex: 1.6;
+}
+.coach h3 {
+  font-size: 19px;
+  letter-spacing: 0.04em;
+}
+.coach-example {
+  gap: 16px;
+  line-height: 1.8;
+  margin: 18px 0;
+}
+.coach-example div > span {
+  display: block;
+  color: #ced8cf;
+  font-variant-numeric: tabular-nums;
+}
+.coach-example em {
+  font:
+    600 17px Consolas,
+    monospace;
+  color: var(--accent);
+}
+.coach-ball {
+  flex-shrink: 0;
+  width: 78px;
+  aspect-ratio: 1;
+  margin-left: 3px;
+  border-radius: 50%;
+  position: relative;
+  background:
+    linear-gradient(#273e3c50, #273e3c50) center / 1px 100% no-repeat,
+    linear-gradient(#273e3c50, #273e3c50) center / 100% 1px no-repeat,
+    radial-gradient(circle at 33% 27%, #fff, #eeeadd 54%, #afaea1);
+  box-shadow:
+    0 0 0 3px #132120,
+    0 0 0 4px #b99a62,
+    0 3px 14px #0006;
+}
+.coach-ball:before {
+  position: absolute;
+  content: '';
+  inset: 13%;
+  border: 1px dashed #96493266;
+  border-radius: 50%;
+}
+.coach-ball i,
+.coach-ball b {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  border-radius: 50%;
+  left: calc(50% + var(--dx));
+  top: calc(50% + var(--dy));
+  width: 13px;
+  height: 13px;
+  border: 1px solid #915200;
+}
+.coach-ball b {
+  left: calc(50% + var(--dx) * var(--point));
+  top: calc(50% + var(--dy) * var(--point));
+  width: 9px;
+  height: 9px;
+  background: #14514d;
+  border: 1px solid white;
+  box-shadow: 0 1px 3px #0006;
+}
+.coach-scale {
+  height: 5px;
+  background: #ffffff20;
+  mask: repeating-linear-gradient(90deg, black 0 9%, transparent 9% 10%);
+}
+.coach-scale i {
+  display: block;
+  width: var(--progress);
+  height: 100%;
+  background: linear-gradient(90deg, #5fbf99, var(--gold));
+}
+.coach-copy {
+  margin: 14px 0;
+  min-height: 94px;
+}
+.coach-copy b {
+  color: var(--accent);
+}
+.coach-copy p {
+  line-height: 1.7;
+  margin-top: 5px;
+  color: #e3e8e0;
+}
+@media (max-width: 760px) {
+  .coach {
+    top: 106px;
+    max-height: calc(100dvh - 124px);
+  }
+  #drillSelect {
+    max-width: 29vw;
+  }
+}
+@media (max-width: 920px) {
+  .hud:has(.tip-overlay.active) .coach {
+    visibility: hidden;
+  }
+}
+/* Practice hints live on the controls, never on the ball material. */
+.tip-overlay.guided .tip-reticle:after {
+  content: '';
+  position: absolute;
+  left: var(--guide-x);
+  top: var(--guide-y);
+  transform: translate(-50%, -50%);
+  width: 22px;
+  height: 22px;
+  border: 2px solid #f6c666;
+  border-radius: 50%;
+  box-shadow: 0 0 0 1px #603800c4, inset 0 0 0 1px #603800c4;
+}
+.stroke-filament-text[data-goal]:before {
+  content: attr(data-goal);
+  display: block;
+  color: var(--gold);
+  margin-bottom: 5px;
+}

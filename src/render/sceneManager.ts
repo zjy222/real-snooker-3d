@@ -694,7 +694,7 @@ export class SnookerSceneManager {
       const mat = new THREE.MeshPhysicalMaterial({
         color: 0xffffff,
         map: b.color === 'cue' ? cueMap : isEight ? numberTexture(numberOf(b)) : colorMaps[b.color],
-        roughnessMap,
+        roughnessMap: b.color === 'cue' && !isEight ? null : roughnessMap,
         ior: 1.60,
         roughness: 0.085,
         metalness: 0.0,

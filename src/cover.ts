@@ -124,16 +124,6 @@ export function cover(canvas: HTMLCanvasElement, pool: boolean) {
       c.fillStyle = enamel(paint);
       c.fill();
     }
-    if (paint === ivory) {
-      c.save();
-      c.translate(0.22, -0.16);
-      c.rotate(Math.PI / 4);
-      c.fillStyle = '#185753';
-      c.fillRect(-0.085, -0.085, 0.17, 0.17);
-      c.fillStyle = '#eed395';
-      c.fillRect(-0.03, -0.03, 0.06, 0.06);
-      c.restore();
-    }
     if (n) {
       const center = n === 8 ? 0.16 : -0.06;
       oval(
@@ -197,6 +187,6 @@ export function cover(canvas: HTMLCanvasElement, pool: boolean) {
         ball(x + 16 * k, 69 + k * 46 - (x - 336) * 0.118, 38 + k * 1.9, red);
       }
     }
-    ball(197, 233, 67, ivory);
+    ball(197, 233, 67, ['#ffffff', '#f6f6f4', '#757979']);
   }
 }

@@ -1,3 +1,5 @@
+import { PracticeCoach } from './practice/coach';
+import { lessons, lessonShot } from './practice/lessons';
 import { seal } from './identity';
 import './style.css';
 import { isEight, TABLE, BALL_RADIUS, BAULK_LINE_X, D_RADIUS } from './render/tableProfile';
@@ -157,6 +159,7 @@ class SnookerApp {
   private aiCuePullback = 0.025;
   private aiStartAngle = 0;
 
+  private coach!: PracticeCoach;
   private currentDrill: PracticeDrillId = 'stun_straight';
   private balls: BallState[] = [];
   private preShotBalls: BallState[] = [];
@@ -366,9 +369,15 @@ class SnookerApp {
     this.bindHud(root);
 
     // Auto-detect invite link (?room=XXXXXX) on startup!
-    const urlRoom = new URLSearchParams(window.location.search).get('room')?.replace(/[^a-z0-9]/gi, '').slice(0, 8);
+    const params = new URLSearchParams(window.location.search);
+    const drill = params.get('drill');
+    const urlRoom = params.get('room')?.replace(/[^a-z0-9]/gi, '').slice(0, 8);
     if (urlRoom && urlRoom.trim().length >= 4) {
       this.switchMode('online_1v1', urlRoom.trim().toUpperCase());
+    } else if (!isEight && drill && Object.hasOwn(lessons, drill)) {
+      this.currentDrill = drill as PracticeDrillId;
+      root.querySelector<HTMLSelectElement>('#drillSelect')!.value = drill;
+      this.switchMode('practice');
     } else {
       this.startNewMatch();
     }
@@ -517,7 +526,7 @@ class SnookerApp {
 
   private canLocalPlayerAct(): boolean {
     if (this.isPlayingShot || this.onlineWaitingShotAck) return false;
-    if (this.appMode === 'practice') return true;
+    if (this.appMode === 'practice') return !this.coach.demonstrating;
     if (
       this.matchState.phase === 'awaiting_foul_decision' ||
       this.matchState.phase === 'frame_over'
@@ -571,11 +580,13 @@ class SnookerApp {
               <option value="blue_spot_drill">中台围球走位</option>
               <option value="standard_rack">标准 22 球</option>
             </select>
+            <button id="btnCoach" class="btn" aria-controls="coach" title="展开或收起随台教学">教学</button>
             <button id="btnRetry" class="btn" title="快捷键 R">↺ 重打 (R)</button>
           </span>
           <button id="btnMenu" class="btn"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M2 7h4m6 0h10M2 17h10m6 0h4"/><circle cx="9" cy="7" r="3"/><circle cx="15" cy="17" r="3"/></svg>设置</button>
         </div>
 
+        <aside id="coach" class="panel coach hidden"></aside>
         <div id="scoreboardWrap" class="scoreboard-wrap">
           <div class="panel scoreboard">
             <div id="p0Box" class="player-box active">
@@ -784,10 +795,16 @@ class SnookerApp {
       this.renderOnlineLobbyModal();
     });
 
+    this.coach = new PracticeCoach(
+      root.querySelector('#coach')!, root.querySelector('#btnCoach')!,
+      () => this.loadDrill(this.currentDrill, 'follow'),
+      () => this.loadDrill(this.currentDrill, 'demo'),
+    );
     const drillSelect = root.querySelector('#drillSelect') as HTMLSelectElement;
     drillSelect.addEventListener('change', () => {
       this.currentDrill = drillSelect.value as PracticeDrillId;
       this.loadDrill(this.currentDrill);
+      this.updateUrlRoomCode(null);
     });
 
     root.querySelector('#btnRetry')!.addEventListener('click', () => this.retryPreviousShot());
@@ -906,6 +923,7 @@ class SnookerApp {
   }
 
   private switchMode(mode: AppMode, autoJoinRoomCode?: string): void {
+    this.coach.leave();
     this.appMode = mode;
     this.sceneMgr.setOnlineMatch(mode === 'online_1v1');
     this.syncAimSettings();
@@ -939,6 +957,7 @@ class SnookerApp {
     if (mode === 'practice') {
       this.loadDrill(this.currentDrill);
     } else if (mode === 'online_1v1') {
+      this.updateUrlRoomCode(autoJoinRoomCode ?? null);
       this.sound.cancelShot();
       this.sceneMgr.clearPocketAnimations();
       this.activeResult = null;
@@ -960,6 +979,8 @@ class SnookerApp {
 
   private updateUrlRoomCode(code: string | null): void {
     const url = new URL(window.location.href);
+    if (this.appMode === 'practice') url.searchParams.set('drill', this.currentDrill);
+    else url.searchParams.delete('drill');
     if (code) url.searchParams.set('room', code);
     else url.searchParams.delete('room');
     window.history.replaceState({}, '', url.toString());
@@ -1681,7 +1702,12 @@ class SnookerApp {
     return parts.length > 0 ? parts.join('+') : '中杆';
   }
 
-  private loadDrill(drill: PracticeDrillId): void {
+  private loadDrill(drill: PracticeDrillId, mode: 'free' | 'demo' | 'follow' = 'free'): void {
+    if (this.appMode !== 'practice') return;
+    this.coach.reset(drill, mode === 'follow');
+    this.sceneMgr.skipIntroFlyover();
+    this.elTurnBanner.classList.remove('show');
+    this.elToast.classList.remove('show');
     this.cancelAITurn();
     this.sceneMgr.clearPocketAnimations();
     this.sound.cancelShot();
@@ -1689,9 +1715,12 @@ class SnookerApp {
     this.isPlacingCueBall = false;
     this.activeResult = null;
     this.localEvaluation = null;
-    this.balls = createPracticeDrill(drill);
-    this.preShotBalls = cloneBalls(this.balls);
-    this.sceneMgr.syncBallsInitial(this.balls);
+    const layout = createPracticeDrill(drill);
+    const sameSet = this.balls.length === layout.length && this.balls.every((b,i) => b.id === layout[i].id);
+    this.balls = layout;
+    this.preShotBalls = cloneBalls(layout);
+    if (sameSet) this.sceneMgr.applyBallStates(layout);
+    else this.sceneMgr.syncBallsInitial(layout);
     this.sceneMgr.updateCueBallPlacementVisual(false, this.placementPos, true, 0);
     this.sceneMgr.renderShotTrace(null);
     this.strokeCtrl.resetTipCenter();
@@ -1706,15 +1735,36 @@ class SnookerApp {
     } else {
       this.strokeCtrl.setAimAngleImmediate(0);
     }
+    const lesson = this.coach.lesson;
+    const shot = lessonShot(lesson, this.balls);
+    if (mode === 'follow') this.strokeCtrl.setAimAngleImmediate(shot.aimAngle);
     this.preShotAimAngle = this.strokeCtrl.aimAngle;
-    this.strokeCtrl.setEnabled(true);
+    this.strokeCtrl.setEnabled(mode !== 'demo');
+    if (mode === 'demo') {
+      this.sound.unlock();
+      this.strokeCtrl.releaseCursor();
+      this.coach.begin();
+      this.aiPendingAction = {
+        shot, thoughtSummary: lesson.name,
+        intent: drill === 'standard_rack' ? 'break_off' : drill === 'cushion_side_drill' ? 'safety' : 'pot',
+      };
+      this.aiAnimPhase = 'aiming';
+      this.aiStartAngle = this.strokeCtrl.aimAngle;
+    }
   }
 
   private retryPreviousShot(): void {
+    if (this.coach.demonstrating) {
+      this.loadDrill(this.currentDrill, 'follow');
+      return;
+    }
+    this.coach.retry();
     if (this.preShotBalls.length === 0) return;
     this.sceneMgr.clearPocketAnimations();
     this.sound.cancelShot();
     this.isPlayingShot = false;
+    this.activeResult = null;
+    this.sceneMgr.renderShotTrace(null);
     this.balls = cloneBalls(this.preShotBalls);
     this.strokeCtrl.setAimAngleImmediate(this.preShotAimAngle);
     this.sceneMgr.applyBallStates(this.balls);
@@ -1784,8 +1834,9 @@ class SnookerApp {
       .forEach(button => { button.disabled = true; });
     this.elMatchMid.querySelectorAll<HTMLButtonElement>('[data-call]').forEach(b => { b.disabled = true; });
     this.sound.beginShot(result.events, result.shot);
+    if (this.appMode === 'practice') this.coach.fired();
 
-    this.sceneMgr.renderShotTrace(this.showTrace && this.appMode !== 'online_1v1' ? result : null);
+    this.sceneMgr.renderShotTrace((this.showTrace || this.coach.demonstrating) && this.appMode !== 'online_1v1' ? result : null);
     this.renderTelemetry(result);
 
     if (result.telemetry.miscued) {
@@ -1858,11 +1909,14 @@ class SnookerApp {
     if (this.sceneMgr.isIntroPlaying()) return;
     this.aiAnimTimer += dt;
     const target = this.aiPendingAction.shot;
+    const teaching = this.coach.demonstrating;
+    const peak = teaching ? this.coach.lesson.pull / 100 : 0.268;
 
     if (this.aiAnimPhase === 'aiming') {
-      const dur = 0.72;
+      const dur = teaching ? 4.4 : 0.72;
       const p = Math.min(1, this.aiAnimTimer / dur);
-      const ease = 1 - Math.pow(1 - p, 3);
+      if (teaching) this.coach.animate('aiming', p);
+      const ease = 1 - Math.pow(1 - (teaching ? Math.min(1, p / 0.42) : p), 3);
       const delta = normalizeAngleDelta(this.aiStartAngle, target.aimAngle);
       this.strokeCtrl.setAimAngleImmediate(this.aiStartAngle + delta * ease);
       this.aiCuePullback = 0.028;
@@ -1871,17 +1925,22 @@ class SnookerApp {
         this.aiAnimTimer = 0;
       }
     } else if (this.aiAnimPhase === 'backswing') {
-      const dur = 0.42;
+      const dur = teaching ? 2.1 : 0.42;
       const p = Math.min(1, this.aiAnimTimer / dur);
-      this.aiCuePullback = 0.028 + 0.24 * Math.sin(p * Math.PI * 0.5);
+      const pull = Math.sin((teaching ? Math.min(1, p / 0.76) : p) * Math.PI * 0.5);
+      this.aiCuePullback = 0.028 + (peak - 0.028) * pull;
+      if (teaching) this.coach.animate('backswing', pull);
       if (p >= 1) {
         this.aiAnimPhase = 'strike';
         this.aiAnimTimer = 0;
       }
     } else if (this.aiAnimPhase === 'strike') {
-      const dur = 0.11;
+      // Slow down the demonstration only. A quadratic delivery reaches the
+      // lesson's impact speed at the ball when played back at normal speed.
+      const dur = teaching ? 4 * (2 * peak / target.cueSpeed) : 0.11;
       const p = Math.min(1, this.aiAnimTimer / dur);
-      this.aiCuePullback = 0.268 * (1 - p);
+      this.aiCuePullback = peak * (1 - (teaching ? p * p : p));
+      if (teaching) this.coach.animate('strike', p);
       if (p >= 1) {
         const shotToFire = this.aiPendingAction.shot;
         this.cancelAITurn();
@@ -1934,6 +1993,7 @@ class SnookerApp {
     this.lastRafTime = now;
 
     this.strokeCtrl.update(dt);
+    if (this.coach.readyToReset(dt)) this.loadDrill(this.currentDrill, 'follow');
     this.stepAIAnimation(dt);
 
     // Smoothly interpolate live remote opponent aiming in online 1v1
@@ -2104,7 +2164,8 @@ class SnookerApp {
             this.showToast('母球摔袋，已回 D 区 (按 R 可重打)');
           }
           this.sceneMgr.applyBallStates(this.balls);
-          this.strokeCtrl.setEnabled(true);
+          if (this.appMode === 'practice') this.coach.finished(res);
+          this.strokeCtrl.setEnabled(!this.coach.demonstrating);
         }
       }
     } else {
@@ -2117,13 +2178,14 @@ class SnookerApp {
     const onlineRemoteActive = this.appMode === 'online_1v1' && this.isOpponentTurn();
 
     const activeAngle = onlineRemoteActive ? this.remoteAim.aimAngle : this.strokeCtrl.aimAngle;
+    const tipScale = this.coach.demonstrating ? this.coach.tipRatio : 1;
     const activeTipX = aiActive
-      ? this.aiPendingAction!.shot.tipOffsetX
+      ? this.aiPendingAction!.shot.tipOffsetX * tipScale
       : onlineRemoteActive
         ? this.remoteAim.tipOffsetX
         : this.strokeCtrl.tipOffsetX;
     const activeTipY = aiActive
-      ? this.aiPendingAction!.shot.tipOffsetY
+      ? this.aiPendingAction!.shot.tipOffsetY * tipScale
       : onlineRemoteActive
         ? this.remoteAim.tipOffsetY
         : this.strokeCtrl.tipOffsetY;
@@ -2175,7 +2237,7 @@ class SnookerApp {
       cuePullback: activePullback,
       cueLateralOffset: aiActive || onlineRemoteActive ? 0 : readout.cueLateralOffset,
       restType: clearance.restType,
-      previewCueSpeed,
+      previewCueSpeed: this.coach.demonstrating ? this.coach.lesson.speed : previewCueSpeed,
       visible: !this.isPlayingShot && !this.isPlacingCueBall,
     });
     this.sceneMgr.updateCamera(
@@ -2203,6 +2265,7 @@ class SnookerApp {
     this.elLockPrompt.classList.toggle(
       'hidden',
       readout.isPointerLocked ||
+        this.coach.demonstrating ||
         this.isPlayingShot ||
         modalOpen ||
         this.isOpponentTurn() ||
@@ -2220,7 +2283,13 @@ class SnookerApp {
     const spinName = this.describeSpin(nx, ny);
     const tipLimit = defaultPhysicsEngine.config.muTipMax * (0.45 + 0.55 * this.strokeCtrl.chalkLevel);
     const isMiscueZone = Math.hypot(nx, ny) > tipLimit;
+    const guide = this.appMode === 'practice' && this.coach.guiding ? this.coach.lesson : null;
     if (readout.isSelectingTip) {
+      this.elTipOverlay.classList.toggle('guided', !!guide);
+      if (guide) {
+        this.elTipOverlay.style.setProperty('--guide-x', (50 + guide.tip[0] * 0.05 / BALL_RADIUS) + '%');
+        this.elTipOverlay.style.setProperty('--guide-y', (50 - guide.tip[1] * 0.05 / BALL_RADIUS) + '%');
+      }
       this.elTipOverlay.style.setProperty('--tip-limit', `${tipLimit * 100}%`);
       this.elTipOverlay.classList.toggle('at-risk', isMiscueZone);
       this.elOverlayLabel.textContent = `${spinName}　X ${xMm}　Y ${yMm} mm${isMiscueZone ? '　易滑杆' : ''}`;
@@ -2233,6 +2302,9 @@ class SnookerApp {
     this.elStrokeFilament.classList.toggle('active', readout.isStroking && !this.isPlayingShot);
     if (readout.isStroking) {
       this.elFilamentText.textContent = `拉杆 ${(Math.max(0, readout.cuePullback) * 100).toFixed(1)} cm · ${readout.liveSpeedMs.toFixed(2)} m/s`;
+      if (guide) {
+        this.elFilamentText.dataset.goal = `目标 ${guide.pull} cm · ${guide.speed.toFixed(2)} m/s`;
+      } else delete this.elFilamentText.dataset.goal;
       this.elMeterFill.style.width = `${Math.min(100, (readout.liveSpeedMs / this.strokeCtrl.cueSpeedLimit) * 100)}%`;
     }
     this.syncGearButton();

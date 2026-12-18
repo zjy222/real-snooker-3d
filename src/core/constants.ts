@@ -317,23 +317,32 @@ export type PracticeDrillId =
 
 export function createPracticeDrill(drill: PracticeDrillId): BallState[] {
   if (drill === 'standard_rack') {
-    return createStandardRack();
+    const rack = createStandardRack();
+    // Reproducible D placement for the two-cushion safety lesson.
+    Object.assign(rack.find((ball) => ball.id === 'cue')!.pos, { x: -1.14678, y: 0.18104 });
+    return rack;
   }
   if (drill === 'stun_straight') {
-    // Classic straight blue/red pot into top-right pocket for testing Soft Push / Stun / Draw / Follow
+    // 70 cm of travel to contact, straight into the left middle pocket.
     return [
-      makeBall('cue', 'cue', -0.45, 0.0),
-      makeBall('red_1', 'red', 0.45, 0.0),
-      makeBall('blue', 'blue', 0.0, 0.45),
+      makeBall('cue', 'cue', 0, 0.28 - BALL_DIAMETER - 0.7),
+      makeBall('red_1', 'red', 0, 0.28),
+      makeBall('blue', 'blue', -0.5, 0.45),
       makeBall('pink', 'pink', SPOTS.pink.x, SPOTS.pink.y),
       makeBall('black', 'black', SPOTS.black.x, SPOTS.black.y),
     ];
   }
   if (drill === 'stun_cut_30') {
-    // 30-degree cut into top-left corner pocket to test 90-deg stun tangent & CIT
+    // Measure the cut at contact, not between the initial ball centres.
+    const red = makeBall('red_1', 'red', 1.25, 0.42);
+    const pocket = SNOOKER_TABLE.pockets.find((p) => p.id === 'top_left')!.dropCenter;
+    const normal = Math.atan2(pocket.y - red.pos.y, pocket.x - red.pos.x);
+    const line = normal - Math.PI / 6;
     return [
-      makeBall('cue', 'cue', 0.55, 0.12),
-      makeBall('red_1', 'red', 1.25, 0.42),
+      makeBall('cue', 'cue',
+        red.pos.x - BALL_DIAMETER * Math.cos(normal) - 0.7 * Math.cos(line),
+        red.pos.y - BALL_DIAMETER * Math.sin(normal) - 0.7 * Math.sin(line)),
+      red,
       makeBall('black', 'black', SPOTS.black.x, SPOTS.black.y),
     ];
   }

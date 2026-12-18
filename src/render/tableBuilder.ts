@@ -486,11 +486,11 @@ export function createCueBallTexture(): THREE.CanvasTexture {
  * - Shared gloss/scuff roughnessMap for micro-shimmer under lights.
  */
 export function createBallSurfaceTextures(): {
-  cueMap: THREE.CanvasTexture;
+  cueMap: THREE.CanvasTexture | null;
   colorMaps: Record<Exclude<BallColor, 'cue'>, THREE.CanvasTexture>;
   roughnessMap: THREE.CanvasTexture;
 } {
-  const cueMap = createCueBallTexture();
+  const cueMap = isEight ? createCueBallTexture() : null;
 
   // Shared phenolic micro-scuff & polish roughness map (dark = glossy, soft bright patches = faint chalk wear)
   const rW = 512;
