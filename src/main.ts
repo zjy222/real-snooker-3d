@@ -1423,6 +1423,12 @@ class SnookerApp {
     if (!this.isMatchMode()) return;
 
     const st = this.matchState;
+    // Conceding before placing the cue ball can leave the former breaker in
+    // placement mode across an online rematch. Only the current owner may place.
+    if (this.isPlacingCueBall && (!st.cueBallInHand || !this.canLocalPlayerAct())) {
+      this.isPlacingCueBall = false;
+      this.sceneMgr.updateCueBallPlacementVisual(false, this.placementPos, true, 0);
+    }
     this.elP0Name.textContent = this.getPlayerLabel(0);
     this.elP1Name.textContent = this.getPlayerLabel(1);
     this.elP0Score.textContent = String(st.scores[0]);
