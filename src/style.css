@@ -381,6 +381,7 @@ body,
   border-top: 1px solid var(--line);
   padding: 12px 0 6px;
 }
+.camera-title { margin-bottom: 8px; font-size: 13px; }
 .camera-choices {
   display: grid;
   grid-template-columns: repeat(3, 1fr);

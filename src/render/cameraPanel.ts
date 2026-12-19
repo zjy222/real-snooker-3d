@@ -1,26 +1,14 @@
-import {
-  cameraPreset,
-  saveCameraSettings,
-  type CameraSettings,
-  type Backdrop,
-  type CameraStyle,
-} from './cameraSettings';
+import { backgrounds, saveCameraSettings, type CameraSettings, type Backdrop } from './cameraSettings';
 
 export const cameraPanel = `
   <section class="camera-panel" aria-label="镜头与舒适度">
-    <div class="camera-choices" role="group" aria-label="镜头预设">
-      <button data-camera="comfort">舒适</button>
-      <button data-camera="realistic">写实</button>
-      <button data-camera="broadcast">转播</button>
+    <div class="camera-title">场馆背景</div>
+    <div class="camera-choices" role="group" aria-label="场馆背景">
+      ${Object.entries(backgrounds)
+        .map(([key, label]) => `<button type="button" data-background="${key}">${label}</button>`)
+        .join('')}
     </div>
     <p id="cameraHint"></p>
-    <label class="setting-row">场馆背景
-      <select id="cameraBackground" class="select">
-        <option value="plain">静态渐变</option>
-        <option value="soft">柔和场馆</option>
-        <option value="full">完整场馆</option>
-      </select>
-    </label>
     <details>
       <summary>镜头与舒适度</summary>
       <label class="setting-row">转向灵敏度 <b id="sensitivityValue"></b>
@@ -45,8 +33,7 @@ export function bindCameraPanel(
 ) {
   const label = (id: string) => root.querySelector<HTMLElement>('#' + id)!;
   const input = (id: string) => root.querySelector<HTMLInputElement>('#' + id)!;
-  const presets = root.querySelectorAll<HTMLButtonElement>('[data-camera]');
-  const background = root.querySelector<HTMLSelectElement>('#cameraBackground')!;
+  const choices = root.querySelectorAll<HTMLButtonElement>('[data-background]');
   const follow = input('cameraFollow'),
     zoom = input('cameraZoom'),
     intro = input('cameraIntro');
@@ -55,8 +42,9 @@ export function bindCameraPanel(
     fov = input('cameraFov');
   let config = { ...initial };
   function sync() {
-    presets.forEach((btn) => btn.setAttribute('aria-pressed', String(btn.dataset.camera === config.style)));
-    background.value = config.background;
+    choices.forEach((btn) =>
+      btn.setAttribute('aria-pressed', String(btn.dataset.background === config.background)),
+    );
     follow.checked = config.follow;
     intro.checked = config.intro;
     zoom.checked = config.dynamicFov;
@@ -70,7 +58,7 @@ export function bindCameraPanel(
     label('sensitivityValue').textContent = speed.value + '%';
     label('cameraHint').textContent = [
       config.follow ? '跟随球路' : config.lift ? '出杆后轻抬视线' : '出杆后固定视角',
-      config.style === 'broadcast' ? '转播运镜' : '大角度淡切',
+      '转播运镜',
       config.dynamicFov ? '动态变焦' : '固定视野',
     ].join(' · ');
     apply(config);
@@ -80,15 +68,9 @@ export function bindCameraPanel(
     sync();
     saveCameraSettings(config);
   }
-  presets.forEach((btn) => {
-    btn.onclick = () =>
-      update({
-        ...cameraPreset(btn.dataset.camera as CameraStyle),
-        sensitivity: config.sensitivity,
-        fov: config.fov,
-      });
+  choices.forEach((btn) => {
+    btn.onclick = () => update({ ...config, background: btn.dataset.background as Backdrop });
   });
-  background.onchange = () => update({ ...config, background: background.value as Backdrop });
   for (const control of [speed, lift, fov, follow, zoom, intro]) {
     control.oninput = () =>
       update({

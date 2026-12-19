@@ -1,9 +1,4 @@
-import {
-  loadCameraSettings,
-  saveCameraSettings,
-  cameraPreset,
-  type CameraStyle,
-} from './render/cameraSettings';
+import { backgrounds, loadCameraSettings, saveCameraSettings, type Backdrop } from './render/cameraSettings';
 import { cover } from './cover';
 import { seal } from './identity';
 import { MatchDesk, options, recordingCredit } from './match/desk';
@@ -99,7 +94,7 @@ const setup = practice
  ${select('difficulty', 'AI 难度', opts({ amateur: '业余', club: '俱乐部', pro: '职业', master: '大师' }, 'club'))}
  ${pool ? '' : select('style', 'AI 球风', opts(Object.fromEntries(Object.entries(styles).map(([k, v]) => [k, v.label])), desk.style))}
  ${select('venue', '场馆', options(venues, desk.venue))}
- ${select('cameraStyle', '镜头预设', opts({ comfort: '舒适 · 减少动态', realistic: '写实 · 轻抬视线', broadcast: '转播 · 跟拍' }, loadCameraSettings().style))}
+ ${select('cameraBackground', '场馆背景', opts(backgrounds, loadCameraSettings().background))}
  ${pool ? '' : select('auto', '换手瞄向', opts({ manual: '完全手动', nearest: '最近目标', recommended: '建议进攻球' }, desk.auto))}
  ${pool ? '' : select('voice', '英文裁判', opts(voiceModes, desk.voice))}
  ${pro ? select('track0', '我的入场曲', options(music, desk.entries[0])) + select('track1', '对手入场曲', options(music, desk.entries[1])) : ''}
@@ -202,9 +197,8 @@ if (practice) {
     if (get('auto')) get('auto').querySelector<HTMLOptionElement>('[value=recommended]')!.disabled = online;
     if (online && get('auto')?.value === 'recommended') get('auto').value = 'manual';
   };
-  get('cameraStyle').onchange = () => {
-    const { sensitivity, fov } = loadCameraSettings();
-    saveCameraSettings({ ...cameraPreset(get('cameraStyle').value as CameraStyle), sensitivity, fov });
+  get('cameraBackground').onchange = () => {
+    saveCameraSettings({ ...loadCameraSettings(), background: get('cameraBackground').value as Backdrop });
   };
   root.querySelector('form')!.onchange = sync;
   sync();

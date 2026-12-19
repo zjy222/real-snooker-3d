@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { cameraPreset, type CameraSettings } from './cameraSettings';
+import { cameraSettings, type CameraSettings } from './cameraSettings';
 import { isEight, BALL_RADIUS, BAULK_LINE_X, HALF_LENGTH, HALF_WIDTH } from './tableProfile';
 import type { BallState, Vec3 } from '../core/types';
 import { physToThree, physXYToThree } from './coord';
@@ -36,14 +36,10 @@ function easeOutCubic(t: number): number {
 }
 
 export class SnookerCameraDirector {
-  private settings = cameraPreset('realistic');
-  private fadeCut = false;
-  opacity = 1;
+  private settings = cameraSettings(null, false);
   private heldTime = 0;
   private heldLift = 0;
   private heldFov = 38;
-  private fromDirection = new THREE.Vector3();
-  private toDirection = new THREE.Vector3();
 
   configure(settings: CameraSettings) {
     if (this.lastLogicalMode === 'shot_static' && !settings.lift && this.heldLift) {
@@ -85,7 +81,6 @@ export class SnookerCameraDirector {
   /** Start a smooth opening showcase flyover down the 12-foot championship table */
   playIntroFlyover(): void {
     if (!this.settings.intro) return;
-    this.opacity = 1;
     this.flyoverActive = true;
     this.flyoverElapsed = 0;
     this.transitionActive = false;
@@ -110,7 +105,6 @@ export class SnookerCameraDirector {
     this.transStartFov = this.currentFov;
     this.transitionDuration = Math.max(0.15, durationSec);
     this.transitionElapsed = 0;
-    this.fadeCut = false;
     this.transitionActive = true;
   }
 
@@ -168,7 +162,6 @@ export class SnookerCameraDirector {
 
     // 2. Determine current logical camera mode
     const logicalMode = this.resolveLogicalMode(ctx);
-    this.opacity = 1;
     if (logicalMode !== this.lastLogicalMode || !this.initialized) {
       this.beginTransition(this.getTransitionDuration(this.lastLogicalMode, logicalMode));
       if (logicalMode === 'shot_follow') {
@@ -276,22 +269,10 @@ export class SnookerCameraDirector {
       this.currentFov = desiredFov;
       this.initialized = true;
     } else if (this.transitionActive) {
-      if (this.transitionElapsed === 0 && this.settings.style !== 'broadcast') {
-        this.fromDirection.subVectors(this.transStartLook, this.transStartPos);
-        this.toDirection.subVectors(this.desiredLook, this.desiredPos);
-        // Avoid flying across the table or interpolating through a 180° reversal.
-        const angle = this.fromDirection.angleTo(this.toDirection);
-        const distance = this.transStartPos.distanceTo(this.desiredPos);
-        this.fadeCut =
-          this.settings.style === 'comfort'
-            ? angle > 0.01 || distance > 0.02
-            : angle > Math.PI / 6 || distance > 0.95;
-        if (this.fadeCut) this.transitionDuration = 0.32;
-      }
+      // All backgrounds use the same continuous broadcast move.
       this.transitionElapsed += safeDt;
       const p = Math.min(1, this.transitionElapsed / this.transitionDuration);
-      const e = this.fadeCut ? (p < 0.5 ? 0 : 1) : easeInOutCubic(p);
-      if (this.fadeCut) this.opacity = easeInOutCubic(Math.abs(2 * p - 1));
+      const e = easeInOutCubic(p);
       this.currentPos.lerpVectors(this.transStartPos, this.desiredPos, e);
       this.currentLook.lerpVectors(this.transStartLook, this.desiredLook, e);
       this.currentFov = this.transStartFov + (desiredFov - this.transStartFov) * e;

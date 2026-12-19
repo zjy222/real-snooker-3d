@@ -2,10 +2,10 @@ import { describe, expect, it } from 'vitest';
 import { PerspectiveCamera, Vector3 } from 'three';
 import { createPracticeDrill } from '../src/core/constants';
 import { SnookerCameraDirector, type CameraContext } from '../src/render/cameraDirector';
-import { cameraSettings, cameraPreset, type CameraStyle } from '../src/render/cameraSettings';
+import { cameraSettings, type CameraSettings } from '../src/render/cameraSettings';
 import { HALF_LENGTH, HALF_WIDTH } from '../src/render/tableProfile';
 
-function rig(style: CameraStyle, args: Partial<CameraContext> = {}) {
+function rig(settings: Partial<CameraSettings>, args: Partial<CameraContext> = {}) {
   const ctx: CameraContext = {
     balls: createPracticeDrill('stun_straight'),
     playerView: 'aim',
@@ -25,22 +25,53 @@ function rig(style: CameraStyle, args: Partial<CameraContext> = {}) {
   };
   const camera = new PerspectiveCamera(40, 16 / 9, 0.04, 30);
   const director = new SnookerCameraDirector();
-  director.configure(cameraPreset(style));
+  director.configure(cameraSettings(settings, false));
   const step = () => director.update(camera, ctx, 1 / 60);
   step();
   return { director, camera, ctx, step };
 }
 
-describe('Camera comfort', () => {
-  it('defaults to realistic or reduced motion and validates persisted overrides', () => {
-    expect(cameraSettings(null, false)).toEqual(cameraPreset('realistic'));
-    expect(cameraSettings(null, true)).toEqual(cameraPreset('comfort'));
-    expect(
-      cameraSettings({ style: 'broadcast', fov: 120, sensitivity: -1, lift: NaN, background: 'bad' }, true),
-    ).toMatchObject({ style: 'broadcast', fov: 50, sensitivity: 0.2, lift: 0, background: 'full' });
+describe('Broadcast camera and independent backgrounds', () => {
+  it('respects reduced motion and validates persisted overrides', () => {
+    expect(cameraSettings(null, false)).toMatchObject({
+      follow: true,
+      dynamicFov: true,
+      intro: true,
+      background: 'soft',
+    });
+    expect(cameraSettings(null, true)).toMatchObject({
+      follow: false,
+      dynamicFov: false,
+      intro: false,
+      background: 'plain',
+    });
+    expect(cameraSettings({ fov: 120, sensitivity: -1, lift: NaN, background: 'bad' }, false)).toMatchObject({
+      fov: 50,
+      sensitivity: 0.2,
+      lift: 0,
+      background: 'soft',
+    });
   });
-  it('holds the comfort view at impact through a cue ball scratch, without an intro', () => {
-    const { director, camera, ctx, step } = rig('comfort');
+  it('retains backgrounds from old presets without inheriting their camera behaviour', () => {
+    for (const style of ['comfort', 'realistic']) {
+      const saved = {
+        style,
+        background: 'plain',
+        follow: false,
+        dynamicFov: false,
+        intro: false,
+        lift: 18,
+        sensitivity: 0.65,
+      };
+      expect(cameraSettings(saved, false)).toEqual({
+        ...cameraSettings(null, false),
+        background: 'plain',
+        sensitivity: 0.65,
+      });
+    }
+  });
+  it('holds the manually locked view at impact through a cue ball scratch, without an intro', () => {
+    const { director, camera, ctx, step } = rig({ follow: false, intro: false, dynamicFov: false });
     director.playIntroFlyover();
     expect(director.isIntroPlaying()).toBe(false);
     const start = camera.position.clone(),
@@ -53,8 +84,8 @@ describe('Camera comfort', () => {
     expect(camera.quaternion.equals(q)).toBe(true);
     expect(camera.fov).toBe(38);
   });
-  it('delays the realistic lift, limits it and never pans with the rolling balls', () => {
-    const { camera, ctx, step } = rig('realistic');
+  it('delays the optional lift, limits it and never pans with the rolling balls', () => {
+    const { camera, ctx, step } = rig({ follow: false, lift: 18, dynamicFov: false });
     const start = camera.position.clone();
     ctx.isSimulating = true;
     ctx.balls = [];
@@ -67,7 +98,7 @@ describe('Camera comfort', () => {
     expect(camera.fov).toBe(38);
   });
   it('keeps the opponent view fixed across aim, delivery and the next shot, clear of the scoreboard', () => {
-    const { camera, ctx, step } = rig('realistic', { isOpponentTurn: true });
+    const { camera, ctx, step } = rig({ follow: false }, { isOpponentTurn: true });
     const start = camera.position.clone(),
       q = camera.quaternion.clone();
     for (const isSimulating of [true, false, true]) {
@@ -84,25 +115,29 @@ describe('Camera comfort', () => {
       expect(Math.abs(p.y)).toBeLessThan(0.8);
     }
   });
-  it('cuts across a reversal without travelling through the table or fading an unchanged view', () => {
-    const { director, camera, ctx, step } = rig('comfort');
-    director.beginTransition();
-    step();
-    expect(director.opacity).toBe(1);
-    const x = camera.position.x;
-    ctx.aimAngle = Math.PI;
-    director.beginTransition();
-    let min = 1;
-    for (let i = 0; i < 24; i++) {
-      step();
-      min = Math.min(min, director.opacity);
-      if (camera.position.x !== x) expect(camera.position.x).toBeGreaterThan(x + 1);
-    }
-    expect(min).toBeLessThan(0.02);
-    expect(director.opacity).toBe(1);
+  it('uses identical continuous transitions for every backdrop, including a reversal', () => {
+    const paths = (['plain', 'full', 'soft'] as const).map((background) => {
+      const { director, camera, ctx, step } = rig({ background });
+      const start = camera.position.x;
+      ctx.aimAngle = Math.PI;
+      director.beginTransition(0.6);
+      const path = Array.from({ length: 36 }, () => {
+        step();
+        return camera.position.x;
+      });
+      expect(path[17]).toBeCloseTo((start + path[35]) / 2);
+      expect(path[35] - start).toBeGreaterThan(1);
+      for (let i = 1; i < path.length; i++) {
+        expect(path[i]).toBeGreaterThan(path[i - 1]);
+        expect(path[i] - path[i - 1]).toBeLessThan(0.2);
+      }
+      return path;
+    });
+    expect(paths[1]).toEqual(paths[0]);
+    expect(paths[2]).toEqual(paths[0]);
   });
-  it('keeps the optional broadcast follow, zoom and flyover', () => {
-    const { director, camera, ctx, step } = rig('broadcast');
+  it('keeps the default broadcast follow, zoom and flyover', () => {
+    const { director, camera, ctx, step } = rig({});
     const start = camera.position.clone();
     ctx.isSimulating = true;
     for (let i = 0; i < 90; i++) step();

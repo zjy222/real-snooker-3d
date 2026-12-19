@@ -121,13 +121,11 @@ export class SnookerSceneManager {
   }
 
   configureCamera(settings: CameraSettings) {
-    const resetView = settings.style !== this.cameraSettings.style;
     this.cameraSettings = settings;
     this.camDirector.configure(settings);
     this.venue.setDetail(settings.background);
     this.surround.visible = settings.background !== 'plain';
     this.trim.visible = settings.background === 'full';
-    if (resetView) this.spectatorMode = settings.style === 'broadcast' ? 'broadcast_side' : 'tv_baulk';
   }
   private previewEngine: IPhysicsEngine = new AdvancedPhysicsEngine({
     ...defaultPhysicsEngine.config,
@@ -169,7 +167,7 @@ export class SnookerSceneManager {
     this.surround = tableGroup.getObjectByName('arena_surround')!;
     this.trim = tableGroup.getObjectByName('arena_trim')!;
     this.venue = new Venue(this.scene, this.cameraSettings.background);
-    this.spectatorMode = this.cameraSettings.style === 'broadcast' ? 'broadcast_side' : 'tv_baulk';
+    if (!this.cameraSettings.follow) this.spectatorMode = 'tv_baulk';
     this.configureCamera(this.cameraSettings);
 
     for (const p of TABLE.pockets) {
@@ -1266,7 +1264,6 @@ export class SnookerSceneManager {
       dt,
     );
 
-    this.renderer.domElement.style.opacity = String(this.camDirector.opacity);
     if (this.lightCanopy) {
       this.lightCanopy.visible = this.cameraSettings.background === 'full' && this.cameraMode !== 'overhead' && this.camera.position.y < 1.55;
     }
@@ -1283,7 +1280,6 @@ export class SnookerSceneManager {
   }
 
   hideEquipment(){
-    this.renderer.domElement.style.opacity = '1';
     this.cueStick.visible=this.restMesh.visible=this.aimGroup.visible=this.placementGroup.visible=false;
     if(this.lightCanopy)this.lightCanopy.visible=false;
   }
