@@ -4,7 +4,7 @@ import { SNOOKER_TABLE } from '../src/core/constants';
 import { POOL_TABLE } from '../src/eight/equipment';
 import { slateGeometry } from '../src/render/tableBuilder';
 import { liveCalls } from '../src/audio/arenaCues';
-import { spoken } from '../src/audio/referee';
+import { previewKey, spoken } from '../src/audio/referee';
 import { reaction } from '../src/audio/audience';
 import { defaultPhysicsEngine as physics } from '../src/physics';
 import { pattern, recommend } from '../src/practice/studio';
@@ -39,16 +39,21 @@ describe('Mesh under the cushions', () => {
   }
 });
 describe('Live match mix', () => {
-  it('maps every break to recorded phrases and reserves the field-mic takes for a single point', () => {
+  it('uses only the same 28 recorded number components across all breaks and previews', () => {
     for (let n = 1; n <= 155; n++) {
       const parts = spoken(String(n));
       expect(parts.length).toBeGreaterThan(0);
       for (const k of parts) expect(liveCalls[k]).toBeDefined();
     }
-    expect(spoken('1')).toEqual(['one']);
-    expect(spoken('1', true)).toEqual(['oneB']);
+    expect(Object.keys(liveCalls)).toHaveLength(28);
+    expect(spoken('1')).toEqual(['1']);
+    expect(spoken('21')).toEqual(['20', '1']);
+    expect(spoken('101')).toEqual(['1', '100', '1']);
     expect(spoken('147')).toEqual(['1', '100', '40', '7']);
-    expect(spoken('miss4')).toEqual([]);
+    for (const key of ['0', '156', 'miss4', 'match', 'play', 'frame']) expect(spoken(key)).toEqual([]);
+    const keys = Array.from({ length: 6 }, (_, i) => previewKey('en-GB', i));
+    expect(keys).toEqual(['1', '8', '16', '32', '147', '1']);
+    expect(keys.every((key) => spoken(key).length > 0)).toBe(true);
   });
   it('responds at the drop for a legal long pot, even above fifty, without doubling the century', () => {
     const l = pattern(7),

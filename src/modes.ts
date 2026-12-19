@@ -1,10 +1,10 @@
 import { cover } from './cover';
 import { seal } from './identity';
-import { MatchDesk, options } from './match/desk';
+import { MatchDesk, options, recordingCredit } from './match/desk';
 import { formats, formatOf, music } from './match/competition';
 import { styles, type Style } from './ai/tacticalAI';
 import { venues } from './render/venue';
-import { voiceModes } from './audio/referee';
+import { previewKey, voiceModes } from './audio/referee';
 import { SnookerSoundEngine } from './audio/soundEngine';
 import type { Launch } from './main';
 import type { PracticeDrillId } from './core/constants';
@@ -105,6 +105,7 @@ const setup = practice
  <button type="button" id="testAudience">试听掌声</button>
  <button type="submit" id="startTour">进入球台　→</button>
  </div>
+ ${pool ? '' : recordingCredit}
  </form>`;
 root.innerHTML = `<main class="club selection ${pool ? 'pool-select' : ''}">
  <header><a class="brand" href="./">${seal}<div>方寸台球<small>FANGCUN BILLIARDS</small></div></a>
@@ -202,11 +203,12 @@ if (practice) {
   if (get('voiceDemo'))
     get('voiceDemo').onclick = () => {
       const v = get('voice').value;
-      unlock().referee(['1', '8', '32', '147', 'play'][i++ % 5], true, v);
+      const key = previewKey(v, i++);
+      unlock().referee(key, true, v);
       get('feedback').textContent =
         v === 'full'
           ? '英语合成报分，含完整犯规判罚。'
-          : '首分来自斯诺克比赛现场，其余分数用真人英语录音。犯规看屏幕判罚。';
+          : `试听 ${key} 分 · 同一位英式英语录音者，犯规判罚见屏幕。`;
     };
   get('testAudience').onclick = () => {
     unlock().playApplause('long', true);

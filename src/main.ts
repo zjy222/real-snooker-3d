@@ -1,3 +1,4 @@
+import { previewKey } from './audio/referee';
 import * as cup from './match/competition';
 import { deskMarkup, MatchDesk, stats, board, formatsHtml, options } from './match/desk';
 import { TacticalSnookerAI, styles } from './ai/tacticalAI';
@@ -1025,7 +1026,7 @@ class SnookerApp {
     root.querySelector<HTMLButtonElement>('#hearRef')!.onclick = () => {
       this.sound.unlock();
       if (this.sound.isMuted() || !this.desk.voice) return this.showToast('请开启声音和裁判报分');
-      this.sound.referee(['1', '8', '32', '147'][this.previewCall++ % 4], true);
+      this.sound.referee(previewKey(this.desk.voice, this.previewCall++), true);
     };
     const btnAmbience = root.querySelector('#btnAmbience') as HTMLButtonElement;
     btnAmbience.addEventListener('click', () => {
@@ -1391,13 +1392,7 @@ class SnookerApp {
           this.sound.unlock();
           const voice = root.querySelector<HTMLSelectElement>('#voice')!.value;
           if (!voice) return;
-          this.sound.referee(
-            (voice === 'full' ? ['32', 'miss4', '147', 'play'] : ['1', '8', '32', '147', 'play'])[
-              this.previewCall++ % (voice === 'full' ? 4 : 5)
-            ],
-            true,
-            voice,
-          );
+          this.sound.referee(previewKey(voice, this.previewCall++), true, voice);
         },
         () => {
           this.sound.unlock();

@@ -811,7 +811,8 @@ export class SnookerSoundEngine {
   }
 
   beginShot(events: readonly PhysicsEvent[], shot: ShotInput): void {
-    this.cancelShot();
+    // Applause belongs to the room and can outlast the turn that triggered it.
+    this.clearShotSounds();
     this.shotSounds = buildSoundEvents(events);
     this.nextSound = 0;
     this.audioOrigin = (this.ctx?.currentTime ?? 0) + 0.004;
@@ -820,6 +821,10 @@ export class SnookerSoundEngine {
 
   cancelShot(): void {
     this.audience.stop();
+    this.clearShotSounds();
+  }
+
+  private clearShotSounds(): void {
     this.updateRollingSound([], false);
     this.shotSounds = [];
     for (const [source, start] of this.scheduled) {

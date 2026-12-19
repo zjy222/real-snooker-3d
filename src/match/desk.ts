@@ -50,6 +50,8 @@ export function board(s: State, target: string) {
  <small class="score-line">${detail}　单杆 ${s.currentBreak}　${chasing ? '<b style="color:#ffd48a">冲击 147</b>' : '余分 ' + s.remainingPointsOnTable}</small>`;
 }
 
+export const recordingCredit = `<small class="voice-credit">报分录音 · <a href="https://freesound.org/people/SteveG2008/packs/6046/" target="_blank" rel="noopener noreferrer">Talking Calculator / SteveG2008</a> · <a href="https://creativecommons.org/licenses/by/3.0/" target="_blank" rel="noopener noreferrer">CC BY 3.0</a> · 已剪辑混音</small>`;
+
 export class MatchDesk {
   format: Format = 1;
   entries: Pair = [0, 0];
@@ -112,6 +114,7 @@ export class MatchDesk {
    ${select('voice', '裁判报分', values(voiceModes, this.voice))}
    </div>
    <p id="cupHint"></p><div class="cup-actions"><button id="voiceDemo" class="btn">试听裁判　·　English</button></div>
+   ${recordingCredit}
    <div class="cup-actions"><button id="saveMatch" class="btn" ${canSave ? '' : 'disabled'}>存档</button><button class="btn" id="resume">读档</button><button id="applyPrefs" class="btn">仅应用偏好</button><button class="btn primary" id="startTour">开始新比赛</button></div>
    <small>本地普通赛静止时可存档。开新赛会替换当前对局。联机由房主定赛制，各自选曲。</small>`;
     const get = (id: string) => d.querySelector<HTMLSelectElement>('#' + id)!;

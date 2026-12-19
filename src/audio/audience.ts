@@ -102,17 +102,19 @@ export class Audience {
       });
     await this.pending;
   }
-  stop() {
+  stop(fade = 0.075) {
     this.ticket++;
     if (!this.tail) return;
     const gain = this.tail.gain,
       now = this.tail.context.currentTime;
-    gain.cancelScheduledValues(now);
-    gain.setTargetAtTime(0, now, 0.075);
+    if (gain.cancelAndHoldAtTime) gain.cancelAndHoldAtTime(now);
+    else gain.cancelScheduledValues(now);
+    gain.setTargetAtTime(0, now, fade);
     this.tail = undefined;
   }
   async play(ctx: AudioContext, bus: GainNode, moment: Moment, fallback: () => void, preview = false) {
-    this.stop();
+    // Crossfade only when another highlight earns its own applause.
+    this.stop(0.24);
     const ticket = this.ticket,
       requested = ctx.currentTime;
     await this.load(ctx);
@@ -141,6 +143,9 @@ export class Audience {
     const source = ctx.createBufferSource(),
       envelope = ctx.createGain();
     this.tail = envelope;
+    source.onended = () => {
+      if (this.tail === envelope) this.tail = undefined;
+    };
     source.buffer = this.buffer;
     source.playbackRate.value = 0.97 + 0.06 * Math.random();
     source.connect(envelope).connect(bus);

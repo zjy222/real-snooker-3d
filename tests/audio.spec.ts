@@ -6,6 +6,7 @@ import {
 import {
   buildSoundEvents, SnookerSoundEngine, synthesizeCeramicBallPcm, synthesizeCueStrikePcm,
 } from '../src/audio/soundEngine';
+import { Audience } from '../src/audio/audience';
 import type { PhysicsEvent, ShotInput } from '../src/core/types';
 
 function contact(time: number, impactSpeed: number): PhysicsEvent {
@@ -191,6 +192,19 @@ describe('Web Audio impacts', () => {
     expect(sounds[0].impactSpeed).toBeLessThanOrEqual(2.8);
     expect(sounds[1]).toEqual(events[15]);
     expect(events[0]).toEqual(contact(0.1, 2));
+  });
+
+  it('keeps the snooker applause through a fast reply but stops it on a reset', () => {
+    const engine = new SnookerSoundEngine();
+    const stop = vi.spyOn(Audience.prototype, 'stop');
+    const shot: ShotInput = {
+      cueSpeed: 1, cueMass: 0.51, chalkLevel: 1, aimAngle: 0, elevation: 0,
+      tipOffsetX: 0, tipOffsetY: 0, lateralErrorRad: 0,
+    };
+    engine.beginShot([contact(0.5, 1)], shot);
+    expect(stop).not.toHaveBeenCalled();
+    engine.cancelShot();
+    expect(stop).toHaveBeenCalledOnce();
   });
 
   it('preserves millisecond offsets between frames and cancels pending contacts on reset', () => {

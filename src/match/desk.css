@@ -205,6 +205,21 @@
   color: #f1ecd9;
   box-shadow: 0 14px 72px #0009;
 }
+.voice-credit {
+  display: block;
+  margin-top: 12px;
+  font-size: 12px;
+  line-height: 1.6;
+  color: #acbdb7;
+}
+.voice-credit a {
+  color: inherit;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.voice-credit a:hover {
+  color: #edcf92;
+}
 .cup-dialog::backdrop {
   background: #010909ad;
   backdrop-filter: blur(4px);

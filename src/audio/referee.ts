@@ -1,15 +1,18 @@
 import { calls } from './englishCues';
 import { liveCalls } from './arenaCues';
 
-export const voiceModes = { 'en-GB': '现场 + 真人报分', full: '合成全报（含犯规）', '': '关闭' };
-export function spoken(key: string, alternate = false): string[] {
-  if (key === 'frame' || key === 'match' || key === 'play') return ['thank'];
+export const voiceModes = { 'en-GB': '英式英语 · 真人报分', full: '合成全报（含犯规）', '': '关闭' };
+export function previewKey(voice: string, index: number): string {
+  const keys = voice === 'full' ? ['1', '8', 'miss4', '147', 'play'] : ['1', '8', '16', '32', '147'];
+  return keys[index % keys.length];
+}
+
+export function spoken(key: string): string[] {
   // An isolated number on a foul sounds like a break. Keep the written ruling
   // when there isn't an authentic spoken phrase for that situation.
   if (!/^\d+$/.test(key)) return [];
   let score = Number(key);
   if (score < 1 || score > 155) return [];
-  if (score === 1) return [alternate ? 'oneB' : 'one'];
   const parts: string[] = [];
   if (score >= 100) {
     parts.push('1', '100');
@@ -29,7 +32,6 @@ export class Referee {
   private retry = new Map<boolean, number>();
   private active = new Set<AudioBufferSourceNode>();
   private serial = 0;
-  private alternate = false;
   volume = 1;
   voice = 'en-GB';
   async prepare(ctx: AudioContext, full = this.voice === 'full') {
@@ -75,8 +77,7 @@ export class Referee {
     const ticket = this.serial,
       requested = ctx.currentTime;
     const full = voice === 'full';
-    if (key === '1') this.alternate = !this.alternate;
-    const parts = full && calls[key] ? [key] : full ? [] : spoken(key, this.alternate);
+    const parts = full && calls[key] ? [key] : full ? [] : spoken(key);
     if (!parts.length || !voice || !this.volume) return;
     await this.prepare(ctx, full);
     const buffer = this.buffers.get(full);
@@ -105,7 +106,7 @@ export class Referee {
       }
     }
     let start = Math.max(ctx.currentTime, requested + 0.09 + Math.random() * 0.115);
-    const rate = 0.985 + Math.random() * 0.03;
+    const rate = full ? 0.985 + Math.random() * 0.03 : 1;
     for (const part of parts) {
       const [from, len] = (full ? calls : liveCalls)[part];
       const src = ctx.createBufferSource();
@@ -120,7 +121,8 @@ export class Referee {
         dry.gain.linearRampToValueAtTime(0, end);
       }
       src.start(start, from, len);
-      start += (len - 0.204) / rate;
+      // Join words across their silent edges, with a slight pause after "hundred".
+      start += len - (part === '100' ? 0 : 0.045);
     }
   }
 }

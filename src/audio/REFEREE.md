@@ -1,12 +1,19 @@
 # English referee calls and crowd
 
-## Default recorded mix
+## Default recorded calls
+
+`score.mp3` adapts [Talking Calculator by SteveG2008](https://freesound.org/people/SteveG2008/packs/6046/) on Freesound, licensed under [Creative Commons Attribution 3.0 Unported](https://creativecommons.org/licenses/by/3.0/). Keep the title, creator, source, license and editing credit with the audio and in the game. These British English number recordings were made for a talking calculator. No match official or event endorsement is implied.
+
+The 28 source pages below each list Attribution 3.0. Their HQ MP3 previews were converted to 24 kHz mono, trimmed, filtered, levelled, faded and packed together with silent guards. The index in `arenaCues.ts` accounts for MP3 encoder delay. The game joins these takes for 1–155 at the original pitch and adds room reflections. The standalone “one” is the same take used within a compound score. Non-numeric rulings are shown on screen, with no other voice substituted.
+
+* [one.aiff](https://freesound.org/people/SteveG2008/sounds/93881/), [two.aiff](https://freesound.org/people/SteveG2008/sounds/93899/), [three.aiff](https://freesound.org/people/SteveG2008/sounds/93895/), [four.aiff](https://freesound.org/people/SteveG2008/sounds/93866/), [five.aiff](https://freesound.org/people/SteveG2008/sounds/93864/), [six.aiff](https://freesound.org/people/SteveG2008/sounds/93888/), [seven.aiff](https://freesound.org/people/SteveG2008/sounds/93885/), [eight.aiff](https://freesound.org/people/SteveG2008/sounds/93856/), [nine.aiff](https://freesound.org/people/SteveG2008/sounds/93878/), [ten.aiff](https://freesound.org/people/SteveG2008/sounds/93891/)
+* [eleven.aiff](https://freesound.org/people/SteveG2008/sounds/93859/), [twelve.aiff](https://freesound.org/people/SteveG2008/sounds/93897/), [thirteen.aiff](https://freesound.org/people/SteveG2008/sounds/93892/), [fourteen.aiff](https://freesound.org/people/SteveG2008/sounds/93867/), [fifteen.aiff](https://freesound.org/people/SteveG2008/sounds/93862/), [sixteen.aiff](https://freesound.org/people/SteveG2008/sounds/93889/), [seventeen.aiff](https://freesound.org/people/SteveG2008/sounds/93886/), [eighteen.aiff](https://freesound.org/people/SteveG2008/sounds/93857/), [nineteen.aiff](https://freesound.org/people/SteveG2008/sounds/93879/)
+* [twenty.aiff](https://freesound.org/people/SteveG2008/sounds/93898/), [thirty.aiff](https://freesound.org/people/SteveG2008/sounds/93893/), [forty.aiff](https://freesound.org/people/SteveG2008/sounds/93865/), [fifty.aiff](https://freesound.org/people/SteveG2008/sounds/93863/), [sixty.aiff](https://freesound.org/people/SteveG2008/sounds/93890/), [seventy.aiff](https://freesound.org/people/SteveG2008/sounds/93887/), [eighty.aiff](https://freesound.org/people/SteveG2008/sounds/93858/), [ninety.aiff](https://freesound.org/people/SteveG2008/sounds/93880/), [hundred.aiff](https://freesound.org/people/SteveG2008/sounds/93868/)
+
+## Crowd
 
 * [snooker.wav by huubjeroen](https://freesound.org/people/huubjeroen/sounds/218168/) is a field recording of a European Tour match made with separate referee and crowd microphones. The uploader marked it [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/). Source [HQ preview](https://cdn.freesound.org/previews/218/218168_190760-hq.mp3).
-  * The two standalone “one” calls in `score.mp3` are at 120.13–120.52 and 151.545–152.07 seconds in the source. “Thank you” uses 2.117–2.79 seconds. No player names or extended commentary are used.
   * `stands.mp3` uses five stereo applause excerpts at 293.10–294.80, 233.12–236.96, 316.97–319.68, 351.48–356.11 and 386.39–391.78 seconds. Each was filtered, levelled and faded out before the next shot or referee call.
-* [Voice spoken number components 0 to 999 by scottfromscott](https://freesound.org/people/scottfromscott/packs/13479/) supplies “one” within compound numbers, numbers 2–19, multiples of ten and “hundred”. The source listings for the 28 components used here are all marked CC0 1.0. These are English number recordings by a second speaker. They were edited for timing, filtered, levelled and packed into `score.mp3`. They do not come from a snooker match.
-* `arenaCues.ts` holds offset and length in seconds. Missing phrases such as a full foul or miss announcement use the on-screen ruling. The recorded mode never substitutes a synthetic voice.
 
 CC0 covers rights held by the contributor. No endorsement by a referee, player or event organiser is implied. No television broadcast soundtrack was used.
 
