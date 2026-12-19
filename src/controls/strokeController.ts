@@ -116,6 +116,7 @@ export function mapStrokeSpeedToCueSpeed(
  * - Hold Ctrl + pull/push mouse -> lock camera and feather/strike with calibrated raw input speed.
  */
 export class MouseStrokeController {
+  lookSensitivity = 1;
   aimAngle = 0;
   private targetAimAngle = 0;
   aimPitch = 0.22; // radians above horizontal (0.05 low chin-on-cue .. 1.25 high standing)
@@ -362,16 +363,16 @@ export class MouseStrokeController {
       } else if (this.isSelectingTip) {
         this.handleTipSelectMove(dx, dy);
       } else if (this.isPointerLocked) {
-        this.onOrbitDrag?.(dx, dy);
+        this.onOrbitDrag?.(dx * this.lookSensitivity, dy * this.lookSensitivity);
         const pitchSens = this.isShiftDown ? 0.00035 : 0.0018;
         // A short time-weighted history makes fast turns work even when
         // high-polling mice deliver only one count per event.
         const elapsed = Math.max(0, e.timeStamp - this.lastAimTime);
         const decay = Math.exp(-elapsed / 12);
         this.recentYaw = this.recentYaw * decay + dx * (elapsed ? (1 - decay) / Math.min(32, elapsed) : 1 / 12);
-        this.targetAimAngle -= yawDelta(dx, this.isShiftDown, Math.abs(this.recentYaw));
+        this.targetAimAngle -= yawDelta(dx, this.isShiftDown, Math.abs(this.recentYaw)) * this.lookSensitivity;
         this.lastAimTime = e.timeStamp;
-        this.targetAimPitch = Math.max(0.05, Math.min(1.25, this.targetAimPitch + dy * pitchSens));
+        this.targetAimPitch = Math.max(0.05, Math.min(1.25, this.targetAimPitch + dy * pitchSens * this.lookSensitivity));
       }
     });
 

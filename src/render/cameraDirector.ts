@@ -1,5 +1,6 @@
 import * as THREE from 'three';
-import { isEight, BALL_RADIUS, BAULK_LINE_X, HALF_LENGTH } from './tableProfile';
+import { cameraPreset, type CameraSettings } from './cameraSettings';
+import { isEight, BALL_RADIUS, BAULK_LINE_X, HALF_LENGTH, HALF_WIDTH } from './tableProfile';
 import type { BallState, Vec3 } from '../core/types';
 import { physToThree, physXYToThree } from './coord';
 
@@ -34,15 +35,24 @@ function easeOutCubic(t: number): number {
   return 1 - Math.pow(1 - t, 3);
 }
 
-/**
- * Broadcast-grade Snooker Camera Director inspired by Real Pool 3D & World Championship TV coverage:
- * - Own Turn: Fixed cue-ball pivot aiming with organic stand-up/bend-down posture curve,
- *   zero-lag horizontal rotation, instant Space bird's-eye toggle, and smooth cue-ball tip close-up.
- * - Shot Follow: Glides smoothly upward into a dynamic action-tracking broadcast shot while balls roll.
- * - Opponent / AI Turn: Distinct spectator camera (Broadcast Side-Behind or Classic BBC TV Baulk Main Cam).
- * - Turn Handover & Intro Flyover: Silky cubic-eased cinematic swoops with zero harsh cuts.
- */
 export class SnookerCameraDirector {
+  private settings = cameraPreset('realistic');
+  private fadeCut = false;
+  opacity = 1;
+  private heldTime = 0;
+  private heldLift = 0;
+  private heldFov = 38;
+  private fromDirection = new THREE.Vector3();
+  private toDirection = new THREE.Vector3();
+
+  configure(settings: CameraSettings) {
+    if (this.lastLogicalMode === 'shot_static' && !settings.lift && this.heldLift) {
+      this.actionCamPos.copy(this.currentPos);
+      this.heldLift = 0;
+    }
+    this.settings = settings;
+    if (!settings.intro && this.flyoverActive) this.skipIntroFlyover();
+  }
   private currentPos = new THREE.Vector3();
   private currentLook = new THREE.Vector3();
   private currentFov = 38;
@@ -74,6 +84,8 @@ export class SnookerCameraDirector {
 
   /** Start a smooth opening showcase flyover down the 12-foot championship table */
   playIntroFlyover(): void {
+    if (!this.settings.intro) return;
+    this.opacity = 1;
     this.flyoverActive = true;
     this.flyoverElapsed = 0;
     this.transitionActive = false;
@@ -98,6 +110,7 @@ export class SnookerCameraDirector {
     this.transStartFov = this.currentFov;
     this.transitionDuration = Math.max(0.15, durationSec);
     this.transitionElapsed = 0;
+    this.fadeCut = false;
     this.transitionActive = true;
   }
 
@@ -119,7 +132,14 @@ export class SnookerCameraDirector {
         physToThree({ x: BAULK_LINE_X - 1.12, y: 0, z: 1.18 }, this.desiredPos);
         physToThree({ x: BAULK_LINE_X + 0.28, y: 0, z: 0 }, this.desiredLook);
       } else {
-        this.computeAimPose(cuePos, ctx.aimAngle, ctx.aimPitch, ctx.aimDistance, this.desiredPos, this.desiredLook);
+        this.computeAimPose(
+          cuePos,
+          ctx.aimAngle,
+          ctx.aimPitch,
+          ctx.aimDistance,
+          this.desiredPos,
+          this.desiredLook,
+        );
       }
       const startPos = physXYToThree(HALF_LENGTH + 0.55, -0.95, 1.38);
       const midArcPos = physXYToThree(-0.15, -1.65, 1.15);
@@ -134,7 +154,7 @@ export class SnookerCameraDirector {
         .addScaledVector(this.desiredPos, e * e);
       this.currentLook.lerpVectors(startLook, this.desiredLook, easeOutCubic(p));
       const targetFov = ctx.isPlacingCueBall ? (isEight ? 38 : 40) : 37;
-      this.currentFov = 44 + (targetFov - 44) * e;
+      this.currentFov = this.settings.dynamicFov ? 44 + (targetFov - 44) * e : this.settings.fov;
 
       this.applyToCamera(camera);
       this.initialized = true;
@@ -148,15 +168,35 @@ export class SnookerCameraDirector {
 
     // 2. Determine current logical camera mode
     const logicalMode = this.resolveLogicalMode(ctx);
-    if (this.initialized && logicalMode !== this.lastLogicalMode) {
-      const dur = this.getTransitionDuration(this.lastLogicalMode, logicalMode);
-      this.beginTransition(dur);
+    this.opacity = 1;
+    if (logicalMode !== this.lastLogicalMode || !this.initialized) {
+      this.beginTransition(this.getTransitionDuration(this.lastLogicalMode, logicalMode));
       if (logicalMode === 'shot_follow') {
         physToThree(cuePos, this.actionFocus);
         this.actionCamPos.copy(this.currentPos);
+      } else if (logicalMode === 'shot_static') {
+        // Freeze the actual sight line at impact, even if the cue ball is later potted.
+        if (this.initialized && this.lastLogicalMode !== 'overhead') {
+          this.actionFocus.copy(this.currentLook);
+          this.actionCamPos.copy(this.currentPos);
+        } else {
+          this.computeAimPose(
+            cuePos,
+            ctx.aimAngle,
+            ctx.aimPitch,
+            ctx.aimDistance,
+            this.actionCamPos,
+            this.actionFocus,
+          );
+        }
+        this.heldFov = this.currentFov;
+        this.heldTime = 0;
+        this.heldLift =
+          ctx.playerView === 'aim' && !ctx.isOpponentTurn
+            ? Math.min(this.settings.lift / 100, this.actionCamPos.distanceTo(this.actionFocus) * 0.19)
+            : 0;
+        this.transitionActive = false;
       }
-      this.lastLogicalMode = logicalMode;
-    } else if (!this.initialized) {
       this.lastLogicalMode = logicalMode;
     }
 
@@ -179,6 +219,13 @@ export class SnookerCameraDirector {
       desiredFov = 40;
       physToThree({ x: BAULK_LINE_X - 1.12, y: 0, z: 1.18 }, this.desiredPos);
       physToThree({ x: BAULK_LINE_X + 0.28, y: 0, z: 0 }, this.desiredLook);
+    } else if (logicalMode === 'shot_static') {
+      this.heldTime += safeDt;
+      this.desiredPos.copy(this.actionCamPos);
+      this.desiredLook.copy(this.actionFocus);
+      const p = THREE.MathUtils.clamp((this.heldTime - 0.32) / 0.92, 0, 1);
+      this.desiredPos.y += this.heldLift * p * p * (3 - 2 * p);
+      desiredFov = this.heldFov;
     } else if (logicalMode === 'shot_follow') {
       desiredFov = 42;
       this.computeShotFollowPose(ctx, cuePos, safeDt);
@@ -187,9 +234,7 @@ export class SnookerCameraDirector {
       this.computeOpponentBroadcastPose(cuePos, ctx.aimAngle);
     } else if (logicalMode === 'opponent_tv_baulk') {
       desiredFov = 36;
-      // Classic iconic BBC / Crucible TV main camera high behind baulk looking down the 12-ft table
-      physToThree({ x: -(HALF_LENGTH + 1.05), y: 0, z: 1.48 }, this.desiredPos);
-      physToThree({ x: 0.35, y: 0, z: BALL_RADIUS }, this.desiredLook);
+      this.gallery(camera.aspect, this.settings.dynamicFov ? desiredFov : this.settings.fov);
     } else if (logicalMode === 'orbit') {
       desiredFov = 43;
       const target = physToThree(cuePos, this.tmpVec);
@@ -206,14 +251,8 @@ export class SnookerCameraDirector {
       const ux = Math.cos(ctx.aimAngle);
       const uy = Math.sin(ctx.aimAngle);
       const focus = ctx.inspectFocus ?? cuePos;
-      physToThree(
-        { x: focus.x - ux * 0.72, y: focus.y - uy * 0.72, z: 0.32 },
-        this.desiredPos,
-      );
-      physToThree(
-        { x: focus.x + ux * 0.35, y: focus.y + uy * 0.35, z: BALL_RADIUS },
-        this.desiredLook,
-      );
+      physToThree({ x: focus.x - ux * 0.72, y: focus.y - uy * 0.72, z: 0.32 }, this.desiredPos);
+      physToThree({ x: focus.x + ux * 0.35, y: focus.y + uy * 0.35, z: BALL_RADIUS }, this.desiredLook);
     } else {
       // Default: Own Turn Fixed-Pivot Aiming with organic stand-up / bend-down posture
       const standFactor = Math.max(0, Math.min(1, (ctx.aimPitch - 0.16) / 0.85));
@@ -228,6 +267,8 @@ export class SnookerCameraDirector {
       );
     }
 
+    if (!this.settings.dynamicFov) desiredFov = this.settings.fov;
+
     // 4. Apply either cubic transition, smooth broadcast tracking, or zero-lag aim lock
     if (!this.initialized) {
       this.currentPos.copy(this.desiredPos);
@@ -235,9 +276,22 @@ export class SnookerCameraDirector {
       this.currentFov = desiredFov;
       this.initialized = true;
     } else if (this.transitionActive) {
+      if (this.transitionElapsed === 0 && this.settings.style !== 'broadcast') {
+        this.fromDirection.subVectors(this.transStartLook, this.transStartPos);
+        this.toDirection.subVectors(this.desiredLook, this.desiredPos);
+        // Avoid flying across the table or interpolating through a 180° reversal.
+        const angle = this.fromDirection.angleTo(this.toDirection);
+        const distance = this.transStartPos.distanceTo(this.desiredPos);
+        this.fadeCut =
+          this.settings.style === 'comfort'
+            ? angle > 0.01 || distance > 0.02
+            : angle > Math.PI / 6 || distance > 0.95;
+        if (this.fadeCut) this.transitionDuration = 0.32;
+      }
       this.transitionElapsed += safeDt;
       const p = Math.min(1, this.transitionElapsed / this.transitionDuration);
-      const e = easeInOutCubic(p);
+      const e = this.fadeCut ? (p < 0.5 ? 0 : 1) : easeInOutCubic(p);
+      if (this.fadeCut) this.opacity = easeInOutCubic(Math.abs(2 * p - 1));
       this.currentPos.lerpVectors(this.transStartPos, this.desiredPos, e);
       this.currentLook.lerpVectors(this.transStartLook, this.desiredLook, e);
       this.currentFov = this.transStartFov + (desiredFov - this.transStartFov) * e;
@@ -260,21 +314,37 @@ export class SnookerCameraDirector {
     this.applyToCamera(camera);
   }
 
+  private gallery(aspect: number, fov: number) {
+    // Fit both near corners at the chosen field of view without tracking the shooter.
+    const slope = 0.6;
+    const span = Math.max((HALF_WIDTH + 0.14) / aspect, (HALF_LENGTH + 0.14) * Math.sin(slope));
+    const distance =
+      (HALF_LENGTH + 0.14) * Math.cos(slope) + span / Math.tan(THREE.MathUtils.degToRad(fov / 2));
+    if (distance * Math.cos(slope) > 4.95) return this.overhead(aspect);
+    this.desiredPos.set(-distance * Math.cos(slope), distance * Math.sin(slope), 0);
+    // Leave the lower tenth of the frame clear for the score strip.
+    const pitch = slope + THREE.MathUtils.degToRad(fov * 0.105);
+    this.desiredLook.set(0, this.desiredPos.y + this.desiredPos.x * Math.tan(pitch), 0);
+  }
+
   private overhead(aspect: number): void {
     const offset = isEight ? -0.115 : 0;
-    this.desiredPos.set(0, isEight ? Math.max(3.12, 4.65 / aspect) : 4.38, offset + 0.01);
+    const fov = this.settings.dynamicFov ? 38 : this.settings.fov;
+    const height = Math.max(isEight ? 3.12 : 4.38, (HALF_LENGTH + 0.25) / (0.344 * aspect));
+    this.desiredPos.set(0, (height * 0.344) / Math.tan(THREE.MathUtils.degToRad(fov / 2)), offset + 0.01);
     this.desiredLook.set(0, 0, offset);
   }
 
   private resolveLogicalMode(ctx: CameraContext): string {
     if (ctx.isSimulating) {
-      return ctx.playerView === 'overhead' ? 'overhead' : 'shot_follow';
+      if (ctx.playerView === 'overhead') return 'overhead';
+      if (this.settings.follow) return 'shot_follow';
+      if (ctx.isOpponentTurn && ctx.spectatorView === 'tv_baulk') return 'opponent_tv_baulk';
+      return 'shot_static';
     }
     if (ctx.isOpponentTurn) {
       if (ctx.playerView === 'overhead') return 'overhead';
-      return ctx.spectatorView === 'tv_baulk'
-        ? 'opponent_tv_baulk'
-        : 'opponent_broadcast_side';
+      return ctx.spectatorView === 'tv_baulk' ? 'opponent_tv_baulk' : 'opponent_broadcast_side';
     }
     if (ctx.isPlacingCueBall) {
       return isEight || ctx.playerView === 'overhead' ? 'overhead' : 'ball_placement';
@@ -296,7 +366,7 @@ export class SnookerCameraDirector {
   }
 
   /**
-   * Real Pool 3D organic aiming posture around the FIXED cue ball center:
+   * Aiming posture around the FIXED cue ball center:
    * Low pitch = close chin-on-cue sighting; higher pitch = naturally steps back & stands taller.
    */
   private computeAimPose(
@@ -331,7 +401,7 @@ export class SnookerCameraDirector {
   private computeOpponentBroadcastPose(cuePos: Vec3, aimAngle: number): void {
     // Slightly offset 18 deg off the opponent's cue line & elevated ~1.05m for dramatic TV framing
     const sideSign = cuePos.y >= 0 ? -1 : 1;
-    const camAngle = aimAngle + sideSign * 0.30;
+    const camAngle = aimAngle + sideSign * 0.3;
     const ux = Math.cos(camAngle);
     const uy = Math.sin(camAngle);
     const lookUx = Math.cos(aimAngle);

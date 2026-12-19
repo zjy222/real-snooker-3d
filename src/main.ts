@@ -1,3 +1,4 @@
+import { cameraPanel, bindCameraPanel } from './render/cameraPanel';
 import { previewKey } from './audio/referee';
 import * as cup from './match/competition';
 import { deskMarkup, MatchDesk, stats, board, formatsHtml, options } from './match/desk';
@@ -527,7 +528,8 @@ class SnookerApp {
         this.review.active ||
         this.studio.editing ||
         document.querySelector('dialog[open]') ||
-        document.activeElement?.tagName === 'INPUT'
+        document.activeElement?.tagName === 'INPUT' ||
+        document.activeElement?.closest('.camera-panel')
       )
         return;
       if (!e.repeat && e.code === 'KeyQ') {
@@ -715,6 +717,7 @@ class SnookerApp {
 
         <div id="settingsDrawer" class="panel settings-drawer hidden">
           <div class="drawer-heading">球台设置 <small>${isEight ? '中式八球' : '斯诺克'}</small></div>
+          ${cameraPanel}
           <label class="setting-row" id="aiConcedeRow" style="${isEight ? 'display:none' : ''}" title="轮到 AI 时，即使清台仍落后所选分数，AI 就会认输">
             <span>AI 自动认输</span>
             <select id="aiConcedeSelect" class="select">
@@ -942,6 +945,11 @@ class SnookerApp {
     });
 
     root.querySelector('#btnRetry')!.addEventListener('click', () => this.retryPreviousShot());
+
+    bindCameraPanel(root, this.sceneMgr.cameraOptions, (options) => {
+      this.sceneMgr.configureCamera(options);
+      this.strokeCtrl.lookSensitivity = options.sensitivity;
+    });
 
     const drawer = root.querySelector('#settingsDrawer')!;
     const btnMenu = root.querySelector('#btnMenu')!;

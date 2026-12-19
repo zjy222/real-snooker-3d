@@ -1,8 +1,9 @@
 import * as T from 'three';
+import type { Backdrop } from './cameraSettings';
 export const venues = ['锦标赛', '小剧院', '胡桃木会所', '训练馆'];
 // A soft, low-contrast audience with separate rows and edge lighting.
 // Render once to keep the crowd out of the per-frame lighting pass.
-function stand(theatre: boolean) {
+function stand(theatre: boolean, soft: boolean) {
   const c = document.createElement('canvas');
   c.width = 2048;
   c.height = 480;
@@ -98,25 +99,33 @@ function stand(theatre: boolean) {
   clean.width = c.width;
   clean.height = c.height;
   const ctx = clean.getContext('2d')!;
-  ctx.filter = 'blur(3px)';
+  // Keep the room's colour, without bright lamps or moving lettering at the edges.
+  ctx.filter = soft ? 'blur(16px)' : 'blur(3px)';
   ctx.drawImage(c, 0, 0);
   ctx.filter = 'none';
-  ctx.drawImage(c, 0, 402, 2048, 78, 0, 402, 2048, 78);
+  if (!soft) ctx.drawImage(c, 0, 402, 2048, 78, 0, 402, 2048, 78);
   const map = new T.CanvasTexture(clean);
   map.colorSpace = T.SRGBColorSpace;
   return map;
 }
 
 export class Venue {
+  private detail: Backdrop = 'full';
+  private index = 0;
+  private backdrop?: T.CanvasTexture;
   private audience?: T.CanvasTexture;
   private group = new T.Group();
   private board = new T.CanvasTexture(document.createElement('canvas'));
   private last = '';
-  constructor(private scene: T.Scene) {
+  constructor(
+    private scene: T.Scene,
+    detail: Backdrop = 'full',
+  ) {
     scene.add(this.group);
     this.board.image.width = 1024;
     this.board.image.height = 192;
     this.board.colorSpace = T.SRGBColorSpace;
+    this.detail = detail;
     this.set(0);
   }
   score(value: string) {
@@ -134,7 +143,17 @@ export class Venue {
     ctx.fillText(value, 512, 149, 942);
     this.board.needsUpdate = true;
   }
+  setDetail(detail: Backdrop) {
+    if (this.detail === detail) return;
+    this.detail = detail;
+    this.set(this.index);
+  }
   set(index: number) {
+    this.index = index;
+    this.backdrop?.dispose();
+    this.backdrop = undefined;
+    this.audience?.dispose();
+    this.audience = undefined;
     this.group.traverse((obj) => {
       if (obj instanceof T.Mesh) {
         obj.geometry.dispose();
@@ -151,8 +170,26 @@ export class Venue {
     this.scene.fog = new T.Fog(bg, 5, 13);
     const gold = studio ? 0xb8d1d2 : club ? 0xe2a766 : 0xc7965d;
     const shell = club ? 0x3d261a : theatre ? 0x321826 : studio ? 0x32454a : 0x10272b;
-    this.audience?.dispose();
-    this.audience = index < 2 ? stand(theatre) : undefined;
+    if (this.detail === 'plain') {
+      // Screen-aligned and independent of yaw. Keep reflections and table lighting intact.
+      const canvas = document.createElement('canvas');
+      canvas.width = 2;
+      canvas.height = 512;
+      const ctx = canvas.getContext('2d')!;
+      const wash = ctx.createLinearGradient(0, 0, 0, canvas.height);
+      wash.addColorStop(0, '#080f15');
+      wash.addColorStop(0.42, ['#14262c', '#271a23', '#261f1b', '#213035'][index]);
+      wash.addColorStop(1, '#070b10');
+      ctx.fillStyle = wash;
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      this.backdrop = new T.CanvasTexture(canvas);
+      this.backdrop.colorSpace = T.SRGBColorSpace;
+      this.scene.background = this.backdrop;
+      this.scene.fog = null;
+      return;
+    }
+    const soft = this.detail === 'soft';
+    this.audience = index < 2 ? stand(theatre, soft) : undefined;
     const geometry = new T.BoxGeometry(1, 1, 1);
     const boxes: number[][] = [];
     for (let side = 0; side < 4; side++) {
@@ -163,30 +200,32 @@ export class Venue {
       const box = (x: number, y: number, d: number, w: number, h: number, z: number, color: number) =>
         boxes.push([flip ? x : d * sign, y, flip ? d * sign : x, flip ? w : z, h, flip ? z : w, color]);
       box(0, 1.25, depth, span + 1, 4.5, 0.1, shell);
-      box(0, 1.94, depth - 0.09, span, 0.025, 0.04, gold);
-      box(0, 2.05, depth - 0.09, span, 0.012, 0.04, gold);
-      for (let i = -5; i <= 5; i++) {
-        const x = (i * span) / 11;
-        box(x, 1.1, depth - 0.06, 0.055, 4, 0.06, club ? 0x704629 : 0x080f15);
-        box(x, 1.65, depth - 0.12, 0.028, 0.38, 0.05, gold);
-        if (club || studio) box(x, 0.42, depth - 0.11, 0.8, 1.6, 0.035, club ? 0x513220 : 0x52696c);
+      if (!soft) {
+        box(0, 1.94, depth - 0.09, span, 0.025, 0.04, gold);
+        box(0, 2.05, depth - 0.09, span, 0.012, 0.04, gold);
+        for (let i = -5; i <= 5; i++) {
+          const x = (i * span) / 11;
+          box(x, 1.1, depth - 0.06, 0.055, 4, 0.06, club ? 0x704629 : 0x080f15);
+          box(x, 1.65, depth - 0.12, 0.028, 0.38, 0.05, gold);
+          if (club || studio) box(x, 0.42, depth - 0.11, 0.8, 1.6, 0.035, club ? 0x513220 : 0x52696c);
+        }
+        const board = new T.Mesh(
+          new T.PlaneGeometry(2.64, 0.495),
+          new T.MeshBasicMaterial({ map: this.board }),
+        );
+        board.position.set(flip ? 0 : sign * (depth - 0.18), 1.37, flip ? sign * (depth - 0.18) : 0);
+        board.rotation.y = flip ? (sign > 0 ? Math.PI : 0) : (-sign * Math.PI) / 2;
+        if (this.audience) board.position.y = 1.61;
+        this.group.add(board);
       }
-      const board = new T.Mesh(
-        new T.PlaneGeometry(2.64, 0.495),
-        new T.MeshBasicMaterial({ map: this.board }),
-      );
-      board.position.set(flip ? 0 : sign * (depth - 0.18), 1.37, flip ? sign * (depth - 0.18) : 0);
-      board.rotation.y = flip ? (sign > 0 ? Math.PI : 0) : (-sign * Math.PI) / 2;
-      this.group.add(board);
       if (!this.audience) continue;
       const d = flip ? 3.6 : 4.62;
       const wall = new T.Mesh(
         new T.PlaneGeometry(flip ? 9.36 : 7.35, 1.52),
-        new T.MeshBasicMaterial({ map: this.audience }),
+        new T.MeshBasicMaterial({ map: this.audience, color: soft ? 0xacb6bd : 0xffffff }),
       );
       wall.position.set(flip ? 0 : sign * d, 0.57, flip ? sign * d : 0);
-      wall.rotation.y = board.rotation.y;
-      board.position.y = 1.61;
+      wall.rotation.y = flip ? (sign > 0 ? Math.PI : 0) : (-sign * Math.PI) / 2;
       this.group.add(wall);
     }
     for (const [data, geo] of [[boxes, geometry]] as const) {

@@ -31,7 +31,8 @@ export class Review {
     canvas.addEventListener('pointermove', (e) => {
       if (this.active && e.buttons) {
         this.mode = 1;
-        this.move(e.movementX * 0.009, -e.movementY * 0.005);
+        const speed = this.view.cameraOptions.sensitivity;
+        this.move(e.movementX * 0.009 * speed, -e.movementY * 0.005 * speed);
       }
     });
     canvas.addEventListener('wheel', (e) => {
@@ -174,7 +175,7 @@ export class Review {
       dy = held('w') - held('s');
     if (dx || dy) {
       if (!this.mode) this.mode = 1;
-      this.move(dx * dt, dy * dt * 0.7);
+      this.move(dx * dt * this.view.cameraOptions.sensitivity, dy * dt * 0.7 * this.view.cameraOptions.sensitivity);
     }
     const r = this.result;
     if (r) {
@@ -198,7 +199,7 @@ export class Review {
     }
     const cam = this.view.camera;
     if (!this.mode) {
-      cam.position.set(0, Math.max(3.7, (TABLE.halfLength + 0.35) / (0.36 * cam.aspect)), 0.0001);
+      cam.position.set(0, Math.max(3.7, (TABLE.halfLength + 0.35) / (Math.tan(cam.fov * Math.PI / 360) * cam.aspect)), 0.0001);
       cam.lookAt(0, 0, 0);
     } else {
       const x = Math.cos(this.yaw),

@@ -1234,6 +1234,12 @@ export function buildSnookerTableGroup(): THREE.Group {
   }
 
   // 6. Tournament Arena Floor, jade Carpet Trim, Perimeter Barrier & 3-Bay Light Canopy
+  const surround = new THREE.Group();
+  surround.name = 'arena_surround';
+  const trim = new THREE.Group();
+  trim.name = 'arena_trim';
+  group.add(surround);
+  surround.add(trim);
   const floorMat = new THREE.MeshStandardMaterial({
     color: 0x05070b,
     roughness: 0.94,
@@ -1243,7 +1249,7 @@ export function buildSnookerTableGroup(): THREE.Group {
   floor.rotation.x = -Math.PI / 2;
   floor.position.y = floorY;
   floor.receiveShadow = true;
-  group.add(floor);
+  surround.add(floor);
 
   // Darkened jade border framing the charcoal arena carpet
   const carpetTrim = new THREE.Mesh(
@@ -1252,7 +1258,7 @@ export function buildSnookerTableGroup(): THREE.Group {
   );
   carpetTrim.rotation.x = -Math.PI / 2;
   carpetTrim.position.y = floorY + 0.002;
-  group.add(carpetTrim);
+  trim.add(carpetTrim);
 
   const carpet = new THREE.Mesh(
     new THREE.PlaneGeometry(L + 2.78, W + 2.38),
@@ -1261,7 +1267,7 @@ export function buildSnookerTableGroup(): THREE.Group {
   carpet.rotation.x = -Math.PI / 2;
   carpet.position.y = floorY + 0.005;
   carpet.receiveShadow = true;
-  group.add(carpet);
+  trim.add(carpet);
 
   // Darkened arena perimeter barrier boards
   const barrierMat = new THREE.MeshStandardMaterial({ color: 0x090b11, roughness: 0.88, metalness: 0.06 });
@@ -1279,14 +1285,14 @@ export function buildSnookerTableGroup(): THREE.Group {
   for (const wSpec of walls) {
     const wall = new THREE.Mesh(new THREE.BoxGeometry(wSpec.w, barrierH, wSpec.d), barrierMat);
     wall.position.set(wSpec.x, barrierY, wSpec.z);
-    group.add(wall);
+    trim.add(wall);
 
     const topRail = new THREE.Mesh(
       new THREE.BoxGeometry(wSpec.w + 0.02, 0.022, wSpec.d + 0.02),
       barrierTrimMat,
     );
     topRail.position.set(wSpec.x, floorY + barrierH + 0.01, wSpec.z);
-    group.add(topRail);
+    trim.add(topRail);
   }
 
   // Overhead 3-cell louvered tournament light canopy with suspension rods

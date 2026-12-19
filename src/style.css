@@ -377,6 +377,35 @@ body,
   font-size: 12px;
   min-width: 116px;
 }
+.camera-panel {
+  border-top: 1px solid var(--line);
+  padding: 12px 0 6px;
+}
+.camera-choices {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  border: 1px solid var(--line);
+  padding: 3px;
+  border-radius: 8px;
+  background: #091516;
+}
+.camera-choices button {
+  cursor: pointer;
+  border: 0;
+  border-radius: 5px;
+  padding: 7px;
+  font: inherit;
+  font-size: 13px;
+  color: #b4c6c3;
+  background: transparent;
+}
+.camera-choices button:hover { color: white; }
+.camera-choices [aria-pressed=true] { background: var(--wash); color: var(--accent); font-weight: 600; }
+.camera-panel p { margin: 9px 0; font-size: 12px; line-height: 1.6; color: #b4c6c3; }
+.camera-panel summary { color: var(--accent); font-size: 13px; padding: 7px 0; cursor: pointer; }
+.camera-panel b { color: var(--accent); font-weight: 500; margin-left: auto; }
+.camera-panel input[type=checkbox] { width: 16px; height: 16px; cursor: pointer; }
+.camera-panel input:disabled { opacity: .45; cursor: default; }
 .setting-row:has(input[type=range]) .btn { min-width: 58px; }
 .setting-row input[type=range] { width: 42%; min-width: 68px; cursor: pointer; }
 .telemetry-panel {
