@@ -13,6 +13,7 @@ import './style.css';
 import { isEight, TABLE, BALL_RADIUS, BAULK_LINE_X, D_RADIUS } from './render/tableProfile';
 import * as eight from './eight/rules';
 import { poolAI, poolPhysics } from './eight/ai';
+import { OpeningRotation } from './ai/openings';
 import { numberOf } from './eight/equipment';
 import { objective, remaining, groupName, breakDialog } from './eight/hud';
 import {
@@ -176,6 +177,7 @@ class SnookerApp {
   private remoteAimTarget: LiveAimPayload = { ...this.remoteAim };
 
   // Animated AI turn state
+  private readonly aiOpenings = new OpeningRotation();
   private aiPendingAction: AIAction | null = null;
   private aiAnimPhase: 'idle' | 'aiming' | 'backswing' | 'strike' = 'idle';
   private aiAnimTimer = 0;
@@ -1775,7 +1777,7 @@ class SnookerApp {
       this.matchState,
       defaultPhysicsEngine,
       this.aiDifficulty,
-      Date.now() & 0xffffff,
+      this.matchState.phase === 'break_off' ? this.aiOpenings.next() : Date.now() & 0xffffff,
     );
 
     if (action.cueBallPlacement && this.matchState.cueBallInHand) {
