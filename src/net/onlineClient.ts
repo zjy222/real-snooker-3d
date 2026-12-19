@@ -14,6 +14,7 @@ export type OnlineConnectionStatus = 'disconnected' | 'connecting' | 'connected'
 
 export interface OnlineClientCallbacks {
   onStatusChange: (status: OnlineConnectionStatus, detail?: string) => void;
+  onSalute?: (kind:'tap'|'sorry', seat: 0|1)=>void;
   onRoomJoined: (msg: Extract<ServerMessage, { type: 'room_joined' }>) => void;
   onRoomUpdated: (msg: Extract<ServerMessage, { type: 'room_updated' }>) => void;
   onOpponentAim: (msg: Extract<ServerMessage, { type: 'opponent_aim' }>) => void;
@@ -126,11 +127,16 @@ export class SnookerOnlineClient {
     return this.seat;
   }
 
+  format=1;
+  music=0;
+  salute(kind:'tap'|'sorry'){this.send({type:'salute',kind})}
+  checkClock(){this.send({type:'clock'})}
+
   createRoom(playerName: string): void {
     const cleanName = playerName.trim() || '房主';
     const wsUrl = resolveWebSocketUrl();
     if (wsUrl) {
-      this.connectWebSocket(wsUrl, { type: 'create_room', game: this.game, playerName: cleanName }, () => {
+      this.connectWebSocket(wsUrl, { type:'create_room',format:this.format,music:this.music, game:this.game, playerName: cleanName }, () => {
         void this.startRelayHost(cleanName);
       });
     } else {
@@ -147,7 +153,7 @@ export class SnookerOnlineClient {
     if (wsUrl) {
       this.connectWebSocket(
         wsUrl,
-        { type: 'join_room', game: this.game, roomCode: code, playerName: cleanName, reconnectToken: savedToken },
+        { type:'join_room',music:this.music, game:this.game, roomCode: code, playerName: cleanName, reconnectToken: savedToken },
         () => {
           void this.startRelayGuest(code, cleanName, savedToken);
         },
@@ -391,7 +397,7 @@ export class SnookerOnlineClient {
       },
     };
     this.hostLocalTransport = hostTransport;
-    mgr.handleMessage(hostTransport, { type: 'create_room', game: this.game, playerName });
+    mgr.handleMessage(hostTransport, { type:'create_room',format:this.format,music:this.music, game:this.game, playerName });
 
     if (!initialJoined) {
       this.setStatus('error', '创建本地房间失败');
@@ -537,7 +543,7 @@ export class SnookerOnlineClient {
           });
 
           const joinPayload = JSON.stringify({
-            type: 'join_room', game: this.game,
+            type:'join_room',music:this.music, game:this.game,
             roomCode,
             playerName,
             reconnectToken,
@@ -606,7 +612,7 @@ export class SnookerOnlineClient {
       },
     };
     this.hostLocalTransport = hostTransport;
-    mgr.handleMessage(hostTransport, { type: 'create_room', game: this.game, playerName });
+    mgr.handleMessage(hostTransport, { type:'create_room',format:this.format,music:this.music, game:this.game, playerName });
 
     if (!initialJoined) {
       this.setStatus('error', '创建本地房间失败');
@@ -706,7 +712,7 @@ export class SnookerOnlineClient {
         this.timers.delete(connectTimeout);
         this.setStatus('connected');
         this.send({
-          type: 'join_room', game: this.game,
+          type:'join_room',music:this.music, game:this.game,
           roomCode,
           playerName,
           reconnectToken,
@@ -756,8 +762,16 @@ export class SnookerOnlineClient {
 
   // ==================== Shared Message Dispatch ====================
 
+  clockOffset = 0;
   private handleMessage(msg: ServerMessage): void {
+    if (msg.type === 'room_joined') this.clockOffset = 0;
+    if ('serverNow' in msg && Number.isFinite(msg.serverNow)) {
+      const diff = msg.serverNow! - Date.now();
+      // Ignore ordinary one-way latency. Correct mismatched device clocks.
+      if (Math.abs(diff - this.clockOffset) > 1500) this.clockOffset = diff;
+    }
     switch (msg.type) {
+      case 'salute': this.callbacks.onSalute?.(msg.kind,msg.seat); break;
       case 'room_joined':
         this.roomCode = msg.roomCode;
         this.seat = msg.seat;

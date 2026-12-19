@@ -139,20 +139,23 @@ function createBaizeMaps(): {
     ctx.fillRect(0, 0, width, height);
   }
 
-  // Multi-scale wool nap texture (combed +X directional fibers + fine felt cross-threads)
-  for (let i = 0; i < 40000; i++) {
-    const x = Math.random() * width;
-    const y = Math.random() * height;
-    const len = 6 + Math.random() * 19;
-    ctx.fillStyle = i % 2 === 0 ? 'rgba(255, 255, 255, 0.042)' : 'rgba(0, 0, 0, 0.055)';
-    ctx.fillRect(x, y, len, 1);
+  // Short correlated fibres with a low-frequency comb direction. Avoid
+  // bright rectangular streaks and repeating cross-hatch at grazing angles.
+  const wool=ctx.getImageData(0,0,width,height);
+  let seed=1731;
+  const noise=()=>((seed=Math.imul(1664525,seed)+1013904223>>>0)/4294967296)-.5;
+  const warp=new Float32Array(width);
+  for(let y=0;y<height;y++){
+    let weft=0;
+    for(let x=0;x<width;x++){
+      weft=.69*weft+noise();
+      warp[x]=.38*warp[x]+noise();
+      const grain=1+.057*weft+.026*warp[x]+.026*noise();
+      const offset=(y*width+x)*4;
+      for(let k=0;k<3;k++)wool.data[offset+k]*=grain;
+    }
   }
-  for (let i = 0; i < 12000; i++) {
-    const x = Math.random() * width;
-    const y = Math.random() * height;
-    ctx.fillStyle = i % 2 === 0 ? 'rgba(180, 230, 195, 0.025)' : 'rgba(0, 15, 6, 0.045)';
-    ctx.fillRect(x, y, 2, 3);
-  }
+  ctx.putImageData(wool,0,0);
 
   // Deep cushion-rail ambient occlusion along all 4 perimeter edges
   const aoEdge = 58;
@@ -245,12 +248,12 @@ function createBaizeMaps(): {
     for (let x = 0; x < texSize; x++) {
       const idx = (y * texSize + x) * 4;
       // Directional wool nap + fine twill diagonal weave
-      const twill = Math.sin((x + y * 2) * 0.78);
+      const twill = Math.sin((x + y * 2) * 0.78 + noise()*3);
       const fiber = Math.sin(x * 0.31 + y * 1.45) * 0.5 + Math.cos(y * 2.1) * 0.35;
-      const hash = (((x * 73856093) ^ (y * 19349663)) & 255) / 255 - 0.5;
+      const hash = noise();
 
-      const nx = Math.max(-1, Math.min(1, twill * 0.22 + hash * 0.28));
-      const ny = Math.max(-1, Math.min(1, fiber * 0.24 + hash * 0.26));
+      const nx = Math.max(-1, Math.min(1, twill * 0.06 + hash * 0.29));
+      const ny = Math.max(-1, Math.min(1, fiber * 0.07 + hash * 0.33));
       const nz = Math.sqrt(Math.max(0.1, 1 - nx * nx - ny * ny));
 
       nImg.data[idx] = Math.round((nx * 0.5 + 0.5) * 255);

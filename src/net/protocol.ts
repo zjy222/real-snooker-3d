@@ -16,9 +16,10 @@ export interface LiveAimPayload {
 }
 
 export type ClientMessage =
-  | { type: 'create_room'; game?: 'snooker' | 'eight'; playerName: string }
+  | { type: 'create_room'; format?: number; music?: number; game?: 'snooker' | 'eight'; playerName: string }
   | {
       type: 'join_room';
+      music?: number;
       game?: 'snooker' | 'eight';
       roomCode: string;
       playerName: string;
@@ -31,13 +32,17 @@ export type ClientMessage =
   | { type: 'declare_free_ball'; ballId: string }
   | { type: 'submit_shot'; shot: ShotInput }
   | { type: 'foul_decision'; decision: FoulDecision }
+  | { type: 'salute'; kind: 'tap' | 'sorry' }
+  | { type: 'clock' }
   | { type: 'concede' }
   | { type: 'request_rematch' }
   | { type: 'ping'; ts: number };
 
 export type ServerMessage =
+  | { type: 'salute'; kind: 'tap' | 'sorry'; seat: PlayerIndex }
   | {
       type: 'room_joined';
+      serverNow?: number;
       roomCode: string;
       seat: PlayerIndex;
       reconnectToken: string;
@@ -46,6 +51,7 @@ export type ServerMessage =
     }
   | {
       type: 'room_updated';
+      serverNow?: number;
       roomCode: string;
       players: [OnlinePlayerSummary | null, OnlinePlayerSummary | null];
       matchState: SnookerMatchState;
@@ -57,6 +63,7 @@ export type ServerMessage =
     } & LiveAimPayload)
   | {
       type: 'shot_committed';
+      serverNow?: number;
       shotSeq: number;
       strikerSeat: PlayerIndex;
       shot: ShotInput;
@@ -65,12 +72,7 @@ export type ServerMessage =
     }
   | {
       type: 'error';
-      code:
-        | 'ROOM_NOT_FOUND'
-        | 'ROOM_FULL'
-        | 'NOT_YOUR_TURN'
-        | 'INVALID_ACTION'
-        | 'BAD_MESSAGE';
+      code: 'ROOM_NOT_FOUND' | 'ROOM_FULL' | 'NOT_YOUR_TURN' | 'INVALID_ACTION' | 'BAD_MESSAGE';
       message: string;
     }
   | { type: 'pong'; ts: number };

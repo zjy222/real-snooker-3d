@@ -1,3 +1,8 @@
+import * as cup from './match/competition';
+import { deskMarkup, MatchDesk, stats, board, formatsHtml, options } from './match/desk';
+import { TacticalSnookerAI, styles } from './ai/tacticalAI';
+import { Studio, decode, encode, type Layout } from './practice/studio';
+import { Review } from './render/review';
 import { PracticeCoach } from './practice/coach';
 import { lessons, lessonShot } from './practice/lessons';
 import { seal } from './identity';
@@ -42,7 +47,6 @@ import {
   concedeFrame,
   createNewFrame as snookerCreateNewFrame,
   declareFreeBall,
-  evaluateShot as snookerEvaluateShot,
   nominateColor,
   placeCueBallInD as snookerPlaceCueBallInD,
 } from './rules/snookerRules';
@@ -51,8 +55,8 @@ import type { ColorBall, FoulDetail, FoulReason, PlayerIndex, ShotEvaluation, Sn
 const defaultPhysicsEngine = isEight ? poolPhysics : snookerPhysics;
 const defaultSnookerAI = isEight ? poolAI : snookerAI;
 const createNewFrame = isEight ? eight.newRack : snookerCreateNewFrame;
-const evaluateShot = isEight ? eight.judge : snookerEvaluateShot;
-const placeCueBallInD = isEight ? eight.place : snookerPlaceCueBallInD;
+const evaluateShot = isEight ? eight.judge : cup.judge;
+const placeCueBallInD = (s:SnookerMatchState,p:Vec2)=> isEight ? eight.place(s,p) : s.tour?.anywhere ? cup.placeAnywhere(s,p) : snookerPlaceCueBallInD(s,p);
 const applyFoulDecision = isEight ? eight.decide : snookerApplyFoulDecision;
 
 type AppMode = 'ai' | 'local_1v1' | 'online_1v1' | 'practice';
@@ -160,6 +164,15 @@ class SnookerApp {
   private aiStartAngle = 0;
 
   private coach!: PracticeCoach;
+  private desk = new MatchDesk();
+  private previewCall = 0;
+  private studio!: Studio;
+  private review!: Review;
+  private previousView: CameraMode = 'aim';
+  private studioShot: ShotInput | null = null;
+  private lastClockCheck = 0;
+  private lastSalute = 0;
+  private pendingLoad: SnookerMatchState | null = null;
   private currentDrill: PracticeDrillId = 'stun_straight';
   private balls: BallState[] = [];
   private preShotBalls: BallState[] = [];
@@ -239,147 +252,193 @@ class SnookerApp {
       () => isEight && this.matchState.phase === 'break_off',
     );
 
-    this.onlineClient = new SnookerOnlineClient({
-      onStatusChange: (status, detail) => {
-        this.onlineStatus = status;
-        this.onlineStatusDetail = detail?.replace(/[<>]/g, '') ?? '';
-        if (this.appMode === 'online_1v1' && (!this.onlineRoomCode || status === 'error')) {
-          this.renderOnlineLobbyModal();
-        }
-      },
-      onRoomJoined: (msg) => {
-        this.onlineRoomCode = msg.roomCode;
-        this.onlineSeat = msg.seat;
-        this.onlinePlayers = msg.players;
-        this.matchState = msg.matchState;
-        this.elLastRuling.textContent = '';
-        this.balls = cloneBalls(msg.matchState.balls);
-        this.sceneMgr.syncBallsInitial(this.balls);
-        this.sceneMgr.renderShotTrace(null);
-        this.updateUrlRoomCode(msg.roomCode);
-        this.elOnlineRoomBadge.textContent = `房间 ${msg.roomCode}`;
+    this.onlineClient = new SnookerOnlineClient(
+      {
+        onSalute: (kind, seat) => {
+          this.desk.salute(this.getPlayerLabel(seat), kind);
+          if (kind === 'tap') this.sound.knock();
+        },
+        onStatusChange: (status, detail) => {
+          this.onlineStatus = status;
+          this.onlineStatusDetail = detail?.replace(/[<>]/g, '') ?? '';
+          if (this.appMode === 'online_1v1' && (!this.onlineRoomCode || status === 'error')) {
+            this.renderOnlineLobbyModal();
+          }
+        },
+        onRoomJoined: (msg) => {
+          this.onlineRoomCode = msg.roomCode;
+          this.onlineSeat = msg.seat;
+          this.onlinePlayers = msg.players;
+          this.matchState = msg.matchState;
+          this.elLastRuling.textContent = '';
+          this.balls = cloneBalls(msg.matchState.balls);
+          this.sceneMgr.syncBallsInitial(this.balls);
+          this.sceneMgr.renderShotTrace(null);
+          this.updateUrlRoomCode(msg.roomCode);
+          this.elOnlineRoomBadge.textContent = `房间 ${msg.roomCode}`;
 
-        const bothReady = Boolean(msg.players[0] && msg.players[1]);
-        if (bothReady) {
-          this.elModalBackdrop.classList.add('hidden');
-          if (this.canLocalPlayerAct() && this.matchState.cueBallInHand) {
-            this.enterCueBallPlacement(false);
+          const bothReady = Boolean(msg.players[0] && msg.players[1]);
+          if (bothReady) {
+            this.elModalBackdrop.classList.add('hidden');
+            if (this.canLocalPlayerAct() && this.matchState.cueBallInHand) {
+              this.enterCueBallPlacement(false);
+            } else {
+              this.isPlacingCueBall = false;
+              this.sceneMgr.updateCueBallPlacementVisual(false, this.placementPos, true, 0);
+              this.autoPreAimAtTarget();
+              this.strokeCtrl.setEnabled(this.canLocalPlayerAct());
+            }
+            this.sceneMgr.playIntroFlyover();
+            this.intro();
+            this.syncMatchHud();
+            this.showTurnBanner('好友 1v1 对局开始', `房间 ${msg.roomCode} · 祝你好运！`);
           } else {
             this.isPlacingCueBall = false;
             this.sceneMgr.updateCueBallPlacementVisual(false, this.placementPos, true, 0);
-            this.autoPreAimAtTarget();
+            this.syncMatchHud();
+            this.renderOnlineLobbyModal();
+          }
+        },
+        onRoomUpdated: (msg) => {
+          if (msg.announcement) {
+            this.review.stop();
+            if (msg.matchState.tour?.format === 0) this.onlineWaitingShotAck = false;
+          }
+          const hadBoth = Boolean(this.onlinePlayers[0] && this.onlinePlayers[1]);
+          const prevPhase = this.matchState.phase;
+          if (!this.isPlayingShot && msg.matchState.tour && msg.announcement) {
+            const next = msg.matchState;
+            if (next.phase === 'frame_over' && prevPhase !== 'frame_over')
+              this.sound.referee(cup.complete(next) ? 'match' : 'frame');
+            else if (next.tour?.blue && !this.matchState.tour?.blue) this.sound.referee('blue');
+            else if (next.tour?.format === 0 && next.activePlayer !== this.matchState.activePlayer)
+              this.sound.referee(
+                'foul' + (next.scores[next.activePlayer] - this.matchState.scores[next.activePlayer]),
+              );
+          }
+          this.onlinePlayers = msg.players;
+          if (msg.matchState.activePlayer !== this.onlineSeat || msg.matchState.phase === 'frame_over') {
+            this.isPlacingCueBall = false;
+            this.sceneMgr.updateCueBallPlacementVisual(false, this.placementPos, true, 0);
+          }
+          const nowBoth = Boolean(msg.players[0] && msg.players[1]);
+
+          if (this.isPlayingShot && this.onlinePendingAuthoritative) {
+            // A quicker peer can resolve a foul before our replay has ended.
+            this.onlinePendingAuthoritative.state = msg.matchState;
+          } else if (!this.isPlayingShot) {
+            this.matchState = msg.matchState;
+            this.balls = cloneBalls(msg.matchState.balls);
+            this.sceneMgr.applyBallStates(this.balls);
+          }
+
+          if (!hadBoth && nowBoth) {
+            this.elModalBackdrop.classList.add('hidden');
+            this.sceneMgr.playIntroFlyover();
+            this.intro();
+            if (this.canLocalPlayerAct() && this.matchState.cueBallInHand) {
+              this.enterCueBallPlacement(false);
+            } else {
+              this.autoPreAimAtTarget();
+            }
+            this.showTurnBanner('好友已加入，开局！', `房间 ${msg.roomCode}`);
+          } else if (
+            nowBoth &&
+            (prevPhase === 'awaiting_foul_decision' ||
+              prevPhase === 'frame_over' ||
+              (msg.matchState.tour?.format === 0 && !!msg.announcement)) &&
+            this.matchState.phase !== 'awaiting_foul_decision' &&
+            this.canLocalPlayerAct() &&
+            this.matchState.cueBallInHand &&
+            !this.isPlayingShot
+          ) {
+            this.enterCueBallPlacement(true);
+          }
+
+          if (msg.announcement) {
+            this.showToast(msg.announcement);
+          }
+
+          this.syncMatchHud();
+          if (nowBoth && !this.isPlayingShot) {
+            this.strokeCtrl.setEnabled(this.canLocalPlayerAct() && !this.isPlacingCueBall);
+          } else if (!nowBoth) {
+            this.isPlacingCueBall = false;
+            this.sceneMgr.updateCueBallPlacementVisual(false, this.placementPos, true, 0);
+            this.strokeCtrl.setEnabled(false);
+            this.renderOnlineLobbyModal();
+          }
+        },
+        onOpponentAim: (msg) => {
+          if (msg.seat === this.onlineSeat) return;
+          this.remoteAimTarget = {
+            aimAngle: msg.aimAngle,
+            elevation: msg.elevation,
+            tipOffsetX: msg.tipOffsetX,
+            tipOffsetY: msg.tipOffsetY,
+            cuePullback: msg.cuePullback,
+          };
+        },
+        onShotCommitted: (msg) => {
+          this.review.stop();
+          this.onlineWaitingShotAck = false;
+          const before = msg.authoritativeState.preShotSnapshot;
+          // A peer can still be finishing the previous animation. Replay from
+          // the same positions and cue input used by the room's referee.
+          if (before) this.balls = cloneBalls(before.balls);
+          this.onlinePendingAuthoritative = {
+            state: msg.authoritativeState,
+            announcement: msg.refereeAnnouncement,
+            prevActive: msg.strikerSeat,
+            prevBreak: before?.currentBreak ?? this.matchState.currentBreak,
+            prevPhase: before?.phase ?? this.matchState.phase,
+          };
+          this.executeShotLocal(msg.shot);
+        },
+        onServerError: (_code, message) => {
+          this.onlineWaitingShotAck = false;
+          this.showToast(`联机提示：${message}`);
+          if (this.appMode === 'online_1v1' && !this.onlineRoomCode) {
+            this.onlineStatusDetail = message.replace(/[<>]/g, '');
+            this.renderOnlineLobbyModal();
+          } else if (this.appMode === 'online_1v1' && !this.isPlayingShot) {
             this.strokeCtrl.setEnabled(this.canLocalPlayerAct());
           }
-          this.sceneMgr.playIntroFlyover();
-          this.syncMatchHud();
-          this.showTurnBanner('好友 1v1 对局开始', `房间 ${msg.roomCode} · 祝你好运！`);
-        } else {
-          this.isPlacingCueBall = false;
-          this.sceneMgr.updateCueBallPlacementVisual(false, this.placementPos, true, 0);
-          this.syncMatchHud();
-          this.renderOnlineLobbyModal();
-        }
+        },
       },
-      onRoomUpdated: (msg) => {
-        const hadBoth = Boolean(this.onlinePlayers[0] && this.onlinePlayers[1]);
-        const prevPhase = this.matchState.phase;
-        this.onlinePlayers = msg.players;
-        const nowBoth = Boolean(msg.players[0] && msg.players[1]);
-
-        if (this.isPlayingShot && this.onlinePendingAuthoritative) {
-          // A quicker peer can resolve a foul before our replay has ended.
-          this.onlinePendingAuthoritative.state = msg.matchState;
-        } else if (!this.isPlayingShot) {
-          this.matchState = msg.matchState;
-          this.balls = cloneBalls(msg.matchState.balls);
-          this.sceneMgr.applyBallStates(this.balls);
-        }
-
-        if (!hadBoth && nowBoth) {
-          this.elModalBackdrop.classList.add('hidden');
-          this.sceneMgr.playIntroFlyover();
-          if (this.canLocalPlayerAct() && this.matchState.cueBallInHand) {
-            this.enterCueBallPlacement(false);
-          } else {
-            this.autoPreAimAtTarget();
-          }
-          this.showTurnBanner('好友已加入，开局！', `房间 ${msg.roomCode}`);
-        } else if (
-          nowBoth &&
-          (prevPhase === 'awaiting_foul_decision' || prevPhase === 'frame_over') &&
-          this.matchState.phase !== 'awaiting_foul_decision' &&
-          this.canLocalPlayerAct() &&
-          this.matchState.cueBallInHand &&
-          !this.isPlayingShot
-        ) {
-          this.enterCueBallPlacement(true);
-        }
-
-        if (msg.announcement) {
-          this.showToast(msg.announcement);
-        }
-
-        this.syncMatchHud();
-        if (nowBoth && !this.isPlayingShot) {
-          this.strokeCtrl.setEnabled(this.canLocalPlayerAct() && !this.isPlacingCueBall);
-        } else if (!nowBoth) {
-          this.isPlacingCueBall = false;
-          this.sceneMgr.updateCueBallPlacementVisual(false, this.placementPos, true, 0);
-          this.strokeCtrl.setEnabled(false);
-          this.renderOnlineLobbyModal();
-        }
-      },
-      onOpponentAim: (msg) => {
-        if (msg.seat === this.onlineSeat) return;
-        this.remoteAimTarget = {
-          aimAngle: msg.aimAngle,
-          elevation: msg.elevation,
-          tipOffsetX: msg.tipOffsetX,
-          tipOffsetY: msg.tipOffsetY,
-          cuePullback: msg.cuePullback,
-        };
-      },
-      onShotCommitted: (msg) => {
-        this.onlineWaitingShotAck = false;
-        const before = msg.authoritativeState.preShotSnapshot;
-        // A peer can still be finishing the previous animation. Replay from
-        // the same positions and cue input used by the room's referee.
-        if (before) this.balls = cloneBalls(before.balls);
-        this.onlinePendingAuthoritative = {
-          state: msg.authoritativeState,
-          announcement: msg.refereeAnnouncement,
-          prevActive: msg.strikerSeat,
-          prevBreak: before?.currentBreak ?? this.matchState.currentBreak,
-          prevPhase: before?.phase ?? this.matchState.phase,
-        };
-        this.executeShotLocal(msg.shot);
-      },
-      onServerError: (_code, message) => {
-        this.onlineWaitingShotAck = false;
-        this.showToast(`联机提示：${message}`);
-        if (this.appMode === 'online_1v1' && !this.onlineRoomCode) {
-          this.onlineStatusDetail = message.replace(/[<>]/g, '');
-          this.renderOnlineLobbyModal();
-        } else if (this.appMode === 'online_1v1' && !this.isPlayingShot) {
-          this.strokeCtrl.setEnabled(this.canLocalPlayerAct());
-        }
-      },
-    }, isEight ? 'eight' : 'snooker');
+      isEight ? 'eight' : 'snooker',
+    );
 
     this.bindHud(root);
+    this.sound.setReferee(!isEight && !!this.desk.voice);
+    this.bindExtras(root);
 
     // Auto-detect invite link (?room=XXXXXX) on startup!
     const params = new URLSearchParams(window.location.search);
     const drill = params.get('drill');
-    const urlRoom = params.get('room')?.replace(/[^a-z0-9]/gi, '').slice(0, 8);
+    const urlRoom = params
+      .get('room')
+      ?.replace(/[^a-z0-9]/gi, '')
+      .slice(0, 8);
     if (urlRoom && urlRoom.trim().length >= 4) {
       this.switchMode('online_1v1', urlRoom.trim().toUpperCase());
+    } else if (!isEight && params.has('rack')) {
+      this.switchMode('practice');
+      try {
+        this.editStudio(decode(params.get('rack')!));
+      } catch {
+        this.showToast('球型链接无效');
+      }
+    } else if (!isEight && params.get('mode') === 'studio') {
+      this.switchMode('practice');
+      this.editStudio();
     } else if (!isEight && drill && Object.hasOwn(lessons, drill)) {
       this.currentDrill = drill as PracticeDrillId;
       root.querySelector<HTMLSelectElement>('#drillSelect')!.value = drill;
       this.switchMode('practice');
     } else {
       this.startNewMatch();
+      if (!isEight && params.get('mode') === 'pro') root.querySelector<HTMLButtonElement>('#cup')!.click();
     }
 
     window.addEventListener('resize', () => {
@@ -389,13 +448,18 @@ class SnookerApp {
     const domEl = this.sceneMgr.renderer.domElement;
     if (isEight) {
       // Process a released cursor before the stroke controller requests pointer lock.
-      domEl.addEventListener('mousedown', (e) => {
-        if (e.button !== 0 || document.pointerLockElement || !this.canCallBall()) return;
-        const id = this.sceneMgr.pickBall(e.clientX, e.clientY);
-        if (!id || id === 'cue') return;
-        e.stopImmediatePropagation();
-        this.toggleCallBall(id);
-      }, true);
+      domEl.addEventListener(
+        'mousedown',
+        (e) => {
+          if (e.button !== 0 || this.review.active || document.pointerLockElement || !this.canCallBall())
+            return;
+          const id = this.sceneMgr.pickBall(e.clientX, e.clientY);
+          if (!id || id === 'cue') return;
+          e.stopImmediatePropagation();
+          this.toggleCallBall(id);
+        },
+        true,
+      );
       this.elMatchMid.addEventListener('click', (e) => {
         const btn = (e.target as Element).closest<HTMLButtonElement>('[data-call]');
         if (!btn?.dataset.call) return;
@@ -404,7 +468,7 @@ class SnookerApp {
       });
     }
     domEl.addEventListener('mousemove', (e) => {
-      if (!this.isPlacingCueBall) return;
+      if (!this.isPlacingCueBall || this.review.active) return;
       this.sceneMgr.skipIntroFlyover();
       const pt = this.sceneMgr.screenToTableXY(e.clientX, e.clientY);
       if (!pt) return;
@@ -420,7 +484,7 @@ class SnookerApp {
     });
 
     domEl.addEventListener('mousedown', (e) => {
-      if (!this.isPlacingCueBall || e.button !== 0) return;
+      if (!this.isPlacingCueBall || this.review.active || e.button !== 0) return;
       e.stopPropagation();
       this.sound.unlock();
       this.sceneMgr.skipIntroFlyover();
@@ -428,7 +492,22 @@ class SnookerApp {
     });
 
     window.addEventListener('keydown', (e) => {
-      if (document.activeElement?.tagName === 'INPUT') return;
+      if (
+        e.defaultPrevented ||
+        this.review.active ||
+        this.studio.editing ||
+        document.querySelector('dialog[open]') ||
+        document.activeElement?.tagName === 'INPUT'
+      )
+        return;
+      if (!e.repeat && e.code === 'KeyQ') {
+        this.inspect(false);
+        return;
+      }
+      if (!e.repeat && (e.code === 'KeyG' || e.code === 'KeyT')) {
+        this.gesture(e.code === 'KeyT' ? 'tap' : 'sorry');
+        return;
+      }
 
       if (e.code === 'Space' && !e.repeat) {
         e.preventDefault();
@@ -444,9 +523,7 @@ class SnookerApp {
       } else if (e.key === 'v' || e.key === 'V') {
         if (this.isOpponentTurn() && !this.isPlayingShot) {
           const spec = this.sceneMgr.cycleSpectatorMode();
-          this.showToast(
-            spec === 'tv_baulk' ? '对手观战视角：球台全景' : '对手观战视角：演播室跟拍',
-          );
+          this.showToast(spec === 'tv_baulk' ? '对手观战视角：球台全景' : '对手观战视角：演播室跟拍');
         } else {
           this.cycleCameraMode();
         }
@@ -487,9 +564,14 @@ class SnookerApp {
   }
 
   private canCallBall(): boolean {
-    return isEight && this.matchState.phase === 'playing' && this.canLocalPlayerAct() &&
-      !this.isPlacingCueBall && !this.strokeCtrl.getReadout().isStroking &&
-      eight.targets(this.matchState).some(b => b.id !== 'p8');
+    return (
+      isEight &&
+      this.matchState.phase === 'playing' &&
+      this.canLocalPlayerAct() &&
+      !this.isPlacingCueBall &&
+      !this.strokeCtrl.getReadout().isStroking &&
+      eight.targets(this.matchState).some((b) => b.id !== 'p8')
+    );
   }
 
   private toggleCallBall(id: string): void {
@@ -527,10 +609,7 @@ class SnookerApp {
   private canLocalPlayerAct(): boolean {
     if (this.isPlayingShot || this.onlineWaitingShotAck) return false;
     if (this.appMode === 'practice') return !this.coach.demonstrating;
-    if (
-      this.matchState.phase === 'awaiting_foul_decision' ||
-      this.matchState.phase === 'frame_over'
-    ) {
+    if (this.matchState.phase === 'awaiting_foul_decision' || this.matchState.phase === 'frame_over') {
       return false;
     }
     if (this.appMode === 'ai') return this.matchState.activePlayer === 0;
@@ -583,9 +662,11 @@ class SnookerApp {
             <button id="btnCoach" class="btn" aria-controls="coach" title="展开或收起随台教学">教学</button>
             <button id="btnRetry" class="btn" title="快捷键 R">↺ 重打 (R)</button>
           </span>
+          <button id="cup" class="btn ${isEight ? 'hidden' : ''}">职业赛</button>
           <button id="btnMenu" class="btn"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M2 7h4m6 0h10M2 17h10m6 0h4"/><circle cx="9" cy="7" r="3"/><circle cx="15" cy="17" r="3"/></svg>设置</button>
         </div>
 
+        ${deskMarkup}
         <aside id="coach" class="panel coach hidden"></aside>
         <div id="scoreboardWrap" class="scoreboard-wrap">
           <div class="panel scoreboard">
@@ -755,25 +836,37 @@ class SnookerApp {
     const marginKey = 'snooker.aiConcedeMargin';
     try {
       const saved = localStorage.getItem(marginKey);
-      if (saved && Array.from(concedeSelect.options).some(option => option.value === saved)) {
+      if (saved && Array.from(concedeSelect.options).some((option) => option.value === saved)) {
         this.aiConcedeMargin = Number(saved);
       }
-    } catch { /* Storage can be disabled in private browsing. */ }
+    } catch {
+      /* Storage can be disabled in private browsing. */
+    }
     concedeSelect.value = String(this.aiConcedeMargin);
     concedeSelect.addEventListener('change', () => {
       this.aiConcedeMargin = Number(concedeSelect.value);
-      try { localStorage.setItem(marginKey, concedeSelect.value); } catch { /* Session only. */ }
-      this.showToast(this.aiConcedeMargin
-        ? `轮到 AI 时，清台仍落后至少 ${this.aiConcedeMargin} 分就会认输`
-        : '已关闭 AI 自动认输');
+      try {
+        localStorage.setItem(marginKey, concedeSelect.value);
+      } catch {
+        /* Session only. */
+      }
+      this.showToast(
+        this.aiConcedeMargin
+          ? `轮到 AI 时，清台仍落后至少 ${this.aiConcedeMargin} 分就会认输`
+          : '已关闭 AI 自动认输',
+      );
     });
 
-    root.querySelector('#btnNewFrame')!.addEventListener('click', () => this.startNewMatch());
+    root.querySelector('#btnNewFrame')!.addEventListener('click', () => {
+      if ((this.matchState.tour?.format ?? 1) > 1 && !confirm('重开整场比赛？当前局分将清零。')) return;
+      this.startNewMatch();
+    });
     root.querySelector('#btnConcede')!.addEventListener('click', () => {
       if (!this.isMatchMode() || this.isPlayingShot) return;
       this.cancelAITurn();
       const conceder = this.appMode === 'ai' ? 0 : this.matchState.activePlayer;
       this.matchState = concedeFrame(this.matchState, conceder);
+      if (!isEight) this.sound.referee(cup.complete(this.matchState) ? 'match' : 'frame');
       this.syncMatchHud();
     });
 
@@ -796,7 +889,8 @@ class SnookerApp {
     });
 
     this.coach = new PracticeCoach(
-      root.querySelector('#coach')!, root.querySelector('#btnCoach')!,
+      root.querySelector('#coach')!,
+      root.querySelector('#btnCoach')!,
       () => this.loadDrill(this.currentDrill, 'follow'),
       () => this.loadDrill(this.currentDrill, 'demo'),
     );
@@ -885,7 +979,9 @@ class SnookerApp {
     const sampleButton = root.querySelector('#btnSample') as HTMLButtonElement;
     const refreshSamples = () => {
       const status = this.sound.sampleStatus;
-      sampleStatus.textContent = { loading: '音效加载中', recorded: '实录混音 v2.1', fallback: '合成音效' }[status];
+      sampleStatus.textContent = { loading: '音效加载中', recorded: '实录混音 v2.1', fallback: '合成音效' }[
+        status
+      ];
       sampleButton.disabled = status === 'loading';
       sampleButton.textContent = status === 'fallback' ? '重新加载实录' : '试听';
     };
@@ -915,7 +1011,11 @@ class SnookerApp {
     const online = this.appMode === 'online_1v1';
     const aid = document.querySelector<HTMLButtonElement>('#btnAid')!;
     const trace = document.querySelector<HTMLButtonElement>('#btnTrace')!;
-    const labels: Record<AimAidLevel, string> = { novice: '新手全辅助', amateur: '进阶短线', pro: '职业无辅助' };
+    const labels: Record<AimAidLevel, string> = {
+      novice: '新手全辅助',
+      amateur: '进阶短线',
+      pro: '职业无辅助',
+    };
     aid.disabled = trace.disabled = online;
     aid.textContent = online ? '联机禁用' : labels[this.sceneMgr.getAimAidLevel()];
     trace.textContent = online ? '联机禁用' : this.showTrace ? '开启' : '关闭';
@@ -923,8 +1023,14 @@ class SnookerApp {
   }
 
   private switchMode(mode: AppMode, autoJoinRoomCode?: string): void {
+    this.leaveExtras();
+    this.review.clear();
     this.coach.leave();
     this.appMode = mode;
+    document.querySelector('.hud')!.classList.toggle('training', mode === 'practice');
+    document.querySelector('#studio')!.classList.toggle('hidden', mode !== 'practice');
+    this.onlineClient.music = this.desk.entries[0];
+    this.onlineClient.format = this.desk.format;
     this.sceneMgr.setOnlineMatch(mode === 'online_1v1');
     this.syncAimSettings();
     this.elLastRuling.textContent = '';
@@ -979,6 +1085,8 @@ class SnookerApp {
 
   private updateUrlRoomCode(code: string | null): void {
     const url = new URL(window.location.href);
+    url.searchParams.delete('mode');
+    url.searchParams.delete('rack');
     if (this.appMode === 'practice') url.searchParams.set('drill', this.currentDrill);
     else url.searchParams.delete('drill');
     if (code) url.searchParams.set('room', code);
@@ -1036,6 +1144,7 @@ class SnookerApp {
 
     this.elModalCard.innerHTML = `
       <h2>好友对战</h2>
+      ${isEight ? '' : `<div class="input-row"><label>建房赛制 <select class="select" id="netFormat">${formatsHtml(this.desk.format)}</select></label><label>入场曲 <select class="select" id="netMusic">${options(cup.music, this.desk.entries[0])}</select></label></div>`}
       ${statusLine}
       <div class="input-row">
         <label for="nickInput">昵称</label><input class="text-input" id="nickInput" maxlength="12" placeholder="你的昵称（默认：我）" value="我" />
@@ -1053,10 +1162,23 @@ class SnookerApp {
     `;
     this.elModalBackdrop.classList.remove('hidden');
 
+    const netMusic = this.elModalCard.querySelector<HTMLSelectElement>('#netMusic');
+    if (netMusic)
+      netMusic.onchange = () => {
+        this.onlineClient.music = Number(netMusic.value);
+        this.desk.entries[0] = this.onlineClient.music;
+        this.sound.unlock();
+        this.sound.entrance(this.onlineClient.music);
+      };
     const nickInput = this.elModalCard.querySelector('#nickInput') as HTMLInputElement;
     const codeInput = this.elModalCard.querySelector('#joinCodeInput') as HTMLInputElement;
 
     this.elModalCard.querySelector('#btnCreateRoom')!.addEventListener('click', () => {
+      if (!isEight)
+        this.onlineClient.format = Number(
+          this.elModalCard.querySelector<HTMLSelectElement>('#netFormat')!.value,
+        );
+      this.sound.unlock();
       this.onlineClient.createRoom(nickInput.value || '房主');
     });
     this.elModalCard.querySelector('#btnJoinRoom')!.addEventListener('click', () => {
@@ -1079,7 +1201,11 @@ class SnookerApp {
     this.aiCuePullback = 0.025;
   }
 
-  private startNewMatch(): void {
+  private startNewMatch(advance = false): void {
+    this.leaveExtras();
+    const saved = this.pendingLoad;
+    this.pendingLoad = null;
+    if (!advance || cup.complete(this.matchState)) this.review.clear();
     this.cancelAITurn();
     this.sceneMgr.clearPocketAnimations();
     this.sound.cancelShot();
@@ -1089,15 +1215,28 @@ class SnookerApp {
     this.localEvaluation = null;
     this.elLastRuling.textContent = '';
     const starter = this.appMode === 'ai' ? this.nextAIBreaker : 0;
-    if (this.appMode === 'ai') this.nextAIBreaker = starter === 0 ? 1 : 0;
-    this.matchState = createNewFrame(starter);
+    this.matchState =
+      saved ??
+      (isEight
+        ? createNewFrame(starter)
+        : advance && this.matchState.tour
+          ? cup.nextFrame(this.matchState)
+          : cup.startTour(this.desk.format, starter, [...this.desk.entries]));
+    if (this.appMode === 'ai') this.nextAIBreaker = (this.matchState.tour?.starter ?? starter) === 0 ? 1 : 0;
     this.balls = cloneBalls(this.matchState.balls);
     this.sceneMgr.syncBallsInitial(this.balls);
     this.sceneMgr.renderShotTrace(null);
     this.strokeCtrl.resetTipCenter();
     this.strokeCtrl.elevation = 0.028;
     this.strokeCtrl.setAimAngleImmediate(0);
+    if (saved) {
+      this.sceneMgr.skipIntroFlyover();
+      this.resumeTurn();
+      return;
+    }
     this.sceneMgr.playIntroFlyover();
+    this.syncMatchHud();
+    this.intro();
     if (this.isAITurn()) {
       this.strokeCtrl.releaseCursor();
       this.beginAIShot();
@@ -1105,7 +1244,11 @@ class SnookerApp {
     }
     this.enterCueBallPlacement(false);
     this.showTurnBanner(
-      this.appMode === 'ai' ? '本局由你开球' : isEight ? '中式八球 · 本地双人' : '斯诺克 · 本地双人',
+      this.appMode === 'ai'
+        ? '本局由你开球'
+        : isEight
+          ? '中式八球 · 本地双人'
+          : this.getPlayerLabel(this.matchState.activePlayer) + ' 开球',
       '在' + this.placementArea + '选择开球位 · 左键放置 · 空格俯视全局',
     );
   }
@@ -1120,7 +1263,326 @@ class SnookerApp {
     }, 1850);
   }
 
+  private bindExtras(root: HTMLElement) {
+    const bind = (id: string, fn: () => void) =>
+      (root.querySelector<HTMLButtonElement>('#' + id)!.onclick = fn);
+    this.review = new Review(
+      this.sceneMgr,
+      defaultPhysicsEngine,
+      () => {
+        this.strokeCtrl.setAimAngleImmediate(this.review.returnAngle);
+        this.strokeCtrl.setEnabled(this.canLocalPlayerAct() && !this.isPlacingCueBall);
+        if (this.matchState.phase === 'frame_over' && this.isMatchMode()) this.syncMatchHud();
+      },
+      (text) => this.showToast(text),
+    );
+    this.studio = new Studio(
+      this.sceneMgr,
+      (l, shot) => this.runStudio(l, shot),
+      () => this.loadDrill(this.currentDrill),
+    );
+    if (this.desk.venue) this.sceneMgr.venue.set(this.desk.venue);
+    bind('walk', () => this.inspect(false));
+    bind('replay', () => this.inspect(true));
+    bind('tap', () => this.gesture('tap'));
+    bind('sorry', () => this.gesture('sorry'));
+    bind('studio', () => this.editStudio());
+    bind('showStats', () => {
+      if (this.matchState.tour)
+        this.desk.showStats(this.matchState.tour, [this.getPlayerLabel(0), this.getPlayerLabel(1)]);
+    });
+    bind('cup', () => {
+      this.strokeCtrl.releaseCursor();
+      this.desk.settings(
+        (mode) => {
+          if (mode === 'save') return this.saveMatch();
+          if (mode === 'load') {
+            try {
+              const saved = JSON.parse(localStorage.getItem('fc.match') || '');
+              if (!saved.state.tour || !['ai', 'local_1v1'].includes(saved.mode) || !saved.state.tour.format)
+                throw Error();
+              this.desk.format = saved.state.tour.format;
+              this.desk.style = saved.style;
+              this.aiDifficulty = this.elAiDiffSelect.value = saved.difficulty;
+              saved.state.tour.ready = Date.now();
+              this.pendingLoad = saved.state;
+              this.switchMode(saved.mode);
+            } catch {
+              this.pendingLoad = null;
+              this.showToast('没有可恢复的本地存档');
+            }
+          } else this.switchMode(mode as AppMode);
+        },
+        (i) => {
+          this.sound.unlock();
+          this.sound.entrance(i);
+        },
+        () => {
+          if (this.sound.isMuted()) {
+            this.showToast('请先取消静音');
+            return;
+          }
+          this.sound.unlock();
+          this.sound.referee(['32', 'miss4', '147', 'play'][this.previewCall++ % 4], true);
+        },
+        () => {
+          this.sound.unlock();
+          this.sceneMgr.venue.set(this.desk.venue);
+          this.sound.setReferee(!!this.desk.voice);
+        },
+        this.canSave(),
+        this.appMode,
+      );
+    });
+  }
+
+  private canSave() {
+    return (
+      !!this.matchState.tour?.format && ['ai', 'local_1v1'].includes(this.appMode) && !this.isPlayingShot
+    );
+  }
+  private saveMatch() {
+    if (!this.canSave()) {
+      this.showToast('请在本地普通比赛球停后存档');
+      return;
+    }
+    try {
+      localStorage.setItem(
+        'fc.match',
+        JSON.stringify({
+          state: this.matchState,
+          mode: this.appMode,
+          difficulty: this.aiDifficulty,
+          style: this.desk.style,
+        }),
+      );
+      this.showToast('比赛已保存到本机');
+      return true;
+    } catch {
+      this.showToast('本机存储不可用');
+      return false;
+    }
+  }
+  private intro() {
+    const t = this.matchState.tour;
+    if (!t || t.frames[0] + t.frames[1]) return;
+    this.sound.entrance(t.entries[0]);
+    this.sound.entrance(t.entries[1], t.entries[0] ? 2.25 : 0);
+  }
+  private leaveExtras() {
+    this.review.stop();
+    if (this.studio.editing || this.studio.playing) this.sceneMgr.setCameraMode(this.previousView);
+    this.studio.close();
+    this.studioShot = null;
+    document.querySelector('.hud')!.classList.remove('editing');
+    this.desk.clear();
+  }
+  private resumeTurn() {
+    this.cancelAITurn();
+    this.isPlacingCueBall = false;
+    this.strokeCtrl.setEnabled(false);
+    this.balls = cloneBalls(this.matchState.balls);
+    this.sceneMgr.applyBallStates(this.balls);
+    this.syncMatchHud();
+    if (!this.canLocalPlayerAct()) {
+      this.scheduleAITurnIfNeeded();
+      return;
+    }
+    if (this.matchState.cueBallInHand) this.enterCueBallPlacement();
+    else {
+      this.autoPreAimAtTarget();
+      this.strokeCtrl.setEnabled(true);
+    }
+  }
+
+  private gesture(kind: 'tap' | 'sorry') {
+    if (!this.isMatchMode() || Date.now() - this.lastSalute < 1400) return;
+    this.lastSalute = Date.now();
+    this.sound.unlock();
+    if (kind === 'tap') this.sound.knock();
+    if (this.appMode === 'online_1v1') this.onlineClient.salute(kind);
+    this.desk.salute(
+      this.appMode === 'local_1v1'
+        ? this.getPlayerLabel(
+            kind === 'tap'
+              ? this.matchState.activePlayer
+              : ((1 - this.matchState.activePlayer) as PlayerIndex),
+          )
+        : '你',
+      kind,
+    );
+  }
+  private inspect(replay: boolean) {
+    if (
+      this.review.active ||
+      this.studio.editing ||
+      this.coach.demonstrating ||
+      this.isPlayingShot ||
+      (this.isOpponentTurn() && this.matchState.phase !== 'frame_over') ||
+      (this.matchState.phase === 'awaiting_foul_decision' && this.isMatchMode()) ||
+      this.aiPendingAction ||
+      this.onlineWaitingShotAck
+    ) {
+      this.showToast('请在自己出杆前使用');
+      return;
+    }
+    if (this.isMatchMode() && this.matchState.tour?.format === 0 && this.matchState.phase !== 'frame_over') {
+      this.showToast('限时赛结束后可回放');
+      return;
+    }
+    this.strokeCtrl.setEnabled(false);
+    this.strokeCtrl.releaseCursor();
+    this.sceneMgr.skipIntroFlyover();
+    this.elModalBackdrop.classList.add('hidden');
+    this.sceneMgr.renderShotTrace(null);
+    this.sceneMgr.hideEquipment();
+    this.review.start(
+      replay,
+      this.balls,
+      this.strokeCtrl.aimAngle,
+      isEight || (this.appMode === 'online_1v1' && this.matchState.phase !== 'frame_over')
+        ? undefined
+        : (result) => {
+            const balls = result.initialBalls.filter((b) => b.status === 'on_table');
+            const rack = encode({
+              balls,
+              target: result.telemetry.firstHitBallId ?? '',
+              zone: null,
+              radius: 0.15,
+            });
+            try {
+              decode(rack);
+            } catch {
+              this.showToast('球贴近袋口，无法完整还原球型');
+              return;
+            }
+            const url = new URL(location.href);
+            url.search = new URLSearchParams({ game: 'snooker', rack }).toString();
+            window.open(url, '_blank', 'noopener');
+          },
+    );
+  }
+  private editStudio(layout?: Layout) {
+    if (this.appMode !== 'practice' || isEight) return;
+    this.cancelAITurn();
+    this.coach.leave();
+    this.sound.cancelShot();
+    this.isPlayingShot = false;
+    this.studioShot = null;
+    this.sceneMgr.clearPocketAnimations();
+    this.sceneMgr.renderShotTrace(null);
+    this.strokeCtrl.setEnabled(false);
+    this.strokeCtrl.releaseCursor();
+    if (!this.studio.playing && !this.studio.editing) this.previousView = this.sceneMgr.getCameraMode();
+    this.sceneMgr.setCameraMode('overhead');
+    this.sceneMgr.skipIntroFlyover();
+    const balls = cloneBalls(this.preShotBalls).filter((b) => b.status === 'on_table');
+    this.studio.open(
+      layout ??
+        (this.studio.playing
+          ? this.studio.layout
+          : { balls, target: balls.find((b) => b.id !== 'cue')?.id ?? '', zone: null, radius: 0.15 }),
+    );
+    document.querySelector('.hud')!.classList.add('editing');
+  }
+  private runStudio(l: Layout, shot?: ShotInput) {
+    this.cancelAITurn();
+    this.sound.cancelShot();
+    this.isPlayingShot = false;
+    this.activeResult = null;
+    this.sceneMgr.clearPocketAnimations();
+    this.sceneMgr.renderShotTrace(null);
+    this.balls = cloneBalls(l.balls);
+    this.preShotBalls = cloneBalls(this.balls);
+    this.sceneMgr.applyBallStates(this.balls);
+    document.querySelector('.hud')!.classList.remove('editing');
+    this.sceneMgr.setCameraMode(this.previousView);
+    const cue = this.balls.find((b) => b.id === 'cue')!,
+      target = this.balls.find((b) => b.id === l.target);
+    if (shot) this.studioShot = shot;
+    const line =
+      this.studioShot?.aimAngle ??
+      (target ? Math.atan2(target.pos.y - cue.pos.y, target.pos.x - cue.pos.x) : 0);
+    this.strokeCtrl.setAimAngleImmediate(line);
+    this.strokeCtrl.resetTipCenter();
+    this.strokeCtrl.setEnabled(!shot);
+    if (shot) {
+      this.sound.unlock();
+      this.aiPendingAction = { shot, thoughtSummary: '工坊试打', intent: 'pot' };
+      this.aiStartAngle = line;
+      this.aiAnimPhase = 'aiming';
+    }
+  }
+  private updateClock() {
+    const s = this.matchState,
+      t = s.tour;
+    if (this.appMode === 'practice' || !t || t.format !== 0 || s.phase === 'frame_over') return;
+    const now = Date.now() + (this.appMode === 'online_1v1' ? this.onlineClient.clockOffset : 0);
+    const next = this.localEvaluation?.nextState.tour ?? this.onlinePendingAuthoritative?.state.tour;
+    this.desk.clock(this.isPlayingShot && next && !t.end ? next : t, now, this.isPlayingShot, (last) =>
+      this.sound.tick(last),
+    );
+    if (!t.end || this.isPlayingShot || t.blue || now < Math.min(t.end, t.due)) return;
+    if (this.appMode === 'online_1v1') {
+      if (now - this.lastClockCheck > 450) {
+        this.lastClockCheck = now;
+        this.onlineClient.checkClock();
+      }
+      return;
+    }
+    const updated = cup.expired(s, now);
+    if (updated === s) return;
+    this.matchState = updated;
+    this.resumeTurn();
+    this.sound.referee(
+      updated.tour?.blue
+        ? 'blue'
+        : updated.winner !== null
+          ? 'match'
+          : 'foul' + (updated.scores[updated.activePlayer] - s.scores[updated.activePlayer]),
+    );
+    this.showToast(
+      updated.tour?.blue
+        ? '时间到 · 蓝球决胜'
+        : updated.winner !== null
+          ? '时间到'
+          : '出杆超时 · 对手全台自由球',
+    );
+  }
+  private announce(prev: PlayerIndex, preBreak: number, foul?: FoulDetail) {
+    const s = this.matchState,
+      t = s.tour;
+    if (!t) return;
+    if (t.blue && s.phase !== 'frame_over') {
+      if (!t.attempts) this.sound.referee('blue');
+      return;
+    }
+    const points =
+      foul?.penaltyPoints ??
+      (s.preShotSnapshot ? s.scores[1 - prev] - s.preShotSnapshot.scores[1 - prev] : 0);
+    const made = s.currentBreak > preBreak && s.activePlayer === prev;
+    const call =
+      s.phase === 'frame_over'
+        ? cup.complete(s)
+          ? 'match'
+          : 'frame'
+        : points > 0
+          ? (foul?.isMiss ? 'miss' : 'foul') + points
+          : made
+            ? String(s.currentBreak)
+            : '';
+    this.sound.referee(call);
+    if (s.phase !== 'frame_over') this.desk.flash(t);
+    if (made && t.last === 'long' && s.currentBreak < 50 && this.desk.venue !== 3)
+      this.sound.playApplause('good');
+  }
+
   private autoPreAimAtTarget(): void {
+    if (
+      !isEight &&
+      (this.desk.auto === 'manual' || (this.appMode === 'online_1v1' && this.desk.auto === 'recommended'))
+    )
+      return;
     const cue = this.balls.find((b) => b.id === 'cue' && b.status === 'on_table');
     if (!cue) return;
     const live = this.balls.filter((b) => b.status === 'on_table' && b.color !== 'cue');
@@ -1140,15 +1602,36 @@ class SnookerApp {
     let nearest = candidates[0];
     let bestD = Infinity;
     for (const c of candidates) {
-      const d = Math.hypot(c.pos.x - cue.pos.x, c.pos.y - cue.pos.y);
+      let d = Math.hypot(c.pos.x - cue.pos.x, c.pos.y - cue.pos.y);
+      if (!isEight && this.desk.auto === 'recommended') {
+        const blocked = (a: Vec2, b: Vec2) =>
+          live.some((o) => {
+            if (o === c) return false;
+            const x = b.x - a.x,
+              y = b.y - a.y;
+            const t = Math.max(0, Math.min(1, ((o.pos.x - a.x) * x + (o.pos.y - a.y) * y) / (x * x + y * y)));
+            return Math.hypot(o.pos.x - a.x - t * x, o.pos.y - a.y - t * y) < 2 * BALL_RADIUS;
+          });
+        const base = Math.atan2(c.pos.y - cue.pos.y, c.pos.x - cue.pos.x);
+        d +=
+          Math.min(
+            ...TABLE.pockets.map((p) => {
+              const x = p.dropCenter.x - c.pos.x,
+                y = p.dropCenter.y - c.pos.y;
+              return (
+                Math.hypot(x, y) +
+                2 * (1 - Math.cos(Math.atan2(y, x) - base)) +
+                (blocked(c.pos, p.dropCenter) ? 6 : 0)
+              );
+            }),
+          ) + (blocked(cue.pos, c.pos) ? 12 : 0);
+      }
       if (d < bestD) {
         bestD = d;
         nearest = c;
       }
     }
-    this.strokeCtrl.setAimAngleImmediate(
-      Math.atan2(nearest.pos.y - cue.pos.y, nearest.pos.x - cue.pos.x),
-    );
+    this.strokeCtrl.setAimAngleImmediate(Math.atan2(nearest.pos.y - cue.pos.y, nearest.pos.x - cue.pos.x));
   }
 
   private scheduleAITurnIfNeeded(): void {
@@ -1197,7 +1680,12 @@ class SnookerApp {
 
   private beginAIShot(): void {
     this.strokeCtrl.setEnabled(false);
-    if (!isEight && this.isAITurn() && shouldAIConcede(this.matchState, this.aiConcedeMargin)) {
+    if (
+      !isEight &&
+      this.matchState.tour?.format !== 0 &&
+      this.isAITurn() &&
+      shouldAIConcede(this.matchState, this.aiConcedeMargin)
+    ) {
       this.cancelAITurn();
       this.matchState = concedeFrame(this.matchState, 1);
       this.syncMatchHud();
@@ -1205,7 +1693,8 @@ class SnookerApp {
     }
     this.ensureCueBallPlacedInD();
 
-    const action = defaultSnookerAI.chooseShot(
+    const opponent = isEight ? defaultSnookerAI : new TacticalSnookerAI(this.desk.style);
+    const action = opponent.chooseShot(
       this.matchState,
       defaultPhysicsEngine,
       this.aiDifficulty,
@@ -1237,19 +1726,26 @@ class SnookerApp {
     this.aiStartAngle = this.strokeCtrl.aimAngle;
     this.sceneMgr.triggerCameraTransition(0.75);
     this.showTurnBanner(
-      this.matchState.phase === 'break_off' ? '本局由 AI 开球' : `AI (${DIFFICULTY_LABELS[this.aiDifficulty]}) 回合`,
-      this.matchState.phase === 'break_off' && !navigator.userActivation?.hasBeenActive && !this.sound.isMuted()
+      this.matchState.phase === 'break_off'
+        ? '本局由 AI 开球'
+        : `AI (${DIFFICULTY_LABELS[this.aiDifficulty]}) 回合`,
+      this.matchState.phase === 'break_off' &&
+        !navigator.userActivation?.hasBeenActive &&
+        !this.sound.isMuted()
         ? '点击球桌开启声音 · 按 V 切换观战视角'
         : `${action.thoughtSummary} · 按 V 切换演播室 / 球台全景`,
     );
   }
 
   private legalPosition(pos: Vec2): boolean {
-    return isEight ? eight.validPlacement(this.matchState, pos) :
-      defaultPhysicsEngine.isValidDPosition(pos, this.matchState.balls);
+    if (this.matchState.tour?.anywhere) return cup.validAnywhere(this.matchState, pos);
+    return isEight
+      ? eight.validPlacement(this.matchState, pos)
+      : defaultPhysicsEngine.isValidDPosition(pos, this.matchState.balls);
   }
 
   private get placementArea(): string {
+    if (this.matchState.tour?.anywhere) return '全台';
     return isEight ? (this.matchState.pool?.hand === 'head' ? '开球线后' : '全台') : 'D 区';
   }
 
@@ -1257,11 +1753,7 @@ class SnookerApp {
     if (isEight) return;
     if (!this.matchState.cueBallInHand) return;
     const cue = this.matchState.balls.find((b) => b.id === 'cue');
-    if (
-      cue &&
-      cue.status === 'on_table' &&
-      this.legalPosition(cue.pos)
-    ) {
+    if (cue && cue.status === 'on_table' && this.legalPosition(cue.pos)) {
       if (this.matchState.phase === 'ball_in_hand_d') {
         this.matchState = placeCueBallInD(this.matchState, { x: cue.pos.x, y: cue.pos.y });
       }
@@ -1295,10 +1787,13 @@ class SnookerApp {
   }
 
   private clampToBaulkD(pos: Vec2): Vec2 {
-    if (isEight) {
-      const xMax = this.matchState.pool?.hand === 'head' ? BAULK_LINE_X - 0.0001 : TABLE.halfLength - BALL_RADIUS;
-      return {x: Math.max(-TABLE.halfLength + BALL_RADIUS, Math.min(xMax,pos.x)),
-        y: Math.max(-TABLE.halfWidth + BALL_RADIUS, Math.min(TABLE.halfWidth - BALL_RADIUS,pos.y))};
+    if (isEight || this.matchState.tour?.anywhere) {
+      const xMax =
+        this.matchState.pool?.hand === 'head' ? BAULK_LINE_X - 0.0001 : TABLE.halfLength - BALL_RADIUS;
+      return {
+        x: Math.max(-TABLE.halfLength + BALL_RADIUS, Math.min(xMax, pos.x)),
+        y: Math.max(-TABLE.halfWidth + BALL_RADIUS, Math.min(TABLE.halfWidth - BALL_RADIUS, pos.y)),
+      };
     }
     const x = Math.min(BAULK_LINE_X, pos.x);
     let y = pos.y;
@@ -1347,11 +1842,7 @@ class SnookerApp {
       return;
     }
     const cue = this.matchState.balls.find((b) => b.id === 'cue');
-    if (
-      cue &&
-      cue.status === 'on_table' &&
-      this.legalPosition(cue.pos)
-    ) {
+    if (cue && cue.status === 'on_table' && this.legalPosition(cue.pos)) {
       this.placementPos = { x: cue.pos.x, y: cue.pos.y };
     } else {
       this.placementPos = this.findDefaultValidDPos();
@@ -1451,6 +1942,8 @@ class SnookerApp {
   }
 
   private syncMatchHud(): void {
+    document.getElementById('btnNewFrame')!.textContent =
+      (this.matchState.tour?.format ?? 1) > 1 ? '重开比赛' : '新开一局';
     if (!this.isMatchMode()) return;
 
     const st = this.matchState;
@@ -1468,13 +1961,13 @@ class SnookerApp {
     this.elP1Box.classList.toggle('active', st.activePlayer === 1 && st.phase !== 'frame_over');
 
     if (st.pool) {
-      for (const seat of [0,1] as const) {
+      for (const seat of [0, 1] as const) {
         const label = seat === 0 ? this.elP0Name : this.elP1Name;
         const score = seat === 0 ? this.elP0Score : this.elP1Score;
         const group = document.createElement('small');
         group.textContent = groupName(st, seat);
         label.append(group);
-        score.textContent = st.pool.groups[seat] ? String(7-st.scores[seat]) : '–';
+        score.textContent = st.pool.groups[seat] ? String(7 - st.scores[seat]) : '–';
         score.title = '本组剩余球数';
       }
     }
@@ -1482,20 +1975,31 @@ class SnookerApp {
     const canCall = this.canCallBall();
     const called = st.phase === 'playing' && st.pool?.calledBallId;
     const callLabel = called ? `<strong class="pool-call">已报 ${Number(called.slice(1))} 号</strong>` : '';
-    this.elMatchMid.innerHTML = st.pool ? `<span>${target.label} ${callLabel}</span><span class="pool-strip">${remaining(st, canCall)}</span>` : `
+    this.elMatchMid.innerHTML = st.pool
+      ? `<span>${target.label} ${callLabel}</span><span class="pool-strip">${remaining(st, canCall)}</span>`
+      : `
       <span><i class="target-dot" style="background:${hexToCss(target.colorHex)}"></i>${target.label}</span>
       <span>单杆 <b>${st.currentBreak}</b></span>
       <span>余分 <b>${st.remainingPointsOnTable}</b></span>
     `;
 
+    if (st.tour) {
+      this.elMatchMid.innerHTML = board(st, target.label);
+      const w = cup.wins(st);
+      this.sceneMgr.venue.score(
+        ` ${st.scores[0]}　 ${w[0]}　 ${cup.labelOf(st.tour.format)}　 ${w[1]}　 ${st.scores[1]}`,
+      );
+      if (st.phase === 'frame_over') this.desk.clear();
+    }
     const touching = defaultPhysicsEngine.detectTouchingBalls(this.balls);
     const subParts: string[] = [];
-    if (canCall) subParts.push(called ? '再点取消 · 点空白处瞄准' : '组合球须报球 · Esc 后点要进袋的球或上方球号');
+    if (canCall)
+      subParts.push(called ? '再点取消 · 点空白处瞄准' : '组合球须报球 · Esc 后点要进袋的球或上方球号');
 
     if (this.isOpponentTurn() && st.phase !== 'frame_over') {
       const oppLabel =
         this.appMode === 'ai'
-          ? `AI 思考与运杆中 (${defaultSnookerAI.name})`
+          ? `AI 思考与运杆中 · ${isEight ? defaultSnookerAI.name : styles[this.desk.style].label}`
           : `对手 (${this.getPlayerLabel(st.activePlayer)}) 瞄球中 · 按 V 切换观战机位`;
       subParts.push(`<span style="color:#38d9f5">${oppLabel}</span>`);
     } else {
@@ -1602,7 +2106,9 @@ class SnookerApp {
       const benName = this.getPlayerLabel(f.beneficiary);
       const freeHint = st.freeBallAvailable ? '（已形成斯诺克，选自己打可声明自由球）' : '';
 
-      this.elModalCard.innerHTML = st.pool ? breakDialog(st) : `
+      this.elModalCard.innerHTML = st.pool
+        ? breakDialog(st)
+        : `
         <h2>${f.isMiss ? '犯规并判未击中 (Foul & a Miss)' : '犯规判定 (Foul)'}</h2>
         <p>${offenderName} 犯规（${foulReasons(f)}），${benName} 获得 <b>+${f.penaltyPoints} 分</b>。<br/>请决定下一杆处理方式：${freeHint}</p>
         <div class="modal-actions">
@@ -1652,25 +2158,32 @@ class SnookerApp {
     } else if (st.phase === 'frame_over') {
       this.strokeCtrl.setEnabled(false);
       this.strokeCtrl.releaseCursor();
-      const winnerLabel =
-        st.winner === null ? '本局结束' : `${this.getPlayerLabel(st.winner)} 获胜！`;
+      const winnerLabel = st.winner === null ? '本局结束' : `${this.getPlayerLabel(st.winner)} 获胜！`;
       const p0L = this.getPlayerLabel(0);
       const p1L = this.getPlayerLabel(1);
       this.elModalCard.innerHTML = `
         <h2>${winnerLabel}</h2>
+        ${st.tour ? `<div class="series-result">${cup.complete(st) ? '比赛结束' : '局间休息'}　${cup.wins(st).join('　−　')}　${cup.labelOf(st.tour.format)}${st.tour.blue ? '　点蓝 ' + st.tour.blue.join('−') : ''}</div>${stats(st.tour)}` : ''}
         ${this.appMode === 'ai' && st.endReason === 'concession' && st.winner === 0 ? '<p>AI 已认输</p>' : ''}
-        ${st.pool ? '<p>'+ (st.pool.ending ?? '认输结束') +'</p>' : `<p>最终比分：<b>${p0L} ${st.scores[0]} : ${st.scores[1]} ${p1L}</b><br/>单局最高杆：${p0L} (${st.highestBreak[0]}) / ${p1L} (${st.highestBreak[1]})</p>`}
+        ${st.pool ? '<p>' + (st.pool.ending ?? '认输结束') + '</p>' : `<p>最终比分：<b>${p0L} ${st.scores[0]} : ${st.scores[1]} ${p1L}</b><br/>单局最高杆：${p0L} (${st.highestBreak[0]}) / ${p1L} (${st.highestBreak[1]})</p>`}
         <div class="modal-actions">
-          <button class="btn primary" id="btnRematch">再来一局</button>
+          <button class="btn primary" id="btnRematch">${st.tour && !cup.complete(st) ? '下一局' : '再来一场'}</button>
+          ${this.review.count ? '<button class="btn" id="finalReplay">回看比赛</button>' : ''}
+          ${this.canSave() ? '<button class="btn" id="intervalSave">局间存档</button>' : ''}
+          <a class="btn" href="./">返回大厅</a>
         </div>
       `;
       this.elModalBackdrop.classList.remove('hidden');
+      this.elModalCard.querySelector('#finalReplay')?.addEventListener('click', () => this.inspect(true));
+      this.elModalCard.querySelector('#intervalSave')?.addEventListener('click', (event) => {
+        (event.target as HTMLElement).textContent = this.saveMatch() ? '已存至本机' : '本机存储不可用';
+      });
       this.elModalCard.querySelector('#btnRematch')!.addEventListener('click', () => {
         this.elModalBackdrop.classList.add('hidden');
         if (this.appMode === 'online_1v1') {
           this.onlineClient.sendRematch();
         } else {
-          this.startNewMatch();
+          this.startNewMatch(true);
         }
       });
     } else if (!(this.appMode === 'online_1v1' && !(this.onlinePlayers[0] && this.onlinePlayers[1]))) {
@@ -1696,7 +2209,7 @@ class SnookerApp {
     else if (ny > 0.14) parts.push('高杆');
     else if (ny < -0.46) parts.push('强低杆');
     else if (ny < -0.28) parts.push('低杆');
-    else if (ny < -0.10) parts.push('中低/蹬杆');
+    else if (ny < -0.1) parts.push('中低/蹬杆');
     if (nx > 0.14) parts.push('右塞');
     else if (nx < -0.14) parts.push('左塞');
     return parts.length > 0 ? parts.join('+') : '中杆';
@@ -1704,6 +2217,7 @@ class SnookerApp {
 
   private loadDrill(drill: PracticeDrillId, mode: 'free' | 'demo' | 'follow' = 'free'): void {
     if (this.appMode !== 'practice') return;
+    this.leaveExtras();
     this.coach.reset(drill, mode === 'follow');
     this.sceneMgr.skipIntroFlyover();
     this.elTurnBanner.classList.remove('show');
@@ -1716,7 +2230,7 @@ class SnookerApp {
     this.activeResult = null;
     this.localEvaluation = null;
     const layout = createPracticeDrill(drill);
-    const sameSet = this.balls.length === layout.length && this.balls.every((b,i) => b.id === layout[i].id);
+    const sameSet = this.balls.length === layout.length && this.balls.every((b, i) => b.id === layout[i].id);
     this.balls = layout;
     this.preShotBalls = cloneBalls(layout);
     if (sameSet) this.sceneMgr.applyBallStates(layout);
@@ -1729,9 +2243,7 @@ class SnookerApp {
     const cue = this.balls.find((b) => b.id === 'cue');
     const target = this.balls.find((b) => b.id === 'red_1') ?? this.balls.find((b) => b.id !== 'cue');
     if (cue && target) {
-      this.strokeCtrl.setAimAngleImmediate(
-        Math.atan2(target.pos.y - cue.pos.y, target.pos.x - cue.pos.x),
-      );
+      this.strokeCtrl.setAimAngleImmediate(Math.atan2(target.pos.y - cue.pos.y, target.pos.x - cue.pos.x));
     } else {
       this.strokeCtrl.setAimAngleImmediate(0);
     }
@@ -1745,7 +2257,8 @@ class SnookerApp {
       this.strokeCtrl.releaseCursor();
       this.coach.begin();
       this.aiPendingAction = {
-        shot, thoughtSummary: lesson.name,
+        shot,
+        thoughtSummary: lesson.name,
         intent: drill === 'standard_rack' ? 'break_off' : drill === 'cushion_side_drill' ? 'safety' : 'pot',
       };
       this.aiAnimPhase = 'aiming';
@@ -1754,6 +2267,10 @@ class SnookerApp {
   }
 
   private retryPreviousShot(): void {
+    if (this.studio.playing) {
+      this.studio.start();
+      return;
+    }
     if (this.coach.demonstrating) {
       this.loadDrill(this.currentDrill, 'follow');
       return;
@@ -1788,7 +2305,10 @@ class SnookerApp {
   }
 
   private handlePlayerShotSubmit(rawShot: ShotInput): void {
-    if (!this.canLocalPlayerAct() || this.isPlacingCueBall) return;
+    if (this.review.active || this.studio.editing || document.querySelector('dialog[open]')) return;
+    const was = this.matchState;
+    this.updateClock();
+    if (was !== this.matchState || !this.canLocalPlayerAct() || this.isPlacingCueBall) return;
     if (this.appMode === 'online_1v1') {
       const clearance = computeCueClearance(this.balls, rawShot.aimAngle, rawShot.tipOffsetY, TABLE);
       const shot: ShotInput = {
@@ -1823,20 +2343,29 @@ class SnookerApp {
     const result = defaultPhysicsEngine.simulateShot(this.balls, shot);
     // Lock the referee's decision to the target and free ball at impact. Only
     // publish it after the very last drop animation, even on a long slow roll.
-    this.localEvaluation = this.appMode === 'ai' || this.appMode === 'local_1v1'
-      ? evaluateShot(this.matchState, result) : null;
+    this.localEvaluation =
+      this.appMode === 'ai' || this.appMode === 'local_1v1' ? evaluateShot(this.matchState, result) : null;
     this.activeResult = result;
     this.playbackTime = 0;
     this.playbackFrameIdx = 0;
     this.playedEventIdx = 0;
     this.isPlayingShot = true;
-    this.elSubStrip.querySelectorAll<HTMLButtonElement>('[data-nom], [data-fb]')
-      .forEach(button => { button.disabled = true; });
-    this.elMatchMid.querySelectorAll<HTMLButtonElement>('[data-call]').forEach(b => { b.disabled = true; });
+    this.elSubStrip.querySelectorAll<HTMLButtonElement>('[data-nom], [data-fb]').forEach((button) => {
+      button.disabled = true;
+    });
+    this.elMatchMid.querySelectorAll<HTMLButtonElement>('[data-call]').forEach((b) => {
+      b.disabled = true;
+    });
     this.sound.beginShot(result.events, result.shot);
-    if (this.appMode === 'practice') this.coach.fired();
+    this.review.record(
+      result,
+      this.isMatchMode() ? this.getPlayerLabel(this.matchState.activePlayer) : '训练',
+    );
+    if (this.appMode === 'practice' && !this.studio.playing) this.coach.fired();
 
-    this.sceneMgr.renderShotTrace((this.showTrace || this.coach.demonstrating) && this.appMode !== 'online_1v1' ? result : null);
+    this.sceneMgr.renderShotTrace(
+      (this.showTrace || this.coach.demonstrating) && this.appMode !== 'online_1v1' ? result : null,
+    );
     this.renderTelemetry(result);
 
     if (result.telemetry.miscued) {
@@ -1846,15 +2375,10 @@ class SnookerApp {
 
   private renderTelemetry(res: ShotSimulationResult): void {
     const t = res.telemetry;
-    const potted = res.events
-      .filter((e) => e.type === 'ball_pocket')
-      .map((e) => e.ballId);
+    const potted = res.events.filter((e) => e.type === 'ball_pocket').map((e) => e.ballId);
     const sepStr =
-      t.firstHitSeparationAngleDeg !== null
-        ? `${t.firstHitSeparationAngleDeg.toFixed(1)}°`
-        : '—';
-    const rollStr =
-      t.firstRollingTime !== null ? `${(t.firstRollingTime * 1000).toFixed(0)} ms` : '—';
+      t.firstHitSeparationAngleDeg !== null ? `${t.firstHitSeparationAngleDeg.toFixed(1)}°` : '—';
+    const rollStr = t.firstRollingTime !== null ? `${(t.firstRollingTime * 1000).toFixed(0)} ms` : '—';
 
     this.elTelemetryBody.innerHTML = `
       <div class="stat-row"><span>出杆速度</span><span>${res.shot.cueSpeed.toFixed(2)} m/s</span></div>
@@ -1867,22 +2391,38 @@ class SnookerApp {
   }
 
   private foulMessage(foul: FoulDetail): string {
-    if (isEight) return '犯规 · ' + foulReasons(foul) + ' · ' + (this.matchState.pool?.choice ? '等待选择' : this.placementArea + '自由球');
+    if (isEight)
+      return (
+        '犯规 · ' +
+        foulReasons(foul) +
+        ' · ' +
+        (this.matchState.pool?.choice ? '等待选择' : this.placementArea + '自由球')
+      );
     return `犯规：${foulReasons(foul)} · ${this.getPlayerLabel(foul.beneficiary)} +${foul.penaltyPoints} 分`;
   }
 
-  private showRuling(result: ShotSimulationResult, striker: PlayerIndex, announcement: string, foul?: FoulDetail): void {
+  private showRuling(
+    result: ShotSimulationResult,
+    striker: PlayerIndex,
+    announcement: string,
+    foul?: FoulDetail,
+  ): void {
     const message = foul ? this.foulMessage(foul) : announcement;
     // Retain the player's last call while the AI/opponent plays the next shot.
     if (!this.isRemoteStriker(striker)) {
       const name = (id: string | null): string => {
-        const ball = result.initialBalls.find(b => b.id === id);
-        return ball ? (isEight && ball.id !== 'cue' ? numberOf(ball)+' 号' : COLOR_LABELS[ball.color]) : '无';
+        const ball = result.initialBalls.find((b) => b.id === id);
+        return ball
+          ? isEight && ball.id !== 'cue'
+            ? numberOf(ball) + ' 号'
+            : COLOR_LABELS[ball.color]
+          : '无';
       };
-      const pots = result.events.filter(e => e.type === 'ball_pocket').map(e => name(e.ballId));
+      const pots = result.events.filter((e) => e.type === 'ball_pocket').map((e) => name(e.ballId));
       const label = this.appMode === 'local_1v1' ? this.getPlayerLabel(striker) : '你';
       const { firstHitBallId, distanceToFirstHit } = result.telemetry;
-      const distance = distanceToFirstHit === null ? '' : `，白球走行 ${(distanceToFirstHit * 1000).toFixed(1)} mm`;
+      const distance =
+        distanceToFirstHit === null ? '' : `，白球走行 ${(distanceToFirstHit * 1000).toFixed(1)} mm`;
       this.elLastRuling.textContent = `${label}的上一杆 · 首碰 ${name(firstHitBallId)}${distance} · 入袋 ${pots.join('、') || '无'} · ${message}`;
     }
     if (!(this.appMode === 'ai' && this.matchState.pendingFoul?.beneficiary === 1)) {
@@ -1891,8 +2431,10 @@ class SnookerApp {
   }
 
   private isRemoteStriker(striker: PlayerIndex): boolean {
-    return (this.appMode === 'ai' && striker === 1) ||
-      (this.appMode === 'online_1v1' && striker !== this.onlineSeat);
+    return (
+      (this.appMode === 'ai' && striker === 1) ||
+      (this.appMode === 'online_1v1' && striker !== this.onlineSeat)
+    );
   }
 
   private showToast(msg: string, duration = 2400): void {
@@ -1910,7 +2452,14 @@ class SnookerApp {
     this.aiAnimTimer += dt;
     const target = this.aiPendingAction.shot;
     const teaching = this.coach.demonstrating;
-    const peak = teaching ? this.coach.lesson.pull / 100 : 0.268;
+    if (!teaching && !isEight && this.appMode === 'ai')
+      this.aiAnimTimer += dt * (1 / styles[this.desk.style].tempo - 1);
+    const flowing = !teaching && !isEight && this.appMode === 'ai' && this.desk.style === 'flow';
+    const peak = teaching
+      ? this.coach.lesson.pull / 100
+      : flowing
+        ? Math.min(0.28, 0.095 + 0.049 * target.cueSpeed)
+        : 0.268;
 
     if (this.aiAnimPhase === 'aiming') {
       const dur = teaching ? 4.4 : 0.72;
@@ -1919,7 +2468,7 @@ class SnookerApp {
       const ease = 1 - Math.pow(1 - (teaching ? Math.min(1, p / 0.42) : p), 3);
       const delta = normalizeAngleDelta(this.aiStartAngle, target.aimAngle);
       this.strokeCtrl.setAimAngleImmediate(this.aiStartAngle + delta * ease);
-      this.aiCuePullback = 0.028;
+      this.aiCuePullback = 0.028 + (flowing ? 0.06 * Math.sin(p * Math.PI * 2) ** 2 : 0);
       if (p >= 1) {
         this.aiAnimPhase = 'backswing';
         this.aiAnimTimer = 0;
@@ -1937,9 +2486,9 @@ class SnookerApp {
     } else if (this.aiAnimPhase === 'strike') {
       // Slow down the demonstration only. A quadratic delivery reaches the
       // lesson's impact speed at the ball when played back at normal speed.
-      const dur = teaching ? 4 * (2 * peak / target.cueSpeed) : 0.11;
+      const dur = teaching ? 4 * ((2 * peak) / target.cueSpeed) : 0.11;
       const p = Math.min(1, this.aiAnimTimer / dur);
-      this.aiCuePullback = peak * (1 - (teaching ? p * p : p));
+      this.aiCuePullback = peak * (1 - (teaching || flowing ? p * p : p));
       if (teaching) this.coach.animate('strike', p);
       if (p >= 1) {
         const shotToFire = this.aiPendingAction.shot;
@@ -1977,6 +2526,12 @@ class SnookerApp {
     prevPhase: SnookerMatchState['phase'],
     nextState: SnookerMatchState,
   ): void {
+    if (this.desk.venue === 3) return;
+    if (nextState.currentBreak >= 147 && prevBreak < 147) {
+      this.sound.playApplause('maximum');
+      this.showTurnBanner('单杆 147', '满分杆');
+      return;
+    }
     if (prevPhase !== 'frame_over' && nextState.phase === 'frame_over') {
       this.sound.playApplause('frame');
     } else if (prevBreak < 100 && nextState.currentBreak >= 100) {
@@ -1992,6 +2547,11 @@ class SnookerApp {
     const dt = Math.min(0.05, (now - this.lastRafTime) / 1000);
     this.lastRafTime = now;
 
+    this.updateClock();
+    if (this.review.active) {
+      this.review.render(dt);
+      return;
+    }
     this.strokeCtrl.update(dt);
     if (this.coach.readyToReset(dt)) this.loadDrill(this.currentDrill, 'follow');
     this.stepAIAnimation(dt);
@@ -2042,9 +2602,7 @@ class SnookerApp {
       for (let i = 0; i < f0.balls.length; i++) {
         const snap0 = f0.balls[i];
         const snap1 =
-          f1.balls[i]?.id === snap0.id
-            ? f1.balls[i]
-            : f1.balls.find((x) => x.id === snap0.id) ?? snap0;
+          f1.balls[i]?.id === snap0.id ? f1.balls[i] : (f1.balls.find((x) => x.id === snap0.id) ?? snap0);
         const b = this.balls.find((x) => x.id === snap0.id);
         if (b) {
           if (alpha > 0 && snap0.status === 'on_table' && snap1.status === 'on_table') {
@@ -2083,6 +2641,7 @@ class SnookerApp {
           this.sceneMgr.applyBallStates(this.balls);
           this.showRuling(res, auth.prevActive, auth.announcement, auth.state.pendingFoul ?? undefined);
           this.syncMatchHud();
+          this.announce(auth.prevActive, auth.prevBreak, auth.state.pendingFoul ?? undefined);
           this.maybeTriggerApplause(auth.prevBreak, auth.prevPhase, this.matchState);
 
           const turnChanged = this.matchState.activePlayer !== auth.prevActive;
@@ -2113,19 +2672,24 @@ class SnookerApp {
           const evalRes = this.localEvaluation;
           this.localEvaluation = null;
           this.matchState = evalRes.nextState;
-          if (
-            this.matchState.phase !== 'awaiting_foul_decision' &&
-            this.matchState.phase !== 'frame_over'
-          ) {
+          // Do not charge the next striker for dropped animation frames or a late pocket drop.
+          const clock = this.matchState.tour;
+          if (clock?.format === 0 && !clock.blue && this.matchState.phase !== 'frame_over') {
+            clock.ready = Date.now();
+            clock.due = clock.ready + (clock.end - clock.ready > 300000 ? 15000 : 10000);
+          }
+          if (this.matchState.phase !== 'awaiting_foul_decision' && this.matchState.phase !== 'frame_over') {
             this.ensureCueBallPlacedInD();
           }
           this.balls = cloneBalls(this.matchState.balls);
           this.sceneMgr.applyBallStates(this.balls);
-          const call = evalRes.pointsAwarded > 0 && this.matchState.phase === 'playing'
-            ? `${this.getPlayerLabel(prevActive)} +${evalRes.pointsAwarded} 分 · 单杆 ${this.matchState.currentBreak} 分`
-            : evalRes.refereeAnnouncement;
+          const call =
+            evalRes.pointsAwarded > 0 && this.matchState.phase === 'playing'
+              ? `${this.getPlayerLabel(prevActive)} +${evalRes.pointsAwarded} 分 · 单杆 ${this.matchState.currentBreak} 分`
+              : evalRes.refereeAnnouncement;
           this.showRuling(res, prevActive, call, evalRes.foul);
           this.syncMatchHud();
+          this.announce(prevActive, prevBreak, evalRes.foul);
           this.maybeTriggerApplause(prevBreak, prevPhase, this.matchState);
           if (
             this.canLocalPlayerAct() &&
@@ -2144,7 +2708,9 @@ class SnookerApp {
                 const targetDisp = this.getCurrentTargetDisplay();
                 this.showTurnBanner(
                   this.appMode === 'ai' ? '轮到你击球' : `轮到 P${this.matchState.activePlayer + 1} 击球`,
-                  isEight ? targetDisp.label : `${targetDisp.label} · 台面余分 ${this.matchState.remainingPointsOnTable}`,
+                  isEight
+                    ? targetDisp.label
+                    : `${targetDisp.label} · 台面余分 ${this.matchState.remainingPointsOnTable}`,
                 );
               }
               this.strokeCtrl.setEnabled(true);
@@ -2164,7 +2730,13 @@ class SnookerApp {
             this.showToast('母球摔袋，已回 D 区 (按 R 可重打)');
           }
           this.sceneMgr.applyBallStates(this.balls);
-          if (this.appMode === 'practice') this.coach.finished(res);
+          if (this.studio.playing) {
+            const restored = this.studio.result(res);
+            if (restored) {
+              this.balls = cloneBalls(restored);
+              this.sceneMgr.applyBallStates(this.balls);
+            }
+          } else if (this.appMode === 'practice') this.coach.finished(res);
           this.strokeCtrl.setEnabled(!this.coach.demonstrating);
         }
       }
@@ -2238,7 +2810,7 @@ class SnookerApp {
       cueLateralOffset: aiActive || onlineRemoteActive ? 0 : readout.cueLateralOffset,
       restType: clearance.restType,
       previewCueSpeed: this.coach.demonstrating ? this.coach.lesson.speed : previewCueSpeed,
-      visible: !this.isPlayingShot && !this.isPlacingCueBall,
+      visible: !this.isPlayingShot && !this.isPlacingCueBall && !this.studio.editing,
     });
     this.sceneMgr.updateCamera(
       this.balls,
@@ -2251,6 +2823,7 @@ class SnookerApp {
       this.activeResult?.telemetry.firstHitBallId ?? null,
       dt,
       this.isPlacingCueBall,
+      this.isPlacingCueBall && !!this.matchState.tour?.anywhere,
     );
     const cam = this.sceneMgr.camera;
     const camElems = cam.matrixWorld.elements;
@@ -2260,6 +2833,7 @@ class SnookerApp {
     }
     this.sceneMgr.render();
 
+    document.querySelector('.hud')!.classList.toggle('aiming', readout.isPointerLocked);
     // Sync ultra-clean HUD
     const modalOpen = !this.elModalBackdrop.classList.contains('hidden');
     this.elLockPrompt.classList.toggle(
@@ -2283,12 +2857,13 @@ class SnookerApp {
     const spinName = this.describeSpin(nx, ny);
     const tipLimit = defaultPhysicsEngine.config.muTipMax * (0.45 + 0.55 * this.strokeCtrl.chalkLevel);
     const isMiscueZone = Math.hypot(nx, ny) > tipLimit;
-    const guide = this.appMode === 'practice' && this.coach.guiding ? this.coach.lesson : null;
+    const guide =
+      this.appMode === 'practice' && !this.studio.playing && this.coach.guiding ? this.coach.lesson : null;
     if (readout.isSelectingTip) {
       this.elTipOverlay.classList.toggle('guided', !!guide);
       if (guide) {
-        this.elTipOverlay.style.setProperty('--guide-x', (50 + guide.tip[0] * 0.05 / BALL_RADIUS) + '%');
-        this.elTipOverlay.style.setProperty('--guide-y', (50 - guide.tip[1] * 0.05 / BALL_RADIUS) + '%');
+        this.elTipOverlay.style.setProperty('--guide-x', 50 + (guide.tip[0] * 0.05) / BALL_RADIUS + '%');
+        this.elTipOverlay.style.setProperty('--guide-y', 50 - (guide.tip[1] * 0.05) / BALL_RADIUS + '%');
       }
       this.elTipOverlay.style.setProperty('--tip-limit', `${tipLimit * 100}%`);
       this.elTipOverlay.classList.toggle('at-risk', isMiscueZone);

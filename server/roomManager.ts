@@ -1,3 +1,4 @@
+import * as cup from '../src/match/competition';
 import * as eight from '../src/eight/rules';
 import { poolPhysics } from '../src/eight/ai';
 import { BAULK_LINE_X, D_RADIUS } from '../src/core/constants';
@@ -11,9 +12,7 @@ import { defaultPhysicsEngine } from '../src/physics';
 import {
   applyFoulDecision,
   concedeFrame,
-  createNewFrame,
   declareFreeBall,
-  evaluateShot,
   nominateColor,
   placeCueBallInD,
 } from '../src/rules/snookerRules';
@@ -93,8 +92,7 @@ export class SnookerRoomManager {
   pruneIdleRooms(now = Date.now()): number {
     let removed = 0;
     for (const [code, room] of this.rooms) {
-      const anyOnline =
-        room.players[0]?.client !== null || room.players[1]?.client !== null;
+      const anyOnline = room.players[0]?.client !== null || room.players[1]?.client !== null;
       if (!anyOnline && now - room.lastActivityAt > IDLE_TTL_MS) {
         this.rooms.delete(code);
         removed++;
@@ -119,15 +117,49 @@ export class SnookerRoomManager {
   }
 
   handleMessage(client: ClientTransport, msg: ClientMessage): void {
+    if (msg.type === 'clock' || msg.type === 'submit_shot' || msg.type === 'place_cue_ball') {
+      const id = this.clientToSeat.get(client.id);
+      const room = id && this.rooms.get(id.roomCode);
+      if (room?.matchState.tour?.format === 0) {
+        const before = room.matchState;
+        room.matchState = cup.expired(before, Date.now());
+        if (before !== room.matchState) {
+          this.broadcastRoomUpdated(
+            room,
+            room.matchState.winner !== null
+              ? '比赛时间到'
+              : room.matchState.tour?.blue
+                ? '蓝球决胜'
+                : '出杆超时 · 全台自由球',
+          );
+          return;
+        }
+      }
+    }
     switch (msg.type) {
+      case 'clock':
+        return;
+      case 'salute': {
+        const ctx = this.getRoomAndSeat(client);
+        if (ctx && (msg.kind === 'tap' || msg.kind === 'sorry'))
+          ctx.room.players[1 - ctx.seat]?.client?.send({ type: 'salute', kind: msg.kind, seat: ctx.seat });
+        return;
+      }
       case 'ping':
         client.send({ type: 'pong', ts: msg.ts });
         return;
       case 'create_room':
-        this.handleCreateRoom(client, msg.playerName, msg.game === 'eight');
+        this.handleCreateRoom(client, msg.playerName, msg.game === 'eight', msg.format, msg.music);
         return;
       case 'join_room':
-        this.handleJoinRoom(client, msg.roomCode, msg.playerName, msg.game === 'eight', msg.reconnectToken);
+        this.handleJoinRoom(
+          client,
+          msg.roomCode,
+          msg.playerName,
+          msg.game === 'eight',
+          msg.reconnectToken,
+          msg.music,
+        );
         return;
       case 'aim_update':
         this.handleAimUpdate(client, msg);
@@ -165,7 +197,13 @@ export class SnookerRoomManager {
     }
   }
 
-  private handleCreateRoom(client: ClientTransport, playerName: string, pool: boolean): void {
+  private handleCreateRoom(
+    client: ClientTransport,
+    playerName: string,
+    pool: boolean,
+    format?: number,
+    music?: number,
+  ): void {
     this.handleDisconnect(client.id);
 
     let code = generateRoomCode();
@@ -184,7 +222,7 @@ export class SnookerRoomManager {
     const room: RoomState = {
       code,
       players: [host, null],
-      matchState: pool ? eight.newRack() : createNewFrame(0),
+      matchState: pool ? eight.newRack() : cup.startTour(cup.formatOf(format), 0, [cup.track(music), 0]),
       shotSeq: 0,
       nextFrameStarter: 1,
       lastActivityAt: Date.now(),
@@ -195,6 +233,7 @@ export class SnookerRoomManager {
 
     client.send({
       type: 'room_joined',
+      serverNow: Date.now(),
       roomCode: code,
       seat: 0,
       reconnectToken: token,
@@ -209,6 +248,7 @@ export class SnookerRoomManager {
     playerName: string,
     pool: boolean,
     reconnectToken?: string,
+    music?: number,
   ): void {
     const code = rawCode.trim().toUpperCase();
     const room = this.rooms.get(code);
@@ -234,8 +274,12 @@ export class SnookerRoomManager {
       const session = room.players[current.seat];
       if (session?.client === client) {
         client.send({
-          type: 'room_joined', roomCode: code, seat: current.seat,
-          reconnectToken: session.reconnectToken, players: this.summarizePlayers(room),
+          type: 'room_joined',
+          serverNow: Date.now(),
+          roomCode: code,
+          seat: current.seat,
+          reconnectToken: session.reconnectToken,
+          players: this.summarizePlayers(room),
           matchState: room.matchState,
         });
         return;
@@ -255,6 +299,7 @@ export class SnookerRoomManager {
           this.clientToSeat.set(client.id, { roomCode: code, seat });
           client.send({
             type: 'room_joined',
+            serverNow: Date.now(),
             roomCode: code,
             seat,
             reconnectToken: existing.reconnectToken,
@@ -289,10 +334,15 @@ export class SnookerRoomManager {
       client,
     };
     room.players[assignedSeat] = session;
+    if (room.matchState.tour) {
+      room.matchState.tour.entries[assignedSeat] = cup.track(music);
+      room.matchState.tour.ready = Date.now();
+    }
     this.clientToSeat.set(client.id, { roomCode: code, seat: assignedSeat });
 
     client.send({
       type: 'room_joined',
+      serverNow: Date.now(),
       roomCode: code,
       seat: assignedSeat,
       reconnectToken: token,
@@ -303,9 +353,7 @@ export class SnookerRoomManager {
     this.broadcastRoomUpdated(room, `${session.name} 加入房间，1v1 开局！`, client.id);
   }
 
-  private getRoomAndSeat(
-    client: ClientTransport,
-  ): { room: RoomState; seat: PlayerIndex } | null {
+  private getRoomAndSeat(client: ClientTransport): { room: RoomState; seat: PlayerIndex } | null {
     const binding = this.clientToSeat.get(client.id);
     if (!binding) {
       client.send({
@@ -367,10 +415,7 @@ export class SnookerRoomManager {
     this.broadcastRoomUpdated(room);
   }
 
-  private handlePlaceCueBall(
-    client: ClientTransport,
-    pos: { x: number; y: number },
-  ): void {
+  private handlePlaceCueBall(client: ClientTransport, pos: { x: number; y: number }): void {
     const ctx = this.getRoomAndSeat(client);
     if (!ctx) return;
     const { room, seat } = ctx;
@@ -378,7 +423,13 @@ export class SnookerRoomManager {
       client.send({ type: 'error', code: 'NOT_YOUR_TURN', message: '现在不是你的回合' });
       return;
     }
-    const next = (room.matchState.pool ? eight.place : placeCueBallInD)(room.matchState, pos);
+    const next = (
+      room.matchState.pool
+        ? eight.place
+        : room.matchState.tour?.anywhere
+          ? cup.placeAnywhere
+          : placeCueBallInD
+    )(room.matchState, pos);
     if (next !== room.matchState) {
       room.matchState = next;
       this.broadcastRoomUpdated(room);
@@ -460,18 +511,16 @@ export class SnookerRoomManager {
     this.ensureValidDPlacement(room);
 
     const simResult = (st.pool ? poolPhysics : this.physics).simulateShot(room.matchState.balls, shot);
-    const evalRes = (st.pool ? eight.judge : evaluateShot)(room.matchState, simResult);
+    const evalRes = (st.pool ? eight.judge : cup.judge)(room.matchState, simResult);
     room.matchState = evalRes.nextState;
-    if (
-      room.matchState.phase !== 'awaiting_foul_decision' &&
-      room.matchState.phase !== 'frame_over'
-    ) {
+    if (room.matchState.phase !== 'awaiting_foul_decision' && room.matchState.phase !== 'frame_over') {
       this.ensureValidDPlacement(room);
     }
 
     room.shotSeq += 1;
     const committed: ServerMessage = {
       type: 'shot_committed',
+      serverNow: Date.now(),
       shotSeq: room.shotSeq,
       strikerSeat: seat,
       shot,
@@ -527,7 +576,10 @@ export class SnookerRoomManager {
         : decision === 'force_opponent_play'
           ? '对手选择：让犯规方原地继续打'
           : '对手选择：自己继续击球';
-    this.broadcastRoomUpdated(room, next.pool ? (next.phase === 'break_off' ? '重新开球' : '继续击球') : label);
+    this.broadcastRoomUpdated(
+      room,
+      next.pool ? (next.phase === 'break_off' ? '重新开球' : '继续击球') : label,
+    );
   }
 
   private handleConcede(client: ClientTransport): void {
@@ -554,20 +606,16 @@ export class SnookerRoomManager {
     }
     const starter = room.nextFrameStarter;
     room.nextFrameStarter = starter === 0 ? 1 : 0;
-    room.matchState = room.matchState.pool ? eight.newRack(starter) : createNewFrame(starter);
+    room.matchState = room.matchState.pool ? eight.newRack(starter) : cup.nextFrame(room.matchState);
     room.shotSeq = 0;
     const starterName = room.players[starter]?.name ?? `P${starter + 1}`;
     this.broadcastRoomUpdated(room, `新开一局！由 ${starterName} 开球`);
   }
 
   private ensureValidDPlacement(room: RoomState): void {
-    if (room.matchState.pool || !room.matchState.cueBallInHand) return;
+    if (room.matchState.pool || room.matchState.tour?.anywhere || !room.matchState.cueBallInHand) return;
     const cue = room.matchState.balls.find((b) => b.id === 'cue');
-    if (
-      cue &&
-      cue.status === 'on_table' &&
-      this.physics.isValidDPosition(cue.pos, room.matchState.balls)
-    ) {
+    if (cue && cue.status === 'on_table' && this.physics.isValidDPosition(cue.pos, room.matchState.balls)) {
       if (room.matchState.phase === 'ball_in_hand_d') {
         room.matchState = placeCueBallInD(room.matchState, { x: cue.pos.x, y: cue.pos.y });
       }
@@ -602,9 +650,7 @@ export class SnookerRoomManager {
     }
   }
 
-  private summarizePlayers(
-    room: RoomState,
-  ): [OnlinePlayerSummary | null, OnlinePlayerSummary | null] {
+  private summarizePlayers(room: RoomState): [OnlinePlayerSummary | null, OnlinePlayerSummary | null] {
     return [
       room.players[0]
         ? {
@@ -623,13 +669,10 @@ export class SnookerRoomManager {
     ];
   }
 
-  private broadcastRoomUpdated(
-    room: RoomState,
-    announcement?: string,
-    excludeClientId?: string,
-  ): void {
+  private broadcastRoomUpdated(room: RoomState, announcement?: string, excludeClientId?: string): void {
     const payload: ServerMessage = {
       type: 'room_updated',
+      serverNow: Date.now(),
       roomCode: room.code,
       players: this.summarizePlayers(room),
       matchState: room.matchState,

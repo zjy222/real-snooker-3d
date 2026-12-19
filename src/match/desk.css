@@ -1,0 +1,415 @@
+.hud.snooker .scoreboard-wrap {
+  top: auto;
+  bottom: 18px;
+  flex-direction: column-reverse;
+  transform-origin: bottom center;
+  gap: 7px;
+}
+.snooker .scoreboard {
+  border: 1px solid #c9ac7775;
+  border-radius: 12px 12px 6px 6px;
+  grid-template-columns: minmax(150px, 1fr) auto minmax(150px, 1fr);
+  min-height: 58px;
+  background: linear-gradient(#192828ed, #091312fc);
+  box-shadow: 0 7px 18px #0006;
+}
+.snooker .player-score {
+  font:
+    600 28px/1.1 Arial,
+    sans-serif;
+  font-variant-numeric: tabular-nums;
+  min-width: 36px;
+  text-align: center;
+}
+.snooker .player-name {
+  font-size: 14px;
+  max-width: 142px;
+}
+.snooker .player-box.active {
+  background: linear-gradient(115deg, #255345, #102b26);
+  box-shadow: inset 0 -3px #8dd8af;
+}
+.snooker .player-box.active .player-name:before {
+  content: '◆';
+  margin-right: 7px;
+  color: #ffdb96;
+  font-size: 9px;
+}
+.snooker .match-mid {
+  min-width: 195px;
+  display: grid;
+  grid-template-columns: 1fr 80px 1fr;
+  gap: 2px;
+  text-align: center;
+  position: relative;
+  padding: 5px 10px;
+  background: #091417;
+}
+.frame-n {
+  font:
+    600 19px Arial,
+    sans-serif;
+  font-variant-numeric: tabular-nums;
+}
+.snooker .bestof {
+  background: linear-gradient(110deg, #ce9f65, #f9dc9e);
+  color: #221c12;
+  border-radius: 3px;
+  padding: 4px 0;
+  letter-spacing: 1px;
+  font-size: 13px;
+  font-weight: 700;
+}
+.score-line {
+  grid-column: 1/-1;
+  font-size: 11px;
+  color: #ecd4a2;
+  letter-spacing: 0.02em;
+}
+.match-mid[data-flash]:after {
+  content: attr(data-flash);
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  font-size: 14px;
+  color: #9be0c6;
+  background: #102727;
+  animation: statIn 0.3s ease;
+}
+@keyframes statIn {
+  from {
+    transform: translateY(100%);
+  }
+}
+.hud.snooker:not(.training) .lock-prompt {
+  bottom: 126px;
+  background: #071614bc;
+  font-size: 11px;
+  padding: 5px 10px;
+  gap: 12px;
+}
+.hud.snooker:not(.training) .stroke-filament {
+  bottom: 124px;
+}
+.hud.snooker .status-toast {
+  bottom: auto;
+  top: 17%;
+  z-index: 25;
+}
+.quick-tools,
+#review,
+#editRack,
+#drillScore,
+#raceClock,
+#salute {
+  position: absolute;
+  left: 50%;
+  transform: translateX(-50%);
+  white-space: nowrap;
+}
+.hud.aiming .quick-tools,
+.hud:has(#drillScore:not(.hidden)) :is(#coach, #btnCoach) {
+  display: none;
+}
+.quick-tools {
+  top: var(--edge);
+  display: flex;
+  padding: 5px;
+  gap: 3px;
+}
+.quick-tools .btn {
+  border-color: transparent;
+  background: none;
+  color: #e2d6bc;
+  padding-inline: 7px;
+  font-size: 12px;
+}
+.quick-tools .btn:hover {
+  background: #ffffff14;
+  color: white;
+}
+.hud.training .match-tool,
+.hud.eight #showStats,
+.hud.eight .quick-tools {
+  display: none;
+}
+#cup {
+  color: var(--gold);
+  border-color: #edbd7952;
+  background: #eaaf5410;
+}
+#raceClock:not(:empty),
+#salute:not(:empty) {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  top: calc(var(--edge) + 56px);
+  padding: 8px 18px;
+  border: 1px solid #f7d6947d;
+  border-radius: 7px;
+  background: #0b1c1cfa;
+  box-shadow: 0 4px 12px #0004;
+  font-weight: bold;
+  color: var(--gold);
+}
+#raceClock.warn {
+  background: #661e10;
+  color: #fff2da;
+}
+#salute:not(:empty) {
+  top: 38%;
+  color: #fff8dc;
+  z-index: 25;
+}
+#salute i {
+  font-style: normal;
+  font-size: 24px;
+  animation: wave 0.5s ease 3 alternate;
+  transform-origin: bottom;
+}
+#salute.tap i {
+  display: block;
+  background: linear-gradient(90deg, #463422, #e2b66c 44%, #fed68b 95%, #77b0c6 96%);
+  width: 50px;
+  height: 5px;
+  border-radius: 3px;
+  transform-origin: left;
+  animation: knock 0.18s ease 2;
+}
+@keyframes knock {
+  0%,
+  100% {
+    transform: rotate(-15deg);
+  }
+  50% {
+    transform: rotate(8deg);
+  }
+}
+@keyframes wave {
+  to {
+    transform: rotate(18deg);
+  }
+}
+.hud .cup-dialog {
+  pointer-events: auto;
+  user-select: text;
+  margin: auto;
+  width: min(510px, 94vw);
+  max-height: 90vh;
+  overflow: auto;
+  background: radial-gradient(ellipse at 100% 0%, #204337, transparent 55%), #0d1c1d;
+  border: 1px solid #d8b67a66;
+  border-radius: 17px;
+  padding: 24px;
+  color: #f1ecd9;
+  box-shadow: 0 14px 72px #0009;
+}
+.cup-dialog::backdrop {
+  background: #010909ad;
+  backdrop-filter: blur(4px);
+}
+.cup-dialog .close {
+  float: right;
+  font-size: 18px;
+  line-height: 1.1;
+}
+.cup-dialog h2 {
+  font-size: 23px;
+  margin: 8px 0 18px;
+  letter-spacing: 0.08em;
+}
+.cup-dialog small,
+.modal-card small {
+  color: #c3b498;
+  font-size: 12px;
+  line-height: 1.6;
+}
+.cup-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 14px;
+}
+.cup-grid label {
+  color: #a8cbbd;
+  font-size: 13px;
+}
+.cup-grid select {
+  display: block;
+  width: 100%;
+  font-size: 14px;
+  color: #fff9e9;
+  background: #071a1880;
+  margin-top: 5px;
+  padding: 8px;
+}
+.cup-dialog p {
+  font-size: 13px;
+  color: #d2dacf;
+  line-height: 1.6;
+  margin: 16px 0;
+}
+.cup-actions,
+#review > div,
+#editRack > div {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  justify-content: center;
+  align-items: center;
+}
+.cup-actions {
+  margin-bottom: 10px;
+}
+.cup-actions .btn {
+  flex: 1;
+  padding: 10px 12px;
+}
+.figures {
+  border-block: 1px solid #eee3;
+  padding: 5px 0;
+}
+.figures div {
+  display: grid;
+  grid-template-columns: 1fr 1.6fr 1fr;
+  text-align: center;
+  color: #c6d3cd;
+  font-size: 13px;
+  line-height: 2.15;
+}
+.figures div:nth-child(even) {
+  background: #fff1;
+}
+.figures b {
+  color: #f1dbb9;
+}
+.series-result {
+  color: var(--gold);
+  font-weight: 600;
+}
+.modal-card a {
+  text-decoration: none;
+  text-align: center;
+}
+.hud.viewing > :not(#review, .status-toast),
+.hud.editing > :not(#editRack, .status-toast) {
+  display: none !important;
+}
+#review,
+#editRack,
+#drillScore {
+  width: max-content;
+  max-width: 96vw;
+  white-space: normal;
+  text-align: center;
+  font-size: 13px;
+  padding: 9px 12px;
+  color: #d6e4dc;
+  z-index: 26;
+  bottom: 14px;
+}
+#editRack,
+#drillScore {
+  top: 14px;
+  bottom: auto;
+}
+#drillScore {
+  color: var(--gold);
+  top: 78px;
+  pointer-events: none;
+}
+#editRack b {
+  color: var(--gold);
+  padding-right: 10px;
+}
+#editRack small {
+  display: block;
+  color: var(--accent);
+  margin-top: 5px;
+  font-size: 12px;
+}
+#review input {
+  accent-color: var(--accent);
+}
+#visit {
+  max-width: 145px;
+}
+#review span {
+  padding: 0 8px;
+}
+.hud.viewing .status-toast {
+  bottom: 18%;
+}
+@media (max-width: 1420px) {
+  .quick-tools {
+    top: 62px;
+    padding: 3px;
+  }
+  #raceClock:not(:empty),
+  #drillScore {
+    top: 108px;
+  }
+  .hud.snooker .status-toast {
+    top: 22%;
+  }
+}
+@media (max-width: 920px) {
+  .action-bar {
+    max-width: calc(100% - 370px);
+    overflow: auto;
+  }
+  .snooker .scoreboard {
+    grid-template-columns: 115px auto 115px;
+  }
+  .snooker .player-name {
+    font-size: 12px;
+    max-width: 70px;
+  }
+}
+@media (max-width: 760px) {
+  .hud .action-bar {
+    max-width: calc(100vw - 16px);
+  }
+  .quick-tools {
+    top: 108px;
+    max-width: 98vw;
+    overflow: auto;
+  }
+  #raceClock:not(:empty),
+  #drillScore {
+    top: 151px;
+  }
+  .hud.training .coach {
+    top: 155px;
+    max-height: calc(100dvh - 170px);
+  }
+  .hud.snooker .status-toast {
+    top: 25%;
+  }
+  .snooker .scoreboard {
+    grid-template-columns: 105px auto 105px;
+  }
+  .snooker .player-score {
+    font-size: 21px;
+    min-width: 24px;
+  }
+  .hud.snooker:not(.training) .lock-prompt {
+    bottom: 110px;
+  }
+  .cup-grid {
+    grid-template-columns: 1fr;
+  }
+}
+@media (max-height: 580px) {
+  .hud.snooker .scoreboard-wrap {
+    bottom: 5px;
+    transform: translateX(-50%) scale(0.75);
+  }
+  .hud.snooker:not(.training) .lock-prompt {
+    display: none;
+  }
+  #editRack {
+    max-height: 28vh;
+    overflow: auto;
+  }
+}

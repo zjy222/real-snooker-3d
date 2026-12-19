@@ -48,6 +48,23 @@ function makeShot(overrides: Partial<ShotInput> = {}): ShotInput {
 }
 
 describe('Authoritative 1v1 Online Snooker RoomManager (Sprint 4)', () => {
+  it('shares format, individual tracks, gestures and alternate breaks across the series', () => {
+    const mgr = new SnookerRoomManager();
+    const a = new MockClient('a'), b = new MockClient('b');
+    mgr.handleMessage(a, { type: 'create_room', playerName: 'A', format: 3, music: 2 });
+    const { roomCode } = a.lastOf('room_joined')!;
+    mgr.handleMessage(b, { type: 'join_room', roomCode, playerName: 'B', music: 3 });
+    expect(b.lastOf('room_joined')!.matchState.tour).toMatchObject({format: 3, entries: [2, 3]});
+    mgr.handleMessage(b, { type: 'salute', kind: 'tap' });
+    expect(a.lastOf('salute')).toMatchObject({seat: 1, kind: 'tap'});
+    mgr.handleMessage(a, { type: 'concede' });
+    mgr.handleMessage(b, { type: 'request_rematch' });
+    const state = a.lastOf('room_updated')!.matchState;
+    expect(state.activePlayer).toBe(1);
+    expect(state.tour?.frames).toEqual([0, 1]);
+    expect(b.lastOf('room_updated')!.matchState).toEqual(state);
+  });
+
   it('keeps eight-ball rooms isolated, authoritative and in the right mode after rematch', () => {
     const mgr = new SnookerRoomManager();
     const host = new MockClient('pool-host');

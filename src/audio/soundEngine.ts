@@ -1,3 +1,4 @@
+import { Referee } from './referee';
 import { BALL_RADIUS } from '../core/constants';
 import type { BallState, PhysicsEvent, ShotInput, Vec3 } from '../core/types';
 import {
@@ -356,6 +357,7 @@ export class SnookerSoundEngine {
     }
 
     void this.ensureSamples();
+    if (this.refereeEnabled && !this.muted) void this.official.prepare(this.ctx);
     if (this.ctx.state === 'suspended') {
       void this.ctx.resume().then(() => {
         this.syncAmbienceGain();
@@ -367,6 +369,7 @@ export class SnookerSoundEngine {
 
   setMuted(muted: boolean): void {
     this.muted = muted;
+    if (muted) this.official.stop();
     if (this.masterGain && this.ctx) {
       this.masterGain.gain.setTargetAtTime(muted ? 0 : 1, this.ctx.currentTime, 0.02);
     }
@@ -469,9 +472,7 @@ export class SnookerSoundEngine {
     return buf;
   }
 
-  private createPhenolicBallBuffers(
-    ctx: AudioContext,
-  ): Record<BallTier, AudioBuffer[]> {
+  private createPhenolicBallBuffers(ctx: AudioContext): Record<BallTier, AudioBuffer[]> {
     const out: Record<BallTier, AudioBuffer[]> = {
       soft: [],
       med: [],
@@ -486,9 +487,7 @@ export class SnookerSoundEngine {
     return out;
   }
 
-  private createCueStrikeBuffers(
-    ctx: AudioContext,
-  ): Record<'soft' | 'normal' | 'power', AudioBuffer[]> {
+  private createCueStrikeBuffers(ctx: AudioContext): Record<'soft' | 'normal' | 'power', AudioBuffer[]> {
     const out: Record<'soft' | 'normal' | 'power', AudioBuffer[]> = {
       soft: [],
       normal: [],
@@ -525,13 +524,9 @@ export class SnookerSoundEngine {
 
         // Slip-stick tangential chalk graze over ceramic sphere
         const grazeEnv =
-          t > 0.0003
-            ? (1 - Math.exp(-(t - 0.0003) / 0.0008)) * Math.exp(-(t - 0.0003) / 0.0055)
-            : 0;
+          t > 0.0003 ? (1 - Math.exp(-(t - 0.0003) / 0.0008)) * Math.exp(-(t - 0.0003) / 0.0055) : 0;
         const shaftEnv =
-          t > 0.0005
-            ? (1 - Math.exp(-(t - 0.0005) / 0.0011)) * Math.exp(-(t - 0.0005) / 0.0082)
-            : 0;
+          t > 0.0005 ? (1 - Math.exp(-(t - 0.0005) / 0.0011)) * Math.exp(-(t - 0.0005) / 0.0082) : 0;
 
         const ceramicGraze = 0.45 * rickerWavelet(t, 0.0008, 3100 * detune);
         data[i] =
@@ -569,8 +564,7 @@ export class SnookerSoundEngine {
         const n = rand();
 
         const direct =
-          0.92 * rickerWavelet(t, 0.0024, 175 * detune) +
-          0.42 * rickerWavelet(t, 0.0014, 420 * detune);
+          0.92 * rickerWavelet(t, 0.0024, 175 * detune) + 0.42 * rickerWavelet(t, 0.0014, 420 * detune);
 
         const impactEnv = t > 0.0004 ? Math.exp(-(t - 0.0004) / 0.0024) : 0;
         const clothEnv = t > 0.0003 ? Math.exp(-(t - 0.0003) / 0.0014) : 0;
@@ -609,8 +603,7 @@ export class SnookerSoundEngine {
         const n = rand();
 
         const direct =
-          0.95 * rickerWavelet(t, 0.0019, 250 * detune) +
-          0.52 * rickerWavelet(t, 0.00085, 1450 * detune);
+          0.95 * rickerWavelet(t, 0.0019, 250 * detune) + 0.52 * rickerWavelet(t, 0.00085, 1450 * detune);
 
         const bodyEnv = t > 0.0004 ? Math.exp(-(t - 0.0004) / 0.003) : 0;
         const snapEnv = t > 0.00035 ? Math.exp(-(t - 0.00035) / 0.0012) : 0;
@@ -649,8 +642,7 @@ export class SnookerSoundEngine {
         const n = rand();
 
         const direct =
-          0.95 * rickerWavelet(t, 0.0016, 320 * detune) +
-          0.46 * rickerWavelet(t, 0.00075, 1950 * detune);
+          0.95 * rickerWavelet(t, 0.0016, 320 * detune) + 0.46 * rickerWavelet(t, 0.00075, 1950 * detune);
 
         const bodyEnv = t > 0.0004 ? Math.exp(-(t - 0.0004) / 0.0048) : 0;
         const slapEnv = t > 0.00035 ? Math.exp(-(t - 0.00035) / 0.0016) : 0;
@@ -690,13 +682,9 @@ export class SnookerSoundEngine {
 
         const direct = 0.78 * rickerWavelet(t, 0.0028, 155 * detune);
         const loopEnv =
-          t > 0.0006
-            ? (1 - Math.exp(-(t - 0.0006) / 0.002)) * Math.exp(-(t - 0.0006) / 0.009)
-            : 0;
+          t > 0.0006 ? (1 - Math.exp(-(t - 0.0006) / 0.002)) * Math.exp(-(t - 0.0006) / 0.009) : 0;
         const brushEnv =
-          t > 0.0005
-            ? (1 - Math.exp(-(t - 0.0005) / 0.0014)) * Math.exp(-(t - 0.0005) / 0.0068)
-            : 0;
+          t > 0.0005 ? (1 - Math.exp(-(t - 0.0005) / 0.0014)) * Math.exp(-(t - 0.0005) / 0.0068) : 0;
 
         data[i] =
           (direct +
@@ -804,7 +792,9 @@ export class SnookerSoundEngine {
     const gain = Math.min(0.071, 0.028 * Math.pow(weightedSpeed, 0.69));
     const cutoff = Math.min(1050, 280 + fastest * 110 + slideWeight * 125);
     this.rollingSource?.playbackRate.setTargetAtTime(
-      0.63 + 0.74 * Math.tanh(fastest / 2.1), this.ctx.currentTime, 0.07,
+      0.63 + 0.74 * Math.tanh(fastest / 2.1),
+      this.ctx.currentTime,
+      0.07,
     );
     this.rollingGain.gain.setTargetAtTime(gain, this.ctx.currentTime, 0.045);
     this.rollingFilter.frequency.setTargetAtTime(cutoff, this.ctx.currentTime, 0.05);
@@ -853,19 +843,40 @@ export class SnookerSoundEngine {
         this.playCueImpact(speed, ev.position, when, shot);
         break;
       case 'miscue':
-        this.playBufferOneShot(this.recordings?.pick('miscue') ?? this.miscueBuffers,
-          0.26 + 0.43 * Math.tanh((shot?.cueSpeed ?? speed) / 2), ev.position, 0.96, 0.08, undefined, when);
+        this.playBufferOneShot(
+          this.recordings?.pick('miscue') ?? this.miscueBuffers,
+          0.26 + 0.43 * Math.tanh((shot?.cueSpeed ?? speed) / 2),
+          ev.position,
+          0.96,
+          0.08,
+          undefined,
+          when,
+        );
         break;
       case 'ball_ball':
         this.playBallClick(speed, ev.position, when, ev.pack);
         break;
       case 'ball_cushion':
-        this.playBufferOneShot(this.recordings?.pick('rail') ?? this.cushionBuffers,
-          0.43 * intensity ** 0.66, ev.position, 0.95, 0.1, 1200 + intensity * 3100, when);
+        this.playBufferOneShot(
+          this.recordings?.pick('rail') ?? this.cushionBuffers,
+          0.43 * intensity ** 0.66,
+          ev.position,
+          0.95,
+          0.1,
+          1200 + intensity * 3100,
+          when,
+        );
         break;
       case 'ball_jaw':
-        this.playBufferOneShot(this.recordings?.pick('jaw') ?? this.jawBuffers,
-          0.48 * intensity ** 0.69, ev.position, 0.95, 0.1, 2600 + intensity * 5100, when);
+        this.playBufferOneShot(
+          this.recordings?.pick('jaw') ?? this.jawBuffers,
+          0.48 * intensity ** 0.69,
+          ev.position,
+          0.95,
+          0.1,
+          2600 + intensity * 5100,
+          when,
+        );
         break;
       case 'ball_pocket':
         this.playPocketLipDrop(intensity, ev.position, when);
@@ -924,35 +935,71 @@ export class SnookerSoundEngine {
     const cueSpeed = shot?.cueSpeed ?? speed;
     const intensity = Math.tanh(speed / 3.2);
     if (this.recordings) {
-      this.playBufferOneShot(this.recordings.pick(cueLayer(cueSpeed)), 0.88 * intensity ** 0.65,
-        pos, 1, 0, 4300 + 10600 * intensity, when);
+      this.playBufferOneShot(
+        this.recordings.pick(cueLayer(cueSpeed)),
+        0.88 * intensity ** 0.65,
+        pos,
+        1,
+        0,
+        4300 + 10600 * intensity,
+        when,
+      );
       return;
     }
     this.cueBuffers ??= this.createCueStrikeBuffers(this.ctx!);
     const spin = shot ? Math.hypot(shot.tipOffsetX, shot.tipOffsetY) / BALL_RADIUS : 0;
     const tier = cueSpeed < 0.75 ? 'soft' : cueSpeed < 2.35 ? 'normal' : 'power';
     const gain = 0.68 * intensity ** 0.66;
-    this.playBufferOneShot(this.cueBuffers[tier], gain, pos, 0.99 + spin * 0.036, 0.02,
-      2150 + 5800 * intensity + 800 * spin, when);
+    this.playBufferOneShot(
+      this.cueBuffers[tier],
+      gain,
+      pos,
+      0.99 + spin * 0.036,
+      0.02,
+      2150 + 5800 * intensity + 800 * spin,
+      when,
+    );
   }
 
   private playBallClick(speed: number, pos: Vec3, when: number, pack = false): void {
     const intensity = Math.tanh(speed / 2.6);
     if (this.recordings) {
-      this.playBufferOneShot(this.recordings.pick(ballLayer(speed, pack)), 0.94 * intensity ** 0.64,
-        pos, 1, 0, 5300 + 11100 * Math.sqrt(intensity), when);
+      this.playBufferOneShot(
+        this.recordings.pick(ballLayer(speed, pack)),
+        0.94 * intensity ** 0.64,
+        pos,
+        1,
+        0,
+        5300 + 11100 * Math.sqrt(intensity),
+        when,
+      );
       return;
     }
     this.ballBuffers ??= this.createPhenolicBallBuffers(this.ctx!);
     const tier = pack ? 'pack' : intensity < 0.17 ? 'soft' : intensity < 0.56 ? 'med' : 'hard';
     const gain = 0.71 * intensity ** 0.74;
-    this.playBufferOneShot(this.ballBuffers[tier], gain, pos, 0.988, 0.024,
-      2800 + 8600 * Math.sqrt(intensity), when);
+    this.playBufferOneShot(
+      this.ballBuffers[tier],
+      gain,
+      pos,
+      0.988,
+      0.024,
+      2800 + 8600 * Math.sqrt(intensity),
+      when,
+    );
   }
 
   private playPocketLipDrop(intensity: number, pos: Vec3, now: number): void {
     if (this.recordings) {
-      this.playBufferOneShot(this.recordings.pick('lip'), 0.065 + 0.22 * intensity, pos, 1, 0, undefined, now);
+      this.playBufferOneShot(
+        this.recordings.pick('lip'),
+        0.065 + 0.22 * intensity,
+        pos,
+        1,
+        0,
+        undefined,
+        now,
+      );
       return;
     }
     const ctx = this.ctx!;
@@ -989,8 +1036,15 @@ export class SnookerSoundEngine {
     if (this.muted || !this.ctx || this.ctx.state !== 'running') return;
     const intensity = Math.max(0.12, Math.min(1, speed / 2.0));
     const gainVal = 0.4 * Math.pow(intensity, 0.76);
-    this.playBufferOneShot(this.recordings?.pick('leather') ?? this.pocketLeatherBuffers,
-      gainVal, pos, 0.94, 0.12, undefined, when);
+    this.playBufferOneShot(
+      this.recordings?.pick('leather') ?? this.pocketLeatherBuffers,
+      gainVal,
+      pos,
+      0.94,
+      0.12,
+      undefined,
+      when,
+    );
   }
 
   /** Triggered dynamically by PocketDropAnimator when the ball lands in the cotton pocket net / rail loop */
@@ -998,8 +1052,15 @@ export class SnookerSoundEngine {
     if (this.muted || !this.ctx || this.ctx.state !== 'running') return;
     const intensity = Math.max(0.18, Math.min(1, speed / 2.2));
     const gainVal = 0.31 * Math.pow(intensity, 0.78);
-    this.playBufferOneShot(this.recordings?.pick('net') ?? this.pocketNetBuffers,
-      gainVal, pos, 0.94, 0.12, undefined, when);
+    this.playBufferOneShot(
+      this.recordings?.pick('net') ?? this.pocketNetBuffers,
+      gainVal,
+      pos,
+      0.94,
+      0.12,
+      undefined,
+      when,
+    );
   }
 
   /** Preview on the same audio graph as gameplay. A new shot cancels pending cues. */
@@ -1028,14 +1089,81 @@ export class SnookerSoundEngine {
   }
 
   /** Polite Crucible audience applause for 50+ breaks, centuries, or frame wins */
-  playApplause(tier: 'fifty' | 'century' | 'frame'): void {
+  private tone(hz: number, delay: number, duration: number, volume: number, wave: OscillatorType = 'sine') {
+    const ctx = this.ctx;
+    if (!ctx || this.muted || !this.masterGain) return;
+    const t = ctx.currentTime + delay;
+    const osc = ctx.createOscillator(),
+      g = ctx.createGain();
+    osc.type = wave;
+    osc.frequency.value = hz;
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.linearRampToValueAtTime(volume, t + 0.006);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + duration);
+    osc.connect(g).connect(this.masterGain);
+    osc.start(t);
+    osc.stop(t + duration + 0.02);
+  }
+
+  entrance(index: number, delay = 0) {
+    if (!index) return;
+    const tunes = [
+      [0, 7, 12, 16, 14, 7, 12, 19],
+      [0, 12, 7, 10, 3, 15, 12, 7, 10, 12],
+      [19, 16, 12, 7, 14, 11, 7, 12],
+    ];
+    const notes = tunes[index - 1];
+    if (!notes) return;
+    const beat = [0, 0.205, 0.152, 0.246][index];
+    notes.forEach((semitone, i) => {
+      const hz = [0, 196, 146.83, 220][index] * 2 ** (semitone / 12);
+      const time = delay + i * beat;
+      this.tone(hz, time, beat * 3, 0.105, index === 3 ? 'sine' : 'triangle');
+      this.tone(hz * 1.5, time + 0.012, beat * 1.8, 0.033);
+      if (i % 2 === 0) this.tone(hz / 4, time, beat * 3, 0.14);
+    });
+  }
+
+  knock() {
+    for (const delay of [0, 0.175]) {
+      this.tone(214, delay, 0.145, 0.2, 'triangle');
+      this.tone(875, delay, 0.056, 0.075);
+      this.tone(1480, delay, 0.036, 0.035);
+    }
+  }
+
+  tick(last: boolean) {
+    this.tone(last ? 940 : 660, 0, 0.118, 0.065);
+  }
+
+  private official = new Referee();
+  private refereeEnabled = false;
+
+  setReferee(enabled: boolean) {
+    this.refereeEnabled = enabled;
+    if (!enabled) this.official.stop();
+    else if (this.ctx && !this.muted) void this.official.prepare(this.ctx);
+  }
+
+  referee(key: string, preview = false) {
+    if (this.muted || !key || (!preview && !this.refereeEnabled) || !this.ctx || !this.masterGain) return;
+    void this.official.speak(
+      this.ctx,
+      this.masterGain,
+      this.ambienceEnabled ? this.reverbNode : null,
+      key,
+      preview,
+    );
+  }
+
+  playApplause(tier: 'fifty' | 'century' | 'frame' | 'good' | 'maximum'): void {
     if (this.muted || !this.ambienceEnabled || !this.ctx || this.ctx.state !== 'running') return;
     if (!this.noiseBuffer || !this.masterGain) return;
 
     const ctx = this.ctx;
     const now = ctx.currentTime;
-    const totalDur = tier === 'fifty' ? 1.85 : 2.9;
-    const clapCount = tier === 'fifty' ? 28 : 48;
+    const totalDur = tier === 'good' ? 1.1 : tier === 'maximum' ? 5 : tier === 'fifty' ? 1.85 : 2.9;
+    const clapCount = tier === 'good' ? 16 : tier === 'maximum' ? 90 : tier === 'fifty' ? 28 : 48;
 
     for (let i = 0; i < clapCount; i++) {
       const tNorm = i / clapCount;

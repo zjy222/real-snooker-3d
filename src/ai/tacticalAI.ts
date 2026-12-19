@@ -1,3 +1,4 @@
+import {placeAnywhere, judge as matchJudge} from '../match/competition';
 import { computeCueClearance } from '../controls/cueClearance';
 import { BALL_POINTS, DEFAULT_CUE_MASS } from '../core/constants';
 import type {
@@ -162,6 +163,21 @@ function positions(state: SnookerMatchState, physics: IPhysicsEngine): Position[
     const item = makePosition(state, physics);
     return item ? [item] : [];
   }
+  if (state.tour?.anywhere) {
+    const shots: Position[] = [];
+    const targets = liveTargets(state, onTableObjects(state.balls));
+    for (const ball of targets.slice(0, 5)) {
+      for (const pocket of physics.table.pockets) {
+        const angle = Math.atan2(pocket.dropCenter.y - ball.pos.y, pocket.dropCenter.x - ball.pos.x);
+        const p = { x: ball.pos.x - 0.34 * Math.cos(angle), y: ball.pos.y - 0.34 * Math.sin(angle) };
+        const placed = placeAnywhere(state, p);
+        if (placed === state) continue;
+        const candidate = makePosition({ ...placed, cueBallInHand: false }, physics, p);
+        if (candidate) shots.push(candidate);
+      }
+    }
+    if (shots.length) return shots;
+  }
   const { baulkLineX, dRadius } = physics.table;
   const tryPosition = (back: number, sideways: number): Position | undefined => {
     const point = { x: baulkLineX - back * dRadius, y: sideways * dRadius };
@@ -169,8 +185,15 @@ function positions(state: SnookerMatchState, physics: IPhysicsEngine): Position[
     const placed = placeCueBallInD(state, point);
     return placed === state ? undefined : makePosition(placed, physics, point);
   };
-  const options = [[0.34, 0.62], [0.34, -0.62], [0.45, 0.69], [0.45, -0.69],
-    [0.38, 0.80], [0.38, -0.80], [0.62, 0]] as const;
+  const options = [
+    [0.34, 0.62],
+    [0.34, -0.62],
+    [0.45, 0.69],
+    [0.45, -0.69],
+    [0.38, 0.8],
+    [0.38, -0.8],
+    [0.62, 0],
+  ] as const;
   const spots = options.flatMap(([back, side]) => {
     const placed = tryPosition(back, side);
     return placed ? [placed] : [];
@@ -178,9 +201,9 @@ function positions(state: SnookerMatchState, physics: IPhysicsEngine): Position[
   if (spots.length > 0) return spots;
 
   // Crowded D: fall back to a small deterministic polar scan.
-  for (const fraction of [0.18, 0.40, 0.62, 0.85, 0.98]) {
+  for (const fraction of [0.18, 0.4, 0.62, 0.85, 0.98]) {
     for (let index = -4; index <= 4; index++) {
-      const angle = index * Math.PI / 8;
+      const angle = (index * Math.PI) / 8;
       const placed = tryPosition(fraction * Math.cos(angle), fraction * Math.sin(angle));
       if (placed) return [placed];
     }
@@ -263,7 +286,7 @@ function inPlayingArea(point: Vec2, table: TableGeometry): boolean {
     Math.abs(point.y) <= table.halfWidth - table.ballRadius + 0.001;
 }
 
-function potRoutes(position: Position, options: readonly Option[], table: TableGeometry): PotRoute[] {
+function potRoutes(position: Position, options: readonly Option[], table: TableGeometry, allowJaw=false): PotRoute[] {
   const routes: PotRoute[] = [];
   const diameter = 2 * table.ballRadius;
   for (const option of options) {
@@ -285,7 +308,7 @@ function potRoutes(position: Position, options: readonly Option[], table: TableG
       const entry = along(pocket.dropCenter, objectDirection, -pocket.dropRadius + 0.0005);
       if (!pathClear(position.cue.pos, ghost, position.objects, ball.id, diameter + 0.001) ||
           !pathClear(ball.pos, entry, position.objects, ball.id, diameter + 0.001) ||
-          !mouthClear(ball.pos, entry, table)) continue;
+          (!allowJaw && !mouthClear(ball.pos, entry, table))) continue;
       const quality = cut ** 1.35 / (1 + 0.50 * cueDistance + 0.75 * objectDistance);
       routes.push({ position, option, pocket, objectDirection, cueDirection, cueDistance, objectDistance, cut, quality });
     }
@@ -628,10 +651,12 @@ function forward(physics: IPhysicsEngine, balls: readonly BallState[], shot: Sho
 function rateTrial(candidate: Candidate, physics: IPhysicsEngine, skill: typeof SKILL[AIDifficulty], needsSnookers: boolean): Trial {
   const state = shotState(candidate);
   const result = forward(physics, state.balls, candidate.action.shot);
-  const evaluation: ShotEvaluation = evaluateShot(state, result);
+  const evaluation: ShotEvaluation = state.tour?.format===0 ? matchJudge(state,result) : evaluateShot(state, result);
   const { nextState, foul } = evaluation;
   const cue = nextState.balls.find((ball) => ball.color === 'cue' && ball.status === 'on_table');
-  const scored = !foul && evaluation.pointsAwarded > 0;
+  const scored = state.tour?.blue
+    ? nextState.tour!.blue![state.activePlayer] > state.tour.blue[state.activePlayer]
+    : !foul && evaluation.pointsAwarded > 0;
   const actualTarget = result.finalBalls.find((ball) => ball.id === candidate.option.ball.id);
   const potEvent = result.events.find((event) => event.type === 'ball_pocket' && event.ballId === candidate.option.ball.id);
   const intendedPot = scored && candidate.pot !== undefined && actualTarget?.status === 'potted' &&
@@ -639,6 +664,10 @@ function rateTrial(candidate: Candidate, physics: IPhysicsEngine, skill: typeof 
   const baulk = cue !== undefined && cue.pos.x <= physics.table.baulkLineX;
   const cushionCount = result.events.filter((event) => event.ballId === 'cue' && event.type === 'ball_cushion').length;
   const summary = { candidate, result, nextState, legal: !foul, scored, intendedPot, baulk, cushionCount };
+  if (state.tour?.blue) {
+    // In a blue shoot-out the opponent always gets a fresh layout. There is no safety.
+    return {...summary, snooker:false, score:scored?500:candidate.quality};
+  }
   if (foul) {
     const contacted = result.telemetry.firstHitBallId === candidate.option.ball.id;
     return { ...summary, snooker: false, score: -180 - 9 * foul.penaltyPoints + 9 * Number(contacted) -
@@ -773,38 +802,87 @@ function playability(state: SnookerMatchState, physics: IPhysicsEngine): { pot: 
   return { pot, free, snookered, direct };
 }
 
+export const styles = {
+  balanced: { label: '全面型', tempo: 1, accuracy: 1, position: 1, risk: 1, safety: 0 },
+  marksman: { label: '长台强攻', tempo: 0.88, accuracy: 0.56, position: 0.92, risk: 0.55, safety: -6 },
+  builder: { label: '细腻围球', tempo: 1.14, accuracy: 0.93, position: 1.72, risk: 1.2, safety: 5 },
+  guardian: { label: '缜密防守', tempo: 1.38, accuracy: 1.05, position: 1.1, risk: 1.85, safety: 28 },
+  flow: { label: '流畅快攻', tempo: 0.69, accuracy: 0.84, position: 1.22, risk: 0.78, safety: -4 },
+} as const;
+export type Style = keyof typeof styles;
 export class TacticalSnookerAI implements ISnookerAI {
+  constructor(readonly style: Style = 'balanced') {}
   readonly name = 'TacticalSnookerAI-v1';
 
-  chooseShot(state: SnookerMatchState, physics: IPhysicsEngine, difficulty: AIDifficulty, rngSeed = 0): AIAction {
+  chooseShot(
+    state: SnookerMatchState,
+    physics: IPhysicsEngine,
+    difficulty: AIDifficulty,
+    rngSeed = 0,
+  ): AIAction {
     const allPositions = positions(state, physics);
     const primary = allPositions[0];
     if (!primary) throw new Error('A tactical decision requires a cue ball in play or in hand');
-    const skill = SKILL[difficulty];
+    const profile = styles[this.style];
+    const base = SKILL[difficulty];
+    const skill = { ...base, next: base.next * profile.position, risk: base.risk * profile.risk };
+    const lead = state.scores[state.activePlayer] - state.scores[1 - state.activePlayer];
+    const protect = lead >= 40 || (lead > 0 && lead >= state.remainingPointsOnTable - 8);
+    const cautious = this.style === 'guardian' || protect;
     const [aimNoise, paceNoise] = gaussianPair(rngSeed);
     const enemy = state.activePlayer === 0 ? 1 : 0;
-    const needsSnookers = state.scores[enemy] - state.scores[state.activePlayer] > state.remainingPointsOnTable;
+    const needsSnookers =
+      state.scores[enemy] - state.scores[state.activePlayer] > state.remainingPointsOnTable;
     const trials: Trial[] = [];
     const tried = new Set<string>();
     const test = (candidate: Candidate, limit = skill.trials): Trial | undefined => {
       if (trials.length >= limit) return undefined;
       const shot = candidate.action.shot;
       const { x, y } = candidate.position.cue.pos;
-      const key = [x, y, shot.aimAngle, shot.cueSpeed, shot.elevation, shot.tipOffsetX, shot.tipOffsetY,
-        candidate.action.nominatedColor, candidate.action.freeBallId].join('|');
+      const key = [
+        x,
+        y,
+        shot.aimAngle,
+        shot.cueSpeed,
+        shot.elevation,
+        shot.tipOffsetX,
+        shot.tipOffsetY,
+        candidate.action.nominatedColor,
+        candidate.action.freeBallId,
+      ].join('|');
       if (tried.has(key)) return undefined;
       tried.add(key);
       const trial = rateTrial(candidate, physics, skill, needsSnookers);
+      if (trial.legal && !state.tour?.blue && state.phase !== 'break_off') {
+        if (!trial.scored)
+          trial.score += profile.safety + (protect ? 23 : 0) + (trial.snooker ? profile.safety * 0.5 : 0);
+        if (trial.intendedPot && candidate.pot) {
+          const long = candidate.pot.cueDistance > 1.5;
+          const risky = long || candidate.pot.cut < 0.65;
+          if (risky && cautious) trial.score -= protect ? 66 : 47;
+          if (long && this.style === 'marksman') trial.score += 27;
+        }
+      }
       trials.push(trial);
       return trial;
     };
-    const best = (): Trial | undefined => trials.reduce<Trial | undefined>((top, trial) =>
-      !top || top.score < trial.score ? trial : top, undefined);
+    const best = (): Trial | undefined =>
+      trials.reduce<Trial | undefined>(
+        (top, trial) => (!top || top.score < trial.score ? trial : top),
+        undefined,
+      );
 
     if (state.phase === 'break_off') {
       for (const plan of breakCandidates(allPositions, physics, aimNoise < 0 ? -1 : 1)) {
         const trial = test(plan, Math.min(6, skill.trials - 1));
-        if (trials.length >= 2 && trial?.legal && trial.baulk && trial.cushionCount === 2 && trial.score >= 36) break;
+        if (
+          trials.length >= 2 &&
+          trial?.legal &&
+          trial.baulk &&
+          trial.cushionCount === 2 &&
+          trial.score >= 36
+        )
+          break;
         if (trials.length >= Math.min(6, skill.trials - 1)) break;
       }
       const opening = best();
@@ -815,38 +893,76 @@ export class TacticalSnookerAI implements ISnookerAI {
         const adjusted = alterAim(ideal, angle, speed);
         const rehearsal = test(adjusted);
         // Do not let execution noise change a verified two-cushion break into a third rail.
-        return rehearsal?.legal && rehearsal.baulk && rehearsal.cushionCount === 2 ? adjusted.action : ideal.action;
+        return rehearsal?.legal && rehearsal.baulk && rehearsal.cushionCount === 2
+          ? adjusted.action
+          : ideal.action;
       }
     }
 
     const positionOptions = allPositions.map((position) => ({ position, options: ballOptions(position) }));
-    const rankedPots = routeRank(positionOptions.flatMap(({ position, options }) => potRoutes(position, options, physics.table)));
+    // Some deep cuts brush the jaw on entry. Let the simulator decide whether
+    // they drop for the aggressive profiles instead of vetoing them geometrically.
+    const brave = !!state.tour?.blue || (!protect && (this.style === 'marksman' || this.style === 'flow'));
+    const rankedPots = routeRank(
+      positionOptions.flatMap(({ position, options }) => potRoutes(position, options, physics.table, brave)),
+    );
+    if (this.style === 'marksman')
+      rankedPots.sort(
+        (a, b) =>
+          b.quality + (b.cueDistance > 1.5 ? 0.19 : 0) - (a.quality + (a.cueDistance > 1.5 ? 0.19 : 0)),
+      );
     const geometryKeys = new Set<string>();
-    const shortlist = rankedPots.filter((route) => {
-      const id = `${route.option.ball.id}:${route.pocket.id}`;
-      if (geometryKeys.has(id)) return false;
-      geometryKeys.add(id);
-      return true;
-    }).slice(0, 4);
+    const shortlist = rankedPots
+      .filter((route) => {
+        const id = `${route.option.ball.id}:${route.pocket.id}`;
+        if (geometryKeys.has(id)) return false;
+        geometryKeys.add(id);
+        return true;
+      })
+      .slice(0, 4);
 
     if (state.phase !== 'break_off' && !needsSnookers) {
       const potLimit = Math.min(skill.trials - 2, 6);
       const prime = shortlist[0];
       if (prime) {
-        for (const stroke of COLOR_STROKES.slice(0, skill.potStrokes)) test(potCandidate(prime, physics, stroke), potLimit);
+        for (const stroke of COLOR_STROKES.slice(0, skill.potStrokes))
+          test(potCandidate(prime, physics, stroke), potLimit);
       }
       for (const route of shortlist.slice(1)) test(potCandidate(route, physics, COLOR_STROKES[0]), potLimit);
       if (prime && !trials.some((trial) => trial.intendedPot)) {
-        const alternative = rankedPots.find((route) => route !== prime && route.option.ball.id === prime.option.ball.id &&
-          route.pocket.id === prime.pocket.id && route.position !== prime.position);
+        const alternative = rankedPots.find(
+          (route) =>
+            route !== prime &&
+            route.option.ball.id === prime.option.ball.id &&
+            route.pocket.id === prime.pocket.id &&
+            route.position !== prime.position,
+        );
         if (alternative) test(potCandidate(alternative, physics, COLOR_STROKES[0]), skill.trials - 2);
         test(potCandidate(prime, physics, COLOR_STROKES[0], 0.68), skill.trials - 2);
       }
+      if (state.tour?.blue && prime) {
+        const attempt = best();
+        if (attempt?.intendedPot) return this.executeWithError(attempt, skill, aimNoise, paceNoise);
+        for (const scale of [1.3, 0.35]) {
+          const t = test(potCandidate(prime, physics, COLOR_STROKES[0], scale));
+          if (t?.intendedPot) return this.executeWithError(t, skill, aimNoise, paceNoise);
+        }
+        return this.executeWithError(best()!, skill, aimNoise, paceNoise);
+      }
       const scoring = best();
-      if (scoring?.intendedPot) {
+      if (
+        scoring?.intendedPot &&
+        !(
+          cautious &&
+          scoring.candidate.pot &&
+          (scoring.candidate.pot.cueDistance > 1.5 || scoring.candidate.pot.cut < 0.65)
+        )
+      ) {
         let selection = scoring;
         if (difficulty === 'pro' || difficulty === 'master') {
-          const alternatives = trials.filter((trial) => trial.intendedPot).sort((a, b) => b.score - a.score)
+          const alternatives = trials
+            .filter((trial) => trial.intendedPot)
+            .sort((a, b) => b.score - a.score)
             .slice(0, Math.min(2, skill.trials - trials.length));
           let highest = -Infinity;
           for (const alternative of alternatives) {
@@ -862,14 +978,25 @@ export class TacticalSnookerAI implements ISnookerAI {
       }
     }
 
-    const touching = positionOptions.flatMap(({ position, options }) => touchingCandidates(position, options, physics));
-    const safeties = positionOptions.flatMap(({ position, options }) => safetyCandidates(position, options, physics));
+    const touching = positionOptions.flatMap(({ position, options }) =>
+      touchingCandidates(position, options, physics),
+    );
+    const safeties = positionOptions.flatMap(({ position, options }) =>
+      safetyCandidates(position, options, physics),
+    );
     const solidDirect = safeties.length > 0 || touching.length > 0;
     const covered = positionOptions.every(({ position }) =>
-      isSnookeredOnAllTargets(position.state.balls, position.targets.map((ball) => ball.id)));
+      isSnookeredOnAllTargets(
+        position.state.balls,
+        position.targets.map((ball) => ball.id),
+      ),
+    );
     const rankedSafety = [...touching, ...safeties].sort((a, b) => b.quality - a.quality);
     const usedTargets = new Set<string>();
-    const directLimit = Math.min(skill.trials - (covered || needsSnookers ? 2 : 1), trials.length + (solidDirect ? 3 : 0));
+    const directLimit = Math.min(
+      skill.trials - (covered || needsSnookers ? 2 : 1),
+      trials.length + (solidDirect ? 3 : 0),
+    );
     const attemptSafety = (limit: number): void => {
       for (const candidate of rankedSafety) {
         if (trials.length >= limit) break;
@@ -886,7 +1013,8 @@ export class TacticalSnookerAI implements ISnookerAI {
     if (trials.length < skill.trials && (covered || !best()?.legal || (needsSnookers && !best()?.snooker))) {
       const rails = railsFor(physics.table);
       const bankSpots = positionOptions.slice(0, 3);
-      const banks = bankSpots.flatMap(({ position, options }) => bankRoutes(position, options, rails, physics))
+      const banks = bankSpots
+        .flatMap(({ position, options }) => bankRoutes(position, options, rails, physics))
         .sort((a, b) => b.quality - a.quality);
       const seen = new Set<string>();
       let checked = 0;
@@ -899,7 +1027,12 @@ export class TacticalSnookerAI implements ISnookerAI {
         const trial = test(bankCandidate(bank, physics));
         if (!trial) continue;
         checked++;
-        if (trial.legal && (!needsSnookers || trial.snooker) && (checked >= 2 || trials.length >= skill.trials - 1)) break;
+        if (
+          trial.legal &&
+          (!needsSnookers || trial.snooker) &&
+          (checked >= 2 || trials.length >= skill.trials - 1)
+        )
+          break;
         if (checked <= 2 && !trial.legal) {
           const refined = refineBank(trial, physics);
           if (refined) test(refined, bankLimit);
@@ -923,22 +1056,45 @@ export class TacticalSnookerAI implements ISnookerAI {
     // Only degenerate positions reach here, such as coincident blockers on all candidate rays.
     const option = positionOptions[0].options[0];
     if (!option) throw new Error('A tactical decision requires a ball on');
-    const angle = Array.from({ length: 48 }, (_, i) => i * FULL_TURN / 48)
-      .filter((aim) => awayFromTouching(aim, primary.touching))
-      .sort((a, b) => dot(direction(b), unit(delta(primary.cue.pos, option.ball.pos))) -
-        dot(direction(a), unit(delta(primary.cue.pos, option.ball.pos))))[0] ?? Math.PI;
-    return makeCandidate(primary, option, physics, 'snooker_escape', {
-      aimAngle: angle, cueSpeed: 1.2, elevation: 0.25, tipOffsetX: 0, tipOffsetY: 0,
-    }, 0, '局面受限，尝试轻力解围').action;
+    const angle =
+      Array.from({ length: 48 }, (_, i) => (i * FULL_TURN) / 48)
+        .filter((aim) => awayFromTouching(aim, primary.touching))
+        .sort(
+          (a, b) =>
+            dot(direction(b), unit(delta(primary.cue.pos, option.ball.pos))) -
+            dot(direction(a), unit(delta(primary.cue.pos, option.ball.pos))),
+        )[0] ?? Math.PI;
+    return makeCandidate(
+      primary,
+      option,
+      physics,
+      'snooker_escape',
+      {
+        aimAngle: angle,
+        cueSpeed: 1.2,
+        elevation: 0.25,
+        tipOffsetX: 0,
+        tipOffsetY: 0,
+      },
+      0,
+      '局面受限，尝试轻力解围',
+    ).action;
   }
 
-  private executeWithError(trial: Trial, skill: typeof SKILL[AIDifficulty], aimNoise: number, paceNoise: number): AIAction {
+  private executeWithError(
+    trial: Trial,
+    skill: (typeof SKILL)[AIDifficulty],
+    aimNoise: number,
+    paceNoise: number,
+  ): AIAction {
     const { candidate } = trial;
     const ideal = candidate.action.shot;
     const { touching } = candidate.position;
     let perturbation = clamp(aimNoise, -2.5, 2.5) * skill.aim;
+    if (candidate.pot && (candidate.pot.cueDistance > 1.5 || this.style === 'flow'))
+      perturbation *= styles[this.style].accuracy;
     if (candidate.bank && trial.legal) {
-      const limit = 0.020 / candidate.bank.length;
+      const limit = 0.02 / candidate.bank.length;
       perturbation = clamp(perturbation, -limit, limit);
     }
     const noisyAim = ideal.aimAngle + perturbation;
@@ -950,7 +1106,9 @@ export class TacticalSnookerAI implements ISnookerAI {
       action.targetPocketId = undefined;
       action.thoughtSummary = '可行线路受限，尝试降低解球风险';
     } else if (trial.snooker) {
-      action.thoughtSummary = candidate.option.free ? '选自由球防守，争取给对手留下斯诺克' : '主动防守，争取做成斯诺克';
+      action.thoughtSummary = candidate.option.free
+        ? '选自由球防守，争取给对手留下斯诺克'
+        : '主动防守，争取做成斯诺克';
     } else if (candidate.pot && !trial.intendedPot && !trial.scored) {
       action.intent = candidate.option.free ? 'free_ball' : 'safety';
       action.targetPocketId = undefined;
@@ -959,7 +1117,11 @@ export class TacticalSnookerAI implements ISnookerAI {
     return action;
   }
 
-  chooseFoulDecision(state: SnookerMatchState, physics: IPhysicsEngine, difficulty: AIDifficulty): FoulDecision {
+  chooseFoulDecision(
+    state: SnookerMatchState,
+    physics: IPhysicsEngine,
+    difficulty: AIDifficulty,
+  ): FoulDecision {
     const foul = state.pendingFoul;
     if (!foul || state.phase !== 'awaiting_foul_decision') return 'play_on';
     const left = playability(applyFoulDecision(state, 'play_on'), physics);
@@ -967,7 +1129,8 @@ export class TacticalSnookerAI implements ISnookerAI {
     if (left.free >= 0.32 || left.pot >= openThreshold) return 'play_on';
     if (foul.isMiss && state.preShotSnapshot) {
       const replay = playability(applyFoulDecision(state, 'reset_and_replay'), physics);
-      if (!left.direct || left.snookered || !replay.direct || replay.snookered || left.pot < 0.29) return 'reset_and_replay';
+      if (!left.direct || left.snookered || !replay.direct || replay.snookered || left.pot < 0.29)
+        return 'reset_and_replay';
     }
     if (!left.direct || (left.snookered && left.pot < 0.18)) return 'force_opponent_play';
     return 'play_on';

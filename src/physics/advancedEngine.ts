@@ -308,7 +308,7 @@ function prepareMotion(body: Body, config: PhysicsConfig, table: TableGeometry, 
     }
   }
   // Bend across the nap by applying only the component perpendicular to motion.
-  const drift = config.napBias * config.gravity * 0.85 * Math.max(0, 1 - speed / 0.4) * Math.min(1, speed / 0.06);
+  const drift = config.napBias * config.gravity * 0.85 * Math.max(0, 1 - speed / 0.4) * Math.tanh(speed / 0.055);
   body.ax = -drag * ux + drift * uy * uy;
   body.ay = -drag * uy - drift * ux * uy;
   applyLipGravity(body, speed, config.gravity, table);
@@ -572,9 +572,14 @@ function contactFor(hit: SolidHit, table: TableGeometry, config: PhysicsConfig):
   const closing = vx * nx + vy * ny + (a.vel.z - bv.z) * nz;
   const speed = Math.max(0, closing);
   const vt = vx * tx + vy * ty;
-  const e = hit.kind === 'pair' ? config.eBallBall : hit.kind === 'cushion'
+  // A small, bounded normal energy loss for loaded resin contacts.
+  // Leave ideal-elastic test configurations and feather touches intact.
+  const loading=Math.max(0,speed-2.8);
+  const resin=config.eBallBall*(1-(1-config.eBallBall)*.24*loading/(loading+2));
+  const e = hit.kind === 'pair' ? resin : hit.kind === 'cushion'
     ? cushionRestitution(config.eCushion, speed, vt)
-    : Math.max(Math.min(0.45, config.eJaw), config.eJaw - 0.04 * speed);
+    : Math.max(Math.min(0.45, config.eJaw), config.eJaw - 0.04 * speed -
+        0.035 * Math.max(0,speed-1) / (1+Math.abs(vt)+speed));
   const slip = vt + radius * horizontal * (a.omega.z + (b?.ball.omega.z ?? 0)) +
     radius * nz * (-ty * (a.omega.x + (b?.ball.omega.x ?? 0)) + tx * (a.omega.y + (b?.ball.omega.y ?? 0)));
   // Slip speed makes ball-ball throw strongest on slow cuts. On cushions/jaws, signed

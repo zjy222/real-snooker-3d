@@ -1,3 +1,4 @@
+import {Venue} from './venue';
 import { stamp } from '../identity';
 import { numberTexture } from '../eight/textures';
 import { numberOf } from '../eight/equipment';
@@ -65,6 +66,7 @@ export interface AimVisualState {
 export class SnookerSceneManager {
   readonly renderer: THREE.WebGLRenderer;
   readonly scene: THREE.Scene;
+  readonly venue:Venue;
   readonly camera: THREE.PerspectiveCamera;
 
   private ballMeshes = new Map<string, THREE.Mesh>();
@@ -147,6 +149,7 @@ export class SnookerSceneManager {
     const tableGroup = buildSnookerTableGroup();
     this.lightCanopy = tableGroup.getObjectByName('overhead_light_canopy') ?? null;
     this.scene.add(tableGroup);
+    this.venue=new Venue(this.scene);
 
     for (const p of TABLE.pockets) {
       const hood = tableGroup.getObjectByName(`pocket_hood_${p.id}`);
@@ -668,6 +671,9 @@ export class SnookerSceneManager {
     this.pocketAnimator.clear(this.ballMeshes, this.ballShadows);
   }
 
+  private readonly ballMaps = createBallSurfaceTextures();
+  private readonly shadowMap = createBallContactShadowTexture();
+
   syncBallsInitial(balls: readonly BallState[]): void {
     this.clearPocketAnimations();
 
@@ -687,8 +693,8 @@ export class SnookerSceneManager {
 
     const sphereGeo = new THREE.SphereGeometry(BALL_RADIUS, 48, 36);
     const shadowGeo = new THREE.PlaneGeometry(BALL_RADIUS * 2.18, BALL_RADIUS * 2.18);
-    const shadowTex = createBallContactShadowTexture();
-    const { cueMap, colorMaps, roughnessMap } = createBallSurfaceTextures();
+    const shadowTex = this.shadowMap;
+    const { cueMap, colorMaps, roughnessMap } = this.ballMaps;
 
     balls.forEach((b, idx) => {
       const mat = new THREE.MeshPhysicalMaterial({
@@ -1206,6 +1212,7 @@ export class SnookerSceneManager {
     firstHitBallId: string | null,
     dt: number,
     isPlacingCueBall = false,
+    fullTable = false,
   ): void {
     const cue = balls.find((b) => b.id === 'cue' && b.status === 'on_table');
     let inspectFocus: Vec3 | null = null;
@@ -1230,7 +1237,7 @@ export class SnookerSceneManager {
         isOpponentTurn,
         isSelectingTip,
         isPlacingCueBall,
-        playerView: this.cameraMode,
+        playerView: fullTable?'overhead':this.cameraMode,
         spectatorView: this.spectatorMode,
         firstHitBallId,
         inspectFocus,
@@ -1251,6 +1258,11 @@ export class SnookerSceneManager {
     this.composer.setPixelRatio(this.renderer.getPixelRatio());
     this.composer.setSize(width, safeH);
     this.bloomPass.resolution.set(width, safeH);
+  }
+
+  hideEquipment(){
+    this.cueStick.visible=this.restMesh.visible=this.aimGroup.visible=this.placementGroup.visible=false;
+    if(this.lightCanopy)this.lightCanopy.visible=false;
   }
 
   render(): void {
