@@ -1,4 +1,5 @@
 import { formats, labelOf, music, rows, wins, type Tour, type Format, type Pair } from './competition';
+import { voiceModes } from '../audio/referee';
 import { styles, type Style } from '../ai/tacticalAI';
 import { venues } from '../render/venue';
 import type { SnookerMatchState as State } from '../rules/types';
@@ -43,9 +44,10 @@ export function stats(t: Tour) {
 export function board(s: State, target: string) {
   const t = s.tour!,
     w = wins(s);
+  const chasing = (t.redBlacks ?? 0) >= 5 && s.currentBreak > 0 && s.phase !== 'frame_over';
   const detail = t.blue ? '蓝球决胜 ' + t.blue.join(' – ') : target;
   return `<b class="frame-n">${w[0]}</b><span class="bestof">${labelOf(t.format)}</span><b class="frame-n">${w[1]}</b>
- <small class="score-line">${detail}　单杆 ${s.currentBreak}　余分 ${s.remainingPointsOnTable}</small>`;
+ <small class="score-line">${detail}　单杆 ${s.currentBreak}　${chasing ? '<b style="color:#ffd48a">冲击 147</b>' : '余分 ' + s.remainingPointsOnTable}</small>`;
 }
 
 export class MatchDesk {
@@ -63,9 +65,23 @@ export class MatchDesk {
       const opt = JSON.parse(localStorage.getItem('fc.options') || '{}');
       if (Object.hasOwn(styles, opt.style)) this.style = opt.style;
       if (['nearest', 'recommended', 'manual'].includes(opt.auto)) this.auto = opt.auto;
-      if (opt.voice === '') this.voice = '';
+      if (Object.hasOwn(voiceModes, opt.voice)) this.voice = opt.voice;
       if (venues[opt.venue]) this.venue = opt.venue;
       if (music[opt.track]) this.entries[0] = opt.track;
+    } catch {}
+  }
+  persist() {
+    try {
+      localStorage.setItem(
+        'fc.options',
+        JSON.stringify({
+          style: this.style,
+          auto: this.auto,
+          voice: this.voice,
+          venue: this.venue,
+          track: this.entries[0],
+        }),
+      );
     } catch {}
   }
   settings(
@@ -93,7 +109,7 @@ export class MatchDesk {
    ${select('track0', '我的入场曲', options(music, this.entries[0]))}
    ${select('track1', '本地对手入场曲', options(music, this.entries[1]))}
    ${select('auto', '换手瞄向', values({ manual: '完全手动', nearest: '最近目标', recommended: '建议进攻球' }, this.auto))}
-   ${select('voice', '裁判报分', values({ 'en-GB': '英式英语', '': '关闭' }, this.voice))}
+   ${select('voice', '裁判报分', values(voiceModes, this.voice))}
    </div>
    <p id="cupHint"></p><div class="cup-actions"><button id="voiceDemo" class="btn">试听裁判　·　English</button></div>
    <div class="cup-actions"><button id="saveMatch" class="btn" ${canSave ? '' : 'disabled'}>存档</button><button class="btn" id="resume">读档</button><button id="applyPrefs" class="btn">仅应用偏好</button><button class="btn primary" id="startTour">开始新比赛</button></div>
@@ -114,18 +130,7 @@ export class MatchDesk {
       this.voice = get('voice').value;
       this.venue = +get('venue').value;
       this.entries = [+get('track0').value, +get('track1').value];
-      try {
-        localStorage.setItem(
-          'fc.options',
-          JSON.stringify({
-            style: this.style,
-            auto: this.auto,
-            voice: this.voice,
-            venue: this.venue,
-            track: this.entries[0],
-          }),
-        );
-      } catch {}
+      this.persist();
       apply();
       d.close();
     };
@@ -153,13 +158,15 @@ export class MatchDesk {
     d.querySelector('h2')!.textContent = labels.join('　/　');
     d.showModal();
   }
-  flash(t: Tour) {
+  flash(t: Tour, breakScore: number) {
+    const mid = document.querySelector<HTMLElement>('#matchMid')!;
+    const pairs = t.redBlacks ?? 0;
+    const maximum = pairs >= 5 && breakScore === pairs * 8 && pairs % 5 === 0;
     if (!t.last || (!t.lastPlayer && t.lastPlayer !== 0)) return;
     const n = t.stats[t.lastPlayer].shots;
-    if (t.last !== 'long' && (n < 2 || Math.random() > 0.31)) return;
+    if (!maximum && t.last !== 'long' && (n < 2 || Math.random() > 0.31)) return;
     const row = rows(t)[t.last === 'long' ? 3 : t.last === 'attack' ? 2 : 4];
-    const mid = document.querySelector<HTMLElement>('#matchMid')!;
-    mid.dataset.flash = row.join('　');
+    mid.dataset.flash = maximum ? '冲击 147　·　' + t.redBlacks + ' 套红黑' : row.join('　');
     clearTimeout(this.timer);
     this.timer = window.setTimeout(() => delete mid.dataset.flash, 2950);
   }

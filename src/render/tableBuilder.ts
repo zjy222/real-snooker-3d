@@ -609,10 +609,15 @@ function extrudePhysicsShape(
   bevelSize = 0.004,
   bevelThickness = 0.004,
 ): THREE.BufferGeometry {
-  const geo = new THREE.ExtrudeGeometry(shape, {
+  // absarc and a tangent line can meet a fraction of a micron apart.
+  // Remove those edges before the bevel solver constructs its corner normals.
+  const points = shape.getPoints(24).filter((p,i,list) => !i || p.distanceToSquared(list[i-1]) > 1e-14);
+  if (points[0].distanceToSquared(points[points.length-1]) < 1e-14) points.pop();
+  const geo = new THREE.ExtrudeGeometry(new THREE.Shape(points), {
     depth,
-    bevelEnabled: bevelSize > 0,
-    bevelSize,
+    bevelEnabled: bevelThickness > 0,
+    bevelOffset: bevelSize === 0 ? -bevelThickness : 0,
+    bevelSize: bevelSize || bevelThickness,
     bevelThickness,
     bevelSegments: 4,
     curveSegments: 24,
@@ -754,6 +759,19 @@ function buildTurnedLegGeometry(): THREE.LatheGeometry {
  * Builds a Championship 12ft Snooker Table
  * strictly aligned 1:1 with TABLE physics coordinates.
  */
+// Every cut must be strictly inside the contour for ShapeGeometry's triangulator.
+// The middle pockets extend more than 11 cm behind the face of the rail.
+export function slateGeometry(table:typeof TABLE){
+  const shape=buildRoundedRectShape(table.halfLength+.126,table.halfWidth+.126,.12);
+  for(const p of table.pockets){
+    const hole=new THREE.Path();
+    // Circumscribe the actual drop circle, including between polygon vertices.
+    hole.absarc(p.dropCenter.x,p.dropCenter.y,p.dropRadius / Math.cos(Math.PI/64),0,Math.PI*2,true);
+    shape.holes.push(hole);
+  }
+  return new THREE.ShapeGeometry(shape,32);
+}
+
 export function buildSnookerTableGroup(): THREE.Group {
   const group = new THREE.Group();
   const L = TABLE.length;
@@ -853,20 +871,7 @@ export function buildSnookerTableGroup(): THREE.Group {
   });
 
   // 1. Slate playing surface with recessed pocket wells
-  const bedShape = new THREE.Shape();
-  bedShape.moveTo(-HL - 0.04, -HW - 0.04);
-  bedShape.lineTo(HL + 0.04, -HW - 0.04);
-  bedShape.lineTo(HL + 0.04, HW + 0.04);
-  bedShape.lineTo(-HL - 0.04, HW + 0.04);
-  bedShape.closePath();
-
-  for (const p of TABLE.pockets) {
-    const hole = new THREE.Path();
-    hole.absarc(p.dropCenter.x, p.dropCenter.y, p.dropRadius, 0, Math.PI * 2, true);
-    bedShape.holes.push(hole);
-  }
-
-  const bedGeo = new THREE.ShapeGeometry(bedShape, 32);
+  const bedGeo = slateGeometry(TABLE);
   const posAttr = bedGeo.attributes.position;
   const uvArr = new Float32Array(posAttr.count * 2);
   for (let i = 0; i < posAttr.count; i++) {
@@ -879,6 +884,7 @@ export function buildSnookerTableGroup(): THREE.Group {
   bedGeo.rotateX(-Math.PI / 2);
 
   const bedMesh = new THREE.Mesh(bedGeo, baizeMat);
+  bedMesh.name = 'playing_surface';
   bedMesh.receiveShadow = true;
   group.add(bedMesh);
 
@@ -901,7 +907,8 @@ export function buildSnookerTableGroup(): THREE.Group {
   ];
 
   for (const shape of cushionShapes) {
-    const geo = extrudePhysicsShape(shape, railHeight, 0.004, 0.004);
+    // Preserve the collision nose; bevel the top without expanding the jaw into play.
+    const geo = extrudePhysicsShape(shape, railHeight, 0, 0.003);
     const mesh = new THREE.Mesh(geo, cushionClothMat);
     mesh.position.y = 0.002;
     mesh.castShadow = true;
@@ -1022,7 +1029,12 @@ export function buildSnookerTableGroup(): THREE.Group {
       new THREE.CylinderGeometry(p.dropRadius + 0.001, p.dropRadius * 0.85, 0.14, 30, 1, true),
       wellLinerMat,
     );
-    chute.position.copy(physXYToThree(cx, cy, -0.072));
+    chute.position.copy(physXYToThree(cx, cy, -0.07));
+    // Hide the wooden cabinet below the slate inside each pocket.
+    const shade = new THREE.Mesh(new THREE.CircleGeometry(p.dropRadius,64),wellLinerMat);
+    shade.rotation.x = -Math.PI/2;
+    shade.position.copy(physXYToThree(cx,cy,-0.030));
+    group.add(shade);
     group.add(chute);
 
     // Denser woven cotton pocket net (tagged for dynamic drop stretch)

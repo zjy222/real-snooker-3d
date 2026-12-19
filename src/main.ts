@@ -1,6 +1,7 @@
 import * as cup from './match/competition';
 import { deskMarkup, MatchDesk, stats, board, formatsHtml, options } from './match/desk';
 import { TacticalSnookerAI, styles } from './ai/tacticalAI';
+import { reaction, type Reaction } from './audio/audience';
 import { Studio, decode, encode, type Layout } from './practice/studio';
 import { Review } from './render/review';
 import { PracticeCoach } from './practice/coach';
@@ -12,15 +13,17 @@ import * as eight from './eight/rules';
 import { poolAI, poolPhysics } from './eight/ai';
 import { numberOf } from './eight/equipment';
 import { objective, remaining, groupName, breakDialog } from './eight/hud';
-import { DEFAULT_CONCEDE_MARGIN, defaultSnookerAI as snookerAI, shouldAIConcede, type AIAction, type AIDifficulty } from './ai';
+import {
+  DEFAULT_CONCEDE_MARGIN,
+  defaultSnookerAI as snookerAI,
+  shouldAIConcede,
+  type AIAction,
+  type AIDifficulty,
+} from './ai';
 import { SnookerSoundEngine } from './audio/soundEngine';
 import { computeCueClearance } from './controls/cueClearance';
 import { MouseStrokeController, type PowerGear } from './controls/strokeController';
-import {
-  BALL_HEX_COLORS,
-  createPracticeDrill,
-  type PracticeDrillId,
-} from './core/constants';
+import { BALL_HEX_COLORS, createPracticeDrill, type PracticeDrillId } from './core/constants';
 import type {
   BallColor,
   BallState,
@@ -37,11 +40,7 @@ import {
 } from './net/onlineClient';
 import type { LiveAimPayload } from './net/protocol';
 import { defaultPhysicsEngine as snookerPhysics } from './physics';
-import {
-  SnookerSceneManager,
-  type AimAidLevel,
-  type CameraMode,
-} from './render/sceneManager';
+import { SnookerSceneManager, type AimAidLevel, type CameraMode } from './render/sceneManager';
 import {
   applyFoulDecision as snookerApplyFoulDecision,
   concedeFrame,
@@ -50,13 +49,21 @@ import {
   nominateColor,
   placeCueBallInD as snookerPlaceCueBallInD,
 } from './rules/snookerRules';
-import type { ColorBall, FoulDetail, FoulReason, PlayerIndex, ShotEvaluation, SnookerMatchState } from './rules/types';
+import type {
+  ColorBall,
+  FoulDetail,
+  FoulReason,
+  PlayerIndex,
+  ShotEvaluation,
+  SnookerMatchState,
+} from './rules/types';
 
 const defaultPhysicsEngine = isEight ? poolPhysics : snookerPhysics;
 const defaultSnookerAI = isEight ? poolAI : snookerAI;
 const createNewFrame = isEight ? eight.newRack : snookerCreateNewFrame;
 const evaluateShot = isEight ? eight.judge : cup.judge;
-const placeCueBallInD = (s:SnookerMatchState,p:Vec2)=> isEight ? eight.place(s,p) : s.tour?.anywhere ? cup.placeAnywhere(s,p) : snookerPlaceCueBallInD(s,p);
+const placeCueBallInD = (s: SnookerMatchState, p: Vec2) =>
+  isEight ? eight.place(s, p) : s.tour?.anywhere ? cup.placeAnywhere(s, p) : snookerPlaceCueBallInD(s, p);
 const applyFoulDecision = isEight ? eight.decide : snookerApplyFoulDecision;
 
 type AppMode = 'ai' | 'local_1v1' | 'online_1v1' | 'practice';
@@ -88,7 +95,7 @@ const FOUL_LABELS: Record<FoulReason, string> = {
 };
 
 function foulReasons(foul: FoulDetail): string {
-  return foul.reasons.map(reason => FOUL_LABELS[reason]).join('、');
+  return foul.reasons.map((reason) => FOUL_LABELS[reason]).join('、');
 }
 
 const DIFFICULTY_LABELS: Record<AIDifficulty, string> = {
@@ -120,10 +127,21 @@ function normalizeAngleDelta(from: number, to: number): number {
   return d;
 }
 
+export interface Launch {
+  desk: MatchDesk;
+  sound: SnookerSoundEngine;
+  mode: AppMode;
+  difficulty: AIDifficulty;
+  saved?: SnookerMatchState;
+  room?: string;
+  studio?: boolean;
+  drill?: PracticeDrillId;
+}
+
 class SnookerApp {
   private sceneMgr: SnookerSceneManager;
   private strokeCtrl: MouseStrokeController;
-  private sound = new SnookerSoundEngine();
+  private sound: SnookerSoundEngine;
   private onlineClient: SnookerOnlineClient;
 
   private appMode: AppMode = 'ai';
@@ -144,7 +162,6 @@ class SnookerApp {
     announcement: string;
     prevActive: PlayerIndex;
     prevBreak: number;
-    prevPhase: SnookerMatchState['phase'];
   } | null = null;
   private onlineWaitingShotAck = false;
   private remoteAim: LiveAimPayload = {
@@ -164,7 +181,7 @@ class SnookerApp {
   private aiStartAngle = 0;
 
   private coach!: PracticeCoach;
-  private desk = new MatchDesk();
+  private desk: MatchDesk;
   private previewCall = 0;
   private studio!: Studio;
   private review!: Review;
@@ -178,6 +195,7 @@ class SnookerApp {
   private preShotBalls: BallState[] = [];
   private preShotAimAngle = 0;
 
+  private crowd: Reaction | undefined;
   private activeResult: ShotSimulationResult | null = null;
   private localEvaluation: ShotEvaluation | null = null;
   private playbackTime = 0;
@@ -226,7 +244,9 @@ class SnookerApp {
   private elTurnSub!: HTMLElement;
   private turnBannerTimer = 0;
 
-  constructor(root: HTMLElement) {
+  constructor(root: HTMLElement, launch?: Launch) {
+    this.desk = launch?.desk ?? new MatchDesk();
+    this.sound = launch?.sound ?? new SnookerSoundEngine();
     root.innerHTML = this.buildMarkup();
     const viewport = root.querySelector('#viewport') as HTMLElement;
 
@@ -391,7 +411,6 @@ class SnookerApp {
             announcement: msg.refereeAnnouncement,
             prevActive: msg.strikerSeat,
             prevBreak: before?.currentBreak ?? this.matchState.currentBreak,
-            prevPhase: before?.phase ?? this.matchState.phase,
           };
           this.executeShotLocal(msg.shot);
         },
@@ -410,7 +429,7 @@ class SnookerApp {
     );
 
     this.bindHud(root);
-    this.sound.setReferee(!isEight && !!this.desk.voice);
+    this.sound.setReferee(!isEight && !!this.desk.voice, this.desk.voice);
     this.bindExtras(root);
 
     // Auto-detect invite link (?room=XXXXXX) on startup!
@@ -420,7 +439,18 @@ class SnookerApp {
       .get('room')
       ?.replace(/[^a-z0-9]/gi, '')
       .slice(0, 8);
-    if (urlRoom && urlRoom.trim().length >= 4) {
+    if (launch) {
+      this.aiDifficulty = launch.difficulty;
+      this.elAiDiffSelect.value = launch.difficulty;
+      this.pendingLoad = launch.saved ?? null;
+      if (launch.drill) {
+        this.currentDrill = launch.drill;
+        root.querySelector<HTMLSelectElement>('#drillSelect')!.value = launch.drill;
+      }
+      this.switchMode(launch.mode, launch.room);
+      if (launch.mode === 'online_1v1' && !launch.room) this.onlineClient.createRoom('房主');
+      if (launch.studio) this.editStudio();
+    } else if (urlRoom && urlRoom.trim().length >= 4) {
       this.switchMode('online_1v1', urlRoom.trim().toUpperCase());
     } else if (!isEight && params.has('rack')) {
       this.switchMode('practice');
@@ -438,7 +468,6 @@ class SnookerApp {
       this.switchMode('practice');
     } else {
       this.startNewMatch();
-      if (!isEight && params.get('mode') === 'pro') root.querySelector<HTMLButtonElement>('#cup')!.click();
     }
 
     window.addEventListener('resize', () => {
@@ -628,7 +657,7 @@ class SnookerApp {
       <div id="viewport"></div>
       <div class="hud ${isEight ? 'eight' : 'snooker'}">
         <div class="panel top-left-bar">
-          <a class="btn lobby-back" href="./">${seal} 大厅</a>
+          <a class="btn lobby-back" href="?game=${isEight ? 'eight' : 'snooker'}" title="返回模式选择">${seal} 模式</a>
           <button id="btnModeAI" class="btn active">人机 1v1</button>
           <button id="btnModeLocal" class="btn">本地双人</button>
           <button id="btnModeOnline" class="btn">好友联机</button>
@@ -725,6 +754,16 @@ class SnookerApp {
           <div class="setting-row">
             <span>赛场氛围 / 掌声</span>
             <button id="btnAmbience" class="btn active">开启</button>
+          </div>
+          <div class="setting-row">
+            <label for="crowdVolume">观众音量</label>
+            <input type="range" min="0" max="150" value="100" step="5" id="crowdVolume"/>
+            <button class="btn" id="hearCrowd">试听</button>
+          </div>
+          <div class="setting-row ${isEight ? 'hidden' : ''}">
+            <label for="refVolume">裁判音量</label>
+            <input type="range" min="0" max="150" value="100" step="5" id="refVolume"/>
+            <button class="btn" id="hearRef">试听</button>
           </div>
           <div class="setting-row">
             <span id="sampleStatus" role="status"></span>
@@ -961,6 +1000,33 @@ class SnookerApp {
       this.elTelemetryPanel.classList.toggle('hidden', !this.showTelemetry);
     });
 
+    const refLevel = root.querySelector<HTMLInputElement>('#refVolume')!;
+    const crowdLevel = root.querySelector<HTMLInputElement>('#crowdVolume')!;
+    const changeMix = () => this.sound.mix(+refLevel.value / 100, +crowdLevel.value / 100);
+    for (const slider of [refLevel, crowdLevel]) {
+      const key = 'fc.' + slider.id;
+      try {
+        slider.value = localStorage.getItem(key) ?? '100';
+      } catch {}
+      slider.oninput = () => {
+        changeMix();
+        try {
+          localStorage.setItem(key, slider.value);
+        } catch {}
+      };
+    }
+    changeMix();
+    root.querySelector<HTMLButtonElement>('#hearCrowd')!.onclick = () => {
+      this.sound.unlock();
+      if (this.sound.isMuted() || !this.sound.isAmbienceEnabled())
+        return this.showToast('请开启声音和赛场氛围');
+      this.sound.playApplause('long', true);
+    };
+    root.querySelector<HTMLButtonElement>('#hearRef')!.onclick = () => {
+      this.sound.unlock();
+      if (this.sound.isMuted() || !this.desk.voice) return this.showToast('请开启声音和裁判报分');
+      this.sound.referee(['1', '8', '32', '147'][this.previewCall++ % 4], true);
+    };
     const btnAmbience = root.querySelector('#btnAmbience') as HTMLButtonElement;
     btnAmbience.addEventListener('click', () => {
       this.sound.unlock();
@@ -1323,12 +1389,20 @@ class SnookerApp {
             return;
           }
           this.sound.unlock();
-          this.sound.referee(['32', 'miss4', '147', 'play'][this.previewCall++ % 4], true);
+          const voice = root.querySelector<HTMLSelectElement>('#voice')!.value;
+          if (!voice) return;
+          this.sound.referee(
+            (voice === 'full' ? ['32', 'miss4', '147', 'play'] : ['1', '8', '32', '147', 'play'])[
+              this.previewCall++ % (voice === 'full' ? 4 : 5)
+            ],
+            true,
+            voice,
+          );
         },
         () => {
           this.sound.unlock();
           this.sceneMgr.venue.set(this.desk.venue);
-          this.sound.setReferee(!!this.desk.voice);
+          this.sound.setReferee(!!this.desk.voice, this.desk.voice);
         },
         this.canSave(),
         this.appMode,
@@ -1571,10 +1645,10 @@ class SnookerApp {
           : made
             ? String(s.currentBreak)
             : '';
-    this.sound.referee(call);
-    if (s.phase !== 'frame_over') this.desk.flash(t);
-    if (made && t.last === 'long' && s.currentBreak < 50 && this.desk.venue !== 3)
-      this.sound.playApplause('good');
+    this.sound.referee(
+      s.phase === 'frame_over' && made && this.desk.voice === 'en-GB' ? String(s.currentBreak) : call,
+    );
+    if (s.phase !== 'frame_over') this.desk.flash(t, s.currentBreak);
   }
 
   private autoPreAimAtTarget(): void {
@@ -2345,6 +2419,11 @@ class SnookerApp {
     // publish it after the very last drop animation, even on a long slow roll.
     this.localEvaluation =
       this.appMode === 'ai' || this.appMode === 'local_1v1' ? evaluateShot(this.matchState, result) : null;
+    const after = this.localEvaluation?.nextState ?? this.onlinePendingAuthoritative?.state;
+    this.crowd =
+      this.isMatchMode() && after && (isEight || this.desk.venue !== 3)
+        ? reaction(this.matchState, after, result)
+        : undefined;
     this.activeResult = result;
     this.playbackTime = 0;
     this.playbackFrameIdx = 0;
@@ -2521,25 +2600,10 @@ class SnookerApp {
     this.sceneMgr.triggerPocketDrop(ev, preVel, preOmega);
   }
 
-  private maybeTriggerApplause(
-    prevBreak: number,
-    prevPhase: SnookerMatchState['phase'],
-    nextState: SnookerMatchState,
-  ): void {
-    if (this.desk.venue === 3) return;
-    if (nextState.currentBreak >= 147 && prevBreak < 147) {
-      this.sound.playApplause('maximum');
-      this.showTurnBanner('单杆 147', '满分杆');
-      return;
-    }
-    if (prevPhase !== 'frame_over' && nextState.phase === 'frame_over') {
-      this.sound.playApplause('frame');
-    } else if (prevBreak < 100 && nextState.currentBreak >= 100) {
-      this.sound.playApplause('century');
-      this.showTurnBanner('单杆破百 (Century Break)!', `单杆 ${nextState.currentBreak} 分`);
-    } else if (prevBreak < 50 && nextState.currentBreak >= 50) {
-      this.sound.playApplause('fifty');
-    }
+  private milestones(prevBreak: number, next: SnookerMatchState) {
+    if (next.currentBreak >= 147 && prevBreak < 147) this.showTurnBanner('单杆 147', '满分杆');
+    else if (next.currentBreak >= 100 && prevBreak < 100)
+      this.showTurnBanner('单杆破百 (Century Break)!', '单杆 ' + next.currentBreak + ' 分');
   }
 
   private loop = (now: number): void => {
@@ -2572,6 +2636,10 @@ class SnookerApp {
       const prevSimTime = Math.min(res.duration, this.playbackTime);
       this.playbackTime += dt;
       this.sound.scheduleShot(this.playbackTime, res.shot);
+      if (this.crowd && this.playbackTime >= this.crowd.at) {
+        this.sound.playApplause(this.crowd.moment);
+        this.crowd = undefined;
+      }
       const clampedSimTime = Math.min(res.duration, this.playbackTime);
       const simDt = Math.max(0, clampedSimTime - prevSimTime);
 
@@ -2642,7 +2710,7 @@ class SnookerApp {
           this.showRuling(res, auth.prevActive, auth.announcement, auth.state.pendingFoul ?? undefined);
           this.syncMatchHud();
           this.announce(auth.prevActive, auth.prevBreak, auth.state.pendingFoul ?? undefined);
-          this.maybeTriggerApplause(auth.prevBreak, auth.prevPhase, this.matchState);
+          this.milestones(auth.prevBreak, this.matchState);
 
           const turnChanged = this.matchState.activePlayer !== auth.prevActive;
           if (this.canLocalPlayerAct()) {
@@ -2668,7 +2736,6 @@ class SnookerApp {
         } else if (this.localEvaluation && this.appMode !== 'online_1v1') {
           const prevActive = this.matchState.activePlayer;
           const prevBreak = this.matchState.currentBreak;
-          const prevPhase = this.matchState.phase;
           const evalRes = this.localEvaluation;
           this.localEvaluation = null;
           this.matchState = evalRes.nextState;
@@ -2690,7 +2757,7 @@ class SnookerApp {
           this.showRuling(res, prevActive, call, evalRes.foul);
           this.syncMatchHud();
           this.announce(prevActive, prevBreak, evalRes.foul);
-          this.maybeTriggerApplause(prevBreak, prevPhase, this.matchState);
+          this.milestones(prevBreak, this.matchState);
           if (
             this.canLocalPlayerAct() &&
             this.matchState.phase !== 'awaiting_foul_decision' &&
@@ -2886,7 +2953,6 @@ class SnookerApp {
   };
 }
 
-const appRoot = document.getElementById('app');
-if (appRoot) {
-  new SnookerApp(appRoot);
+export function startGame(launch?: Launch) {
+  return new SnookerApp(document.getElementById('app')!, launch);
 }

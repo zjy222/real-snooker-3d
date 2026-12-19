@@ -49,6 +49,8 @@ export interface Tour {
   attempts: number;
   last?: 'long' | 'attack' | 'safety';
   lastPlayer?: Seat;
+  // Completed consecutive red/black pairs during this visit.
+  redBlacks?: number;
 }
 const other = (p: Seat): Seat => (p === 0 ? 1 : 0);
 export function startTour(format: Format, starter: Seat, entries: Pair = [0, 0], now = Date.now()): State {
@@ -195,10 +197,24 @@ export function expired(s: State, now: number): State {
     ...s,
     scores,
     activePlayer: next,
-    tour: { ...t, stats, ready: now, due: now + (t.end - now > 300000 ? 15000 : 10000) },
+    tour: { ...t, stats, redBlacks: 0, ready: now, due: now + (t.end - now > 300000 ? 15000 : 10000) },
   });
   return now >= t.end ? timeUp(hand) : hand;
 }
+// A maximum requires the full rack, one red at a time and a black after each.
+function maximumRun(s: State, r: Result, ev: ShotEvaluation): number {
+  const pairs = s.currentBreak === 0 ? 0 : (s.tour?.redBlacks ?? 0);
+  if (ev.foul || !ev.pointsAwarded || s.freeBallId) return 0;
+  if (s.targetMode === 'clearance') return pairs === 15 ? 15 : 0;
+  const reds = s.balls.filter((b) => b.status === 'on_table' && b.color === 'red').length;
+  if (s.targetMode === 'red')
+    return reds === 15 - pairs && s.currentBreak === 8 * pairs && ev.pointsAwarded === 1 ? pairs : 0;
+  const black = r.events.some((e) => e.type === 'ball_pocket' && e.ballId === 'black');
+  return reds === 14 - pairs && s.currentBreak === 8 * pairs + 1 && black && ev.pointsAwarded === 7
+    ? pairs + 1
+    : 0;
+}
+
 // Infer attempts from the first object's initial route to a pocket. Safety is
 // credited if the opponent fails to score on the following visit's first shot.
 function record(s: State, r: Result, ev: ShotEvaluation, now: number): Tour {
@@ -250,6 +266,7 @@ function record(s: State, r: Result, ev: ShotEvaluation, now: number): Tour {
     ...prev,
     stats,
     lastPlayer: player,
+    redBlacks: maximumRun(s, r, ev),
     last: long ? 'long' : attack ? 'attack' : ev.foul ? undefined : 'safety',
     ready: now + Math.ceil(r.duration * 1000),
     anywhere: false,

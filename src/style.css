@@ -377,6 +377,8 @@ body,
   font-size: 12px;
   min-width: 116px;
 }
+.setting-row:has(input[type=range]) .btn { min-width: 58px; }
+.setting-row input[type=range] { width: 42%; min-width: 68px; cursor: pointer; }
 .telemetry-panel {
   width: 230px;
   padding: 10px 14px;

@@ -70,7 +70,7 @@ function nextVisitTarget(balls: readonly BallState[]): TargetMode {
   return balls.some((ball) => isOnTable(ball) && ball.color === 'red') ? 'red' : 'clearance';
 }
 
-function targetsFor(balls: readonly BallState[], mode: TargetMode, nominated: BallColor | null): BallState[] {
+export function targetsFor(balls: readonly BallState[], mode: TargetMode, nominated: BallColor | null): BallState[] {
   const live = balls.filter(isOnTable);
   if (mode === 'red') return live.filter((ball) => ball.color === 'red');
   if (mode === 'color') {

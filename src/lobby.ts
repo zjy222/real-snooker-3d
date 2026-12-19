@@ -11,7 +11,7 @@ function card(pool: boolean) {
       <div><small>${pool ? 'CHINESE EIGHT-BALL' : 'SNOOKER'}</small>
       <h2>${name}</h2>
       <p>${pool ? '9 英尺球台　·　16 颗球' : '12 英尺球台　·　22 颗球'}</p></div>
-      <span class="club-play">进入球台 <svg viewBox="0 0 24 24" width="23" height="23" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M2 12h19m-8-8 8 8-8 8"/></svg></span>
+      <span class="club-play">选择模式 <svg viewBox="0 0 24 24" width="23" height="23" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M2 12h19m-8-8 8 8-8 8"/></svg></span>
     </div>
   </a>`;
 }
@@ -28,7 +28,7 @@ document.querySelector('#app')!.innerHTML = `
 <dialog>
 <form method="dialog"><button aria-label="关闭">×</button></form>
 <h2>操作指南</h2>
-<p>选择球种，进入球台后可在左上角切换对战方式。好友联机时，由房主复制邀请链接发给对手。</p>
+<p>先选球种与模式，再完成开赛设置。好友联机时，由房主复制邀请链接发给对手。</p>
 <dl>
 <dt>摆放母球</dt><dd>移动鼠标选位，单击左键放置</dd>
 <dt>瞄准</dt><dd>点击球台，左右移动鼠标调方向</dd>

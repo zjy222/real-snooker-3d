@@ -1,0 +1,283 @@
+.club.selection {
+  --accent: #92e1bc;
+  --surface: #102620;
+  background: radial-gradient(ellipse at 12% 47%, #14382d91, transparent 65%), #080f10;
+}
+.club.pool-select {
+  --accent: #9dddf9;
+  --surface: #0b2435;
+  background: radial-gradient(ellipse at 15% 50%, #133647, transparent 60%), #091216;
+}
+.selection a {
+  color: inherit;
+  text-decoration: none;
+}
+.selection #back {
+  font-size: 14px;
+  color: var(--gold);
+  padding: 10px 0;
+}
+.club .choice-area {
+  display: grid;
+  grid-template-columns: minmax(320px, 0.94fr) 1.06fr;
+  gap: clamp(40px, 6vw, 86px);
+  align-items: center;
+  max-width: 1100px;
+}
+.poster {
+  position: relative;
+  isolation: isolate;
+  border-radius: 21px;
+  overflow: hidden;
+  aspect-ratio: 1/1.08;
+  background: var(--surface);
+  box-shadow: 0 24px 48px #0005;
+}
+.poster canvas {
+  width: 100%;
+  height: 78%;
+  object-fit: cover;
+  object-position: 50% 30%;
+  position: absolute;
+}
+.poster:after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(transparent 32%, var(--surface) 77%);
+  border: 1px solid #fffffc2b;
+  border-radius: inherit;
+}
+.poster div {
+  position: absolute;
+  bottom: 9%;
+  left: 9%;
+  z-index: 1;
+}
+.poster p {
+  font-size: 14px;
+  letter-spacing: 0.08em;
+  color: #c7d6d2;
+}
+.club .poster h2 {
+  font-size: clamp(30px, 4vw, 54px);
+}
+.club .mode-side h2 {
+  font-size: 30px;
+  margin: 6px 0 22px;
+}
+.branch,
+.selection .practice-options button {
+  padding: 17px 20px;
+  gap: 19px;
+  border-radius: 14px;
+  background: linear-gradient(120deg, #ffffff09, #ffffff03);
+  border: 1px solid #e7d2a72c;
+  display: flex;
+  align-items: center;
+  transition:
+    background 0.2s,
+    border-color 0.2s;
+}
+.branch + .branch {
+  margin-top: 12px;
+}
+.branch i {
+  display: grid;
+  place-items: center;
+  background: var(--surface);
+  border-radius: 50%;
+  width: 47px;
+  height: 47px;
+}
+.branch b,
+.practice-options b {
+  display: block;
+  font-size: 18px;
+  letter-spacing: 0.05em;
+}
+.branch > svg {
+  width: 20px;
+  margin-left: auto;
+  transition: transform 0.18s;
+}
+.branch:hover > svg {
+  transform: translateX(4px);
+}
+.branch:is(:hover, :focus-visible),
+.selection .practice-options button:hover {
+  border-color: #ddbd7adb;
+  background: var(--surface);
+}
+.branch span small,
+.practice-options button small {
+  letter-spacing: 0.03em;
+  color: #a3b8b2;
+  line-height: 1.5;
+  font-size: 13px;
+  font-weight: 400;
+  margin-top: 5px;
+}
+.pairings,
+.practice-options {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+}
+.pairings label {
+  font-size: 13px;
+  color: #a7bfb7;
+  letter-spacing: 0.03em;
+}
+.pairings select,
+.pairings input {
+  display: block;
+  width: 100%;
+  border-radius: 9px;
+  padding: 12px 10px;
+  border: 1px solid #dddfb33b;
+  background: #102021;
+  color: #fbf7ed;
+  font-size: 15px;
+  margin-top: 7px;
+  color-scheme: dark;
+}
+.pairings select:focus-visible,
+.pairings input:focus-visible {
+  outline: 1px solid var(--gold);
+}
+.selection .practice-options button {
+  display: block;
+  text-align: left;
+  padding: 23px 18px;
+}
+.selection [hidden] {
+  display: none;
+}
+#ruleNote,
+#feedback {
+  font-size: 13px;
+  color: #b2c2bb;
+  line-height: 1.8;
+  margin: 18px 0;
+}
+#feedback {
+  color: var(--accent);
+  margin: 10px 0 0;
+}
+#feedback:empty {
+  display: none;
+}
+.prep-actions {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.selection .prep-actions button,
+.selection #resume {
+  border-radius: 9px;
+  padding: 13px 15px;
+  justify-content: center;
+}
+.selection #resume {
+  margin-top: 14px;
+  width: 100%;
+  color: var(--accent);
+}
+.selection #startTour {
+  flex: 1;
+  color: #231b0b;
+  background: linear-gradient(105deg, #cda360, #f1d599);
+  font-weight: bold;
+  min-width: 112px;
+}
+.selection #startTour:hover {
+  filter: brightness(1.08);
+}
+#app[aria-busy] .choice-area {
+  pointer-events: none;
+  opacity: 0.65;
+}
+@media (min-width: 871px) and (max-height: 830px) {
+  .selection header {
+    padding-block: 14px;
+  }
+  .club .choice-area {
+    padding-block: 20px;
+  }
+  .selection .pairings {
+    row-gap: 11px;
+  }
+  .pairings select,
+  .pairings input {
+    padding-block: 9px;
+    margin-top: 5px;
+  }
+  .selection footer {
+    padding-bottom: 14px;
+  }
+}
+@media (max-width: 870px) {
+  .club .choice-area {
+    max-width: 575px;
+    grid-template-columns: 1fr;
+    gap: 24px;
+  }
+  .poster {
+    height: 128px;
+    width: 100%;
+    aspect-ratio: auto;
+  }
+  .poster canvas {
+    right: 0;
+    width: 70%;
+    height: 100%;
+    object-position: 50% 40%;
+  }
+  .poster:after {
+    background: linear-gradient(90deg, var(--surface) 27%, transparent 80%);
+  }
+  .poster div {
+    left: 6%;
+    bottom: 18%;
+  }
+  .poster p {
+    font-size: 12px;
+  }
+  .club .mode-side h2 {
+    margin: 2px 0 14px;
+    font-size: 24px;
+  }
+}
+@media (max-width: 490px) {
+  .branch {
+    padding: 12px 10px;
+    gap: 10px;
+  }
+  .branch i {
+    width: 39px;
+    height: 39px;
+  }
+  .branch b,
+  .practice-options b {
+    font-size: 16px;
+  }
+  .branch span small,
+  .practice-options button small {
+    font-size: 11px;
+  }
+  .pairings,
+  .practice-options {
+    gap: 12px;
+  }
+  .selection .prep-actions button {
+    padding: 12px 9px;
+  }
+  .selection .practice-options button {
+    padding: 17px 10px;
+  }
+  .pairings select {
+    font-size: 14px;
+    padding: 11px 5px;
+  }
+}

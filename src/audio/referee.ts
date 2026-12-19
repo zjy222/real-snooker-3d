@@ -1,78 +1,126 @@
 import { calls } from './englishCues';
+import { liveCalls } from './arenaCues';
 
-// Each range is a complete call. Do not concatenate digits or use a device voice.
+export const voiceModes = { 'en-GB': '现场 + 真人报分', full: '合成全报（含犯规）', '': '关闭' };
+export function spoken(key: string, alternate = false): string[] {
+  if (key === 'frame' || key === 'match' || key === 'play') return ['thank'];
+  // An isolated number on a foul sounds like a break. Keep the written ruling
+  // when there isn't an authentic spoken phrase for that situation.
+  if (!/^\d+$/.test(key)) return [];
+  let score = Number(key);
+  if (score < 1 || score > 155) return [];
+  if (score === 1) return [alternate ? 'oneB' : 'one'];
+  const parts: string[] = [];
+  if (score >= 100) {
+    parts.push('1', '100');
+    score -= 100;
+  }
+  if (score >= 20) {
+    parts.push(String(Math.floor(score / 10) * 10));
+    score %= 10;
+  }
+  if (score) parts.push(String(score));
+  return parts;
+}
+
 export class Referee {
-  private buffer?: AudioBuffer;
-  private loading?: Promise<void>;
-  private retryAfter = 0;
-  private current?: AudioBufferSourceNode;
+  private buffers = new Map<boolean, AudioBuffer>();
+  private loading = new Map<boolean, Promise<void>>();
+  private retry = new Map<boolean, number>();
+  private active = new Set<AudioBufferSourceNode>();
   private serial = 0;
-  private lastTake = new Map<string, boolean>();
-  async prepare(ctx: AudioContext) {
-    if (this.buffer || Date.now() < this.retryAfter) return;
-    if (!this.loading)
-      this.loading = (async () => {
-        try {
-          const response = await fetch(new URL('./referee.mp3', import.meta.url));
-          if (!response.ok) throw Error(String(response.status));
-          const decoded = await ctx.decodeAudioData(await response.arrayBuffer());
-          if (!Object.values(calls).every(([at, duration]) => at + duration < decoded.duration + 0.025))
-            throw Error('Short audio');
-          this.buffer = decoded;
-        } catch {
-          this.retryAfter = Date.now() + 8000;
-        } finally {
-          this.loading = undefined;
-        }
-      })();
-    await this.loading;
+  private alternate = false;
+  volume = 1;
+  voice = 'en-GB';
+  async prepare(ctx: AudioContext, full = this.voice === 'full') {
+    if (this.buffers.has(full) || Date.now() < (this.retry.get(full) ?? 0)) return;
+    if (!this.loading.has(full)) {
+      const url = full ? new URL('./referee.mp3', import.meta.url) : new URL('./score.mp3', import.meta.url);
+      this.loading.set(
+        full,
+        fetch(url)
+          .then(async (res) => {
+            if (!res.ok) throw Error();
+            const buffer = await ctx.decodeAudioData(await res.arrayBuffer());
+            if (
+              !Object.values(full ? calls : liveCalls).every(
+                ([start, len]) => start + len < buffer.duration + 0.025,
+              )
+            )
+              throw Error();
+            this.buffers.set(full, buffer);
+          })
+          .catch(() => {
+            this.retry.set(full, Date.now() + 8000);
+          })
+          .finally(() => this.loading.delete(full)),
+      );
+    }
+    await this.loading.get(full);
   }
   stop() {
     this.serial++;
-    this.current?.stop();
-    this.current = undefined;
+    for (const src of this.active) src.stop();
+    this.active.clear();
   }
-  async speak(ctx: AudioContext, master: GainNode, room: ConvolverNode | null, key: string, preview = false) {
+  async speak(
+    ctx: AudioContext,
+    master: GainNode,
+    room: ConvolverNode | null,
+    key: string,
+    preview = false,
+    voice = this.voice,
+  ) {
     this.stop();
-    const ticket = this.serial;
-    const requested = ctx.currentTime;
-    await this.prepare(ctx);
-    if (
-      ticket !== this.serial ||
-      !this.buffer ||
-      !calls[key] ||
-      (!preview && ctx.currentTime - requested > 2.5)
-    )
-      return;
-    const alternate = calls[key + 'b'] && !this.lastTake.get(key) && Math.random() < 0.57;
-    this.lastTake.set(key, !!alternate);
-    const [from, duration] = calls[alternate ? key + 'b' : key];
-    const src = ctx.createBufferSource();
-    this.current = src;
-    src.buffer = this.buffer;
-    src.playbackRate.value = 1.012 + Math.random() * 0.024;
+    const ticket = this.serial,
+      requested = ctx.currentTime;
+    const full = voice === 'full';
+    if (key === '1') this.alternate = !this.alternate;
+    const parts = full && calls[key] ? [key] : full ? [] : spoken(key, this.alternate);
+    if (!parts.length || !voice || !this.volume) return;
+    await this.prepare(ctx, full);
+    const buffer = this.buffers.get(full);
+    if (ticket !== this.serial || !buffer || (!preview && ctx.currentTime - requested > 2.5)) return;
     const dry = ctx.createGain(),
       low = ctx.createBiquadFilter();
     low.type = 'lowpass';
-    low.frequency.value = 6800;
-    low.Q.value = 0.45;
-    dry.gain.value = 0.63;
-    src.connect(low).connect(dry).connect(master);
+    low.frequency.value = 6000;
+    low.Q.value = 0.47;
+    const gain = (full ? 0.3 : 0.36) * this.volume;
+    dry.gain.value = gain;
+    low.connect(dry).connect(master);
     if (room) {
-      const distance = ctx.createDelay(0.1);
-      distance.delayTime.value = 0.023;
-      const send = ctx.createGain();
-      send.gain.value = 0.64;
-      dry.connect(distance).connect(send).connect(room);
+      const delay = ctx.createDelay(0.1),
+        send = ctx.createGain();
+      delay.delayTime.value = 0.025;
+      send.gain.value = 0.82;
+      dry.connect(delay).connect(send).connect(room);
+      // A pair of quiet early reflections binds dry number takes to the hall.
+      for (const seconds of [0.038, 0.069]) {
+        const tap = ctx.createDelay(0.1),
+          g = ctx.createGain();
+        tap.delayTime.value = seconds;
+        g.gain.value = seconds < 0.05 ? 0.14 : 0.08;
+        dry.connect(tap).connect(g).connect(master);
+      }
     }
-    src.onended = () => {
-      if (this.current === src) this.current = undefined;
-    };
-    // Keep the final consonant and fade out the synthetic breath in the tail.
-    const start = Math.max(ctx.currentTime, requested + 0.09 + Math.random() * 0.1);
-    const end = start + (duration - (/[68]b?$/.test(key) ? 0.34 : 0.27)) / src.playbackRate.value;
-    dry.gain.setValueAtTime(0.63, end - 0.17);
-    dry.gain.linearRampToValueAtTime(0, end);
-    src.start(start, from, duration);
+    let start = Math.max(ctx.currentTime, requested + 0.09 + Math.random() * 0.115);
+    const rate = 0.985 + Math.random() * 0.03;
+    for (const part of parts) {
+      const [from, len] = (full ? calls : liveCalls)[part];
+      const src = ctx.createBufferSource();
+      this.active.add(src);
+      src.onended = () => this.active.delete(src);
+      src.buffer = buffer;
+      src.playbackRate.value = rate;
+      src.connect(low);
+      if (full) {
+        const end = start + (len - (/[68]$/.test(key) ? 0.34 : 0.27)) / rate;
+        dry.gain.setValueAtTime(gain, end - 0.17);
+        dry.gain.linearRampToValueAtTime(0, end);
+      }
+      src.start(start, from, len);
+      start += (len - 0.204) / rate;
+    }
   }
 }
