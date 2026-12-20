@@ -34,8 +34,9 @@ document.querySelector('#app')!.innerHTML = `
 <dt>瞄准</dt><dd>点击球台，左右移动鼠标调方向</dd>
 <dt>精瞄</dt><dd>按住 Shift 移动鼠标，或配合 A / D</dd>
 <dt>加塞</dt><dd>按住左键选击球点，松开确认</dd>
+<dt>扎杆</dt><dd>按住 E 上下移动鼠标调杆尾，松开保留角度。配合左右塞打弧线，E + 左键复位杆角</dd>
 <dt>出杆</dt><dd>按住 Ctrl，鼠标先后拉再向前推</dd>
-<dt>俯视 / 退出瞄准</dt><dd>空格 / Esc</dd>
+<dt>俯视 / 退出瞄准</dt><dd>空格 / Esc 或 Tab，右键拖动不退出瞄准</dd>
 <dt>斯诺克职业赛</dt><dd>选赛制、球风、出场曲与自动瞄向</dd>
 <dt>走台 / 回放</dt><dd>Q 进入或返回，WASD 走台。回放可拖动进度条</dd>
 <dt>球桌礼仪</dt><dd>T 拍桌赞赏，G 举手致意</dd>

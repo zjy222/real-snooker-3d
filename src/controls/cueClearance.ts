@@ -2,6 +2,7 @@ import { SNOOKER_TABLE } from '../core/constants';
 import type { BallState } from '../core/types';
 
 export type RestType = 'none' | 'cross' | 'spider';
+export const NATURAL_ELEVATION = 0.028; // ~1.6 deg natural pro bridge
 
 export interface CueClearanceInfo {
   /** Minimum physically non-clipping cue elevation angle (radians) */
@@ -26,7 +27,7 @@ export function computeCueClearance(
   const { ballRadius: BALL_RADIUS, halfLength: HALF_LENGTH, halfWidth: HALF_WIDTH } = table;
   const cue = balls.find((b) => b.id === 'cue' && b.status === 'on_table');
   if (!cue) {
-    return { minElevation: 0.028, obstructedBy: 'none', restType: 'none' };
+    return { minElevation: NATURAL_ELEVATION, obstructedBy: 'none', restType: 'none' };
   }
 
   const ux = Math.cos(aimAngle);
@@ -37,7 +38,7 @@ export function computeCueClearance(
 
   const tipZ = BALL_RADIUS + tipOffsetY;
   const shaftRadius = 0.0055;
-  let minElev = 0.028; // ~1.6 deg natural pro bridge
+  let minElev = NATURAL_ELEVATION;
   let obstructedBy: 'none' | 'ball' | 'cushion' = 'none';
 
   // 1. Check obstructing balls behind cue ball

@@ -1,4 +1,5 @@
 import { loadCameraSettings, type CameraSettings } from './cameraSettings';
+import { CueSightline } from './cueSightline';
 import {Venue} from './venue';
 import { stamp } from '../identity';
 import { numberTexture } from '../eight/textures';
@@ -78,6 +79,8 @@ export class SnookerSceneManager {
   private composer: EffectComposer;
   private bloomPass: UnrealBloomPass;
   private cueStick: THREE.Group;
+  private cueSightline!: CueSightline;
+  private shaftOpacity = 1;
   private restMesh: THREE.Group;
   private aimGroup: THREE.Group;
   private aimMainLine: THREE.Line;
@@ -388,7 +391,7 @@ export class SnookerSceneManager {
     // 4. Brass quick-release joint collar
     const joint = new THREE.Mesh(
       new THREE.CylinderGeometry(0.01145, 0.01155, 0.012, 18),
-      ferruleMat,
+      ferruleMat.clone(),
     );
     joint.rotation.z = -Math.PI / 2;
     joint.position.x = -0.014 - shaftLen - 0.006;
@@ -420,6 +423,8 @@ export class SnookerSceneManager {
     bumper.rotation.z = -Math.PI / 2;
     bumper.position.x = -0.014 - shaftLen - 0.012 - buttLen - 0.006;
     cue.add(bumper);
+    // Leave the chalked tip and its short ferrule opaque for contact feedback.
+    this.cueSightline = new CueSightline(cue, [shaft, joint, butt, bumper], BALL_RADIUS);
 
     return cue;
   }
@@ -1264,6 +1269,23 @@ export class SnookerSceneManager {
       dt,
     );
 
+    if (this.cueStick.visible && cue) {
+      const aiming = !isOpponentTurn && this.cameraMode === 'aim' && !fullTable;
+      const blocked = aiming && this.cueSightline.blocked(this.camera, cue.pos, balls, aimAngle);
+      const target = blocked ? 0.1 : 1;
+      const opacity = !aiming || Math.abs(this.shaftOpacity - target) < 0.005
+        ? target
+        : THREE.MathUtils.damp(this.shaftOpacity, target, 42, dt);
+      this.shaftOpacity = opacity;
+      for (const { material } of this.cueSightline.sections) {
+        if (material.transparent !== (opacity < 1)) {
+          material.transparent = opacity < 1;
+          material.depthWrite = !material.transparent;
+          material.needsUpdate = true;
+        }
+        material.opacity = opacity;
+      }
+    } else this.shaftOpacity = 1;
     if (this.lightCanopy) {
       this.lightCanopy.visible = this.cameraSettings.background === 'full' && this.cameraMode !== 'overhead' && this.camera.position.y < 1.55;
     }

@@ -375,6 +375,7 @@ export class Studio {
     private view: SnookerSceneManager,
     private play: (layout: Layout, shot?: ShotInput) => void,
     private back: () => void,
+    private saveProgress: () => void,
   ) {
     this.pin.rotation.x = this.disk.rotation.x = this.circle.rotation.x = -Math.PI / 2;
     this.ring.add(this.pin, this.disk, this.circle);
@@ -401,7 +402,7 @@ export class Studio {
       }
     };
     canvas.addEventListener('pointerdown', (e) => {
-      if (!this.editing) return;
+      if (!this.editing || e.button !== 0) return;
       canvas.setPointerCapture(e.pointerId);
       const l = this.layout,
         id = view.pickBall(e.clientX, e.clientY);
@@ -442,9 +443,12 @@ export class Studio {
       this.paint(true);
     });
     canvas.addEventListener('pointermove', (e) => {
-      if (this.editing && e.buttons) place(e);
+      if (this.editing && e.buttons === 1) place(e);
     });
-    canvas.addEventListener('lostpointercapture', () => (this.drag = ''));
+    canvas.addEventListener('lostpointercapture', () => {
+      this.drag = '';
+      if (this.editing) this.saveProgress();
+    });
   }
   private note(s: string) {
     this.el.querySelector('small')!.textContent = s;
@@ -507,10 +511,12 @@ export class Studio {
     el('radius').onchange = () => {
       this.layout.radius = +el('radius').value / 100;
       this.marker();
+      this.saveProgress();
     };
     el('removeZone').onclick = () => {
       this.layout.zone = null;
       this.marker();
+      this.saveProgress();
     };
     el('saveRack').onclick = () => {
       try {
@@ -546,6 +552,7 @@ export class Studio {
     el('goRack').onclick = () => this.start();
     el('exitRack').onclick = this.back;
     this.paint(true);
+    this.saveProgress();
   }
   start(shot?: ShotInput) {
     this.close();

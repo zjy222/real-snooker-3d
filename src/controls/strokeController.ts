@@ -1,7 +1,9 @@
 import { BALL_RADIUS, DEFAULT_CUE_MASS } from '../core/constants';
 import type { ShotInput } from '../core/types';
+import { NATURAL_ELEVATION } from './cueClearance';
 
 const DEG = Math.PI / 180;
+const MAX_ELEVATION = 75 * DEG;
 // A single slow report stays precise regardless of mouse polling rate.
 // A fast sweep retains the turn range of the original control.
 export function yawDelta(dx: number, shift: boolean, travelPerMs: number): number {
@@ -16,6 +18,7 @@ export interface StrokeReadout {
   isPointerLocked: boolean;
   isStroking: boolean;
   isSelectingTip: boolean;
+  isElevating: boolean;
   cuePullback: number;
   cueLateralOffset: number;
   liveSpeedMs: number;
@@ -106,11 +109,12 @@ export function mapStrokeSpeedToCueSpeed(
 }
 
 /**
- * Real Pool 3D-inspired Free-Mouse Snooker Controls:
+ * Free-mouse cue controls:
  * - Click table once -> locks pointer for effortless 360° horizontal & vertical camera aim
- *   strictly orbiting around the FIXED cue ball (Esc or Right-Click releases cursor for HUD).
+ *   strictly orbiting around the fixed cue ball (Esc or Tab releases cursor for HUD).
  * - Mouse wheel -> smooth zoom closer/further from cue ball.
  * - Hold Shift -> ultra-fine precision micro-aiming.
+ * - Hold E and move vertically -> change cue elevation. E + left click resets it.
  * - Hold Left Mouse Button -> zoom straight to Cue Ball close-up and move mouse to pick tip spot
  *   (press X to reset center).
  * - Hold Ctrl + pull/push mouse -> lock camera and feather/strike with calibrated raw input speed.
@@ -122,7 +126,8 @@ export class MouseStrokeController {
   aimPitch = 0.22; // radians above horizontal (0.05 low chin-on-cue .. 1.25 high standing)
   private targetAimPitch = 0.22;
   aimDistance = 1.22; // meters from cue ball center
-  elevation = 0.028; // natural pro level cue elevation (~1.6 deg)
+  elevation = NATURAL_ELEVATION;
+  minElevation = NATURAL_ELEVATION;
   tipOffsetX = 0;
   tipOffsetY = 0;
   chalkLevel = 1.0;
@@ -134,6 +139,7 @@ export class MouseStrokeController {
   private isPointerLocked = false;
   private isStroking = false;
   private isSelectingTip = false;
+  private isElevating = false;
   private isShiftDown = false;
   private keysHeld = new Set<string>();
   private rawTipNx = 0;
@@ -189,7 +195,7 @@ export class MouseStrokeController {
     if (this.isStroking && this.samples.length && performance.now() - this.samples[this.samples.length - 1].t > 48) {
       this.liveSpeedMs = 0;
     }
-    if (this.enabled && !this.isStroking && !this.isSelectingTip) {
+    if (this.enabled && !this.isStroking && !this.isSelectingTip && !this.isElevating) {
       const keyRate = this.isShiftDown ? DEG * 0.06 : 0.06;
       if (this.keysHeld.has('a') || this.keysHeld.has('ArrowLeft')) {
         this.targetAimAngle += keyRate * dt;
@@ -197,12 +203,8 @@ export class MouseStrokeController {
       if (this.keysHeld.has('d') || this.keysHeld.has('ArrowRight')) {
         this.targetAimAngle -= keyRate * dt;
       }
-      if (this.keysHeld.has('w')) {
-        this.elevation = Math.min(0.85, this.elevation + 0.35 * dt);
-      }
-      if (this.keysHeld.has('s')) {
-        this.elevation = Math.max(0.02, this.elevation - 0.35 * dt);
-      }
+      const lift = Number(this.keysHeld.has('w')) - Number(this.keysHeld.has('s'));
+      if (lift) this.adjustElevation(lift * 0.35 * dt);
     }
 
     const smooth = 1 - Math.exp(-Math.min(0.05, dt) * (this.isShiftDown ? 34 : 48));
@@ -214,11 +216,20 @@ export class MouseStrokeController {
     return (this.isPoolBreak() ? BREAK_SPEED_LIMIT : CUE_SPEED_LIMIT)[this.powerGear];
   }
 
+  private adjustElevation(delta: number): void {
+    // Start at the displayed angle even when a rail or another ball lifts the shaft.
+    // At the lower stop return to automatic clearance as the player turns away.
+    const next = Math.max(this.minElevation, this.elevation) + delta;
+    this.elevation = next <= this.minElevation ? NATURAL_ELEVATION : Math.min(MAX_ELEVATION, next);
+  }
+
   setEnabled(enabled: boolean): void {
     this.enabled = enabled;
     if (!enabled) {
       if (this.isStroking) this.cancelStroke();
       if (this.isSelectingTip) this.isSelectingTip = false;
+      this.isElevating = false;
+      this.keysHeld.clear();
     }
   }
 
@@ -233,6 +244,7 @@ export class MouseStrokeController {
       isPointerLocked: this.isPointerLocked,
       isStroking: this.isStroking,
       isSelectingTip: this.isSelectingTip,
+      isElevating: this.isElevating,
       cuePullback: this.cuePullback,
       cueLateralOffset: this.cueLateralOffset,
       liveSpeedMs: this.liveSpeedMs,
@@ -284,32 +296,36 @@ export class MouseStrokeController {
 
   private bindEvents(): void {
     this.canvas.addEventListener('contextmenu', (e) => e.preventDefault());
+    // Keep pointer lock for the entire right drag, including the release.
+    this.canvas.addEventListener('pointerdown', (e) => {
+      if (e.button === 2) e.preventDefault();
+    });
+    this.canvas.addEventListener('auxclick', (e) => {
+      if (e.button === 2) e.preventDefault();
+    });
 
     document.addEventListener('pointerlockchange', () => {
       this.isPointerLocked = document.pointerLockElement === this.canvas;
       if (!this.isPointerLocked) {
         this.isSelectingTip = false;
+        this.isElevating = false;
       }
     });
 
     this.canvas.addEventListener('mousedown', (e) => {
-      this.onUserGesture?.();
-      if (!this.enabled) return;
-
       if (e.button === 2) {
-        // Right click conveniently toggles cursor lock for clicking HUD buttons
-        if (this.isPointerLocked) {
-          this.releaseCursor();
-        } else {
-          this.requestRawLock();
-        }
+        e.preventDefault();
         return;
       }
+      this.onUserGesture?.();
+      if (!this.enabled) return;
 
       if (e.button === 0 && !this.isStroking) {
         if (!this.isPointerLocked) {
           // First click on canvas engages free-mouse aiming!
           this.requestRawLock();
+        } else if (this.isElevating) {
+          this.elevation = NATURAL_ELEVATION;
         } else {
           // Already aiming: Hold Left Mouse Button to zoom to Cue Ball & pick tip point
           this.isSelectingTip = true;
@@ -329,7 +345,7 @@ export class MouseStrokeController {
       'wheel',
       (e) => {
         if (!this.enabled) return;
-        if (e.ctrlKey) {
+        if (e.ctrlKey || this.isElevating) {
           e.preventDefault();
           return;
         }
@@ -342,6 +358,7 @@ export class MouseStrokeController {
     );
 
     window.addEventListener('mousemove', (e) => {
+      if (e.buttons & 2) return;
       const dx = this.isPointerLocked
         ? e.movementX
         : this.lastMouseX !== null
@@ -362,6 +379,8 @@ export class MouseStrokeController {
         this.handleStrokeMove(dx, dy, e.timeStamp);
       } else if (this.isSelectingTip) {
         this.handleTipSelectMove(dx, dy);
+      } else if (this.isElevating) {
+        if (dy) this.adjustElevation(-dy * (this.isShiftDown ? 0.04 : 0.2) * DEG);
       } else if (this.isPointerLocked) {
         this.onOrbitDrag?.(dx * this.lookSensitivity, dy * this.lookSensitivity);
         const pitchSens = this.isShiftDown ? 0.00035 : 0.0018;
@@ -393,12 +412,24 @@ export class MouseStrokeController {
         this.onUserGesture?.();
         if (this.enabled && !this.isStroking) {
           this.isSelectingTip = false;
+          this.isElevating = false;
           this.beginStroke();
         }
         return;
       }
 
       if (!this.enabled || this.isStroking) return;
+
+      if (e.code === 'KeyE' && this.isPointerLocked && !this.isSelectingTip && !e.ctrlKey && !e.altKey && !e.metaKey) {
+        e.preventDefault();
+        if (!e.repeat) {
+          this.isElevating = true;
+          this.targetAimAngle = this.aimAngle;
+          this.targetAimPitch = this.aimPitch;
+          this.recentYaw = 0;
+        }
+        return;
+      }
 
       const k = e.key.length === 1 ? e.key.toLowerCase() : e.key;
       this.keysHeld.add(k);
@@ -415,6 +446,7 @@ export class MouseStrokeController {
     });
 
     window.addEventListener('keyup', (e) => {
+      if (e.code === 'KeyE') this.isElevating = false;
       if (e.key === 'Shift') this.isShiftDown = false;
       const k = e.key.length === 1 ? e.key.toLowerCase() : e.key;
       this.keysHeld.delete(k);
@@ -426,6 +458,7 @@ export class MouseStrokeController {
     window.addEventListener('blur', () => {
       if (this.isStroking) this.cancelStroke();
       this.isSelectingTip = false;
+      this.isElevating = false;
       this.isShiftDown = false;
       this.keysHeld.clear();
     });
@@ -541,7 +574,7 @@ export class MouseStrokeController {
 
       this.cancelStroke();
       this.resetTipCenter();
-      this.elevation = 0.028;
+      this.elevation = NATURAL_ELEVATION;
       this.onFireShot(shot);
     }
   }

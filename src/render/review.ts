@@ -29,7 +29,7 @@ export class Review {
   ) {
     const canvas = view.renderer.domElement;
     canvas.addEventListener('pointermove', (e) => {
-      if (this.active && e.buttons) {
+      if (this.active && e.buttons === 1) {
         this.mode = 1;
         const speed = this.view.cameraOptions.sensitivity;
         this.move(e.movementX * 0.009 * speed, -e.movementY * 0.005 * speed);

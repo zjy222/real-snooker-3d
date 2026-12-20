@@ -20,6 +20,10 @@ body,
   position: fixed;
   inset: 0;
   cursor: crosshair;
+  touch-action: none;
+}
+html:has(#viewport) {
+  overscroll-behavior: none;
 }
 
 .hud {
@@ -630,6 +634,46 @@ body,
 }
 .lock-prompt b {
   color: var(--gold);
+}
+.cue-elevation {
+  position: absolute;
+  right: var(--edge);
+  top: 52%;
+  transform: translateY(-50%);
+  padding: 9px 12px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--surface);
+  font-size: 13px;
+}
+.cue-elevation strong {
+  float: right;
+  margin-left: 14px;
+  color: var(--gold);
+  font-size: 16px;
+}
+.cue-elevation:not(.adjusting) :is(section, small) {
+  display: none;
+}
+.cue-elevation section {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  line-height: 2;
+  margin: 9px 0;
+  font-size: 12px;
+}
+.cue-elevation svg {
+  width: 73px;
+  color: var(--gold);
+}
+.cue-elevation .shaft {
+  transform-origin: 66px 63px;
+  transform: rotate(var(--lift));
+}
+.cue-elevation small {
+  color: var(--accent);
+  font-size: 12px;
 }
 kbd {
   font: 12px Arial;
