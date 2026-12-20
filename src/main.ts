@@ -20,6 +20,7 @@ import { objective, remaining, groupName, breakDialog } from './eight/hud';
 import {
   DEFAULT_CONCEDE_MARGIN,
   defaultSnookerAI as snookerAI,
+  onlyBlackRemains,
   shouldAIConcede,
   type AIAction,
   type AIDifficulty,
@@ -745,7 +746,7 @@ class SnookerApp {
         <div id="settingsDrawer" class="panel settings-drawer hidden">
           <div class="drawer-heading">球台设置 <small>${isEight ? '中式八球' : '斯诺克'}</small></div>
           ${cameraPanel}
-          <label class="setting-row" id="aiConcedeRow" style="${isEight ? 'display:none' : ''}" title="轮到 AI 时，即使清台仍落后所选分数，AI 就会认输">
+          <label class="setting-row" id="aiConcedeRow" style="${isEight ? 'display:none' : ''}" title="开启后，AI 上手时清台仍落后所选分数就认输。只剩黑球时，落后超过 7 分就认输。限时赛除外。">
             <span>AI 自动认输</span>
             <select id="aiConcedeSelect" class="select">
               <option value="16">超分 16 分</option>
@@ -938,7 +939,7 @@ class SnookerApp {
       }
       this.showToast(
         this.aiConcedeMargin
-          ? `轮到 AI 时，清台仍落后至少 ${this.aiConcedeMargin} 分就会认输`
+          ? `AI 上手时，清台仍落后至少 ${this.aiConcedeMargin} 分就认输。只剩黑球时，落后超过 7 分就认输。`
           : '已关闭 AI 自动认输',
       );
     });
@@ -1528,8 +1529,7 @@ class SnookerApp {
     this.balls = cloneBalls(this.matchState.balls);
     this.sceneMgr.applyBallStates(this.balls);
     if (plannedShot && this.isAITurn()) {
-      // The AI has already placed the cue ball and declared its target.
-      this.animateAIShot(plannedShot);
+      this.beginAIShot(plannedShot);
       return;
     }
     this.syncMatchHud();
@@ -1827,17 +1827,17 @@ class SnookerApp {
     }
   }
 
-  private beginAIShot(): void {
+  private beginAIShot(plannedShot?: AIAction): void {
     this.strokeCtrl.setEnabled(false);
-    if (
-      !isEight &&
-      this.matchState.tour?.format !== 0 &&
-      this.isAITurn() &&
-      shouldAIConcede(this.matchState, this.aiConcedeMargin)
-    ) {
+    if (this.isAITurn() && shouldAIConcede(this.matchState, this.aiConcedeMargin)) {
       this.cancelAITurn();
       this.matchState = concedeFrame(this.matchState, 1);
       this.syncMatchHud();
+      return;
+    }
+    if (plannedShot) {
+      // The AI has already placed the cue ball and declared its target.
+      this.animateAIShot(plannedShot);
       return;
     }
     this.ensureCueBallPlacedInD();
@@ -2314,10 +2314,14 @@ class SnookerApp {
       const winnerLabel = st.winner === null ? '本局结束' : `${this.getPlayerLabel(st.winner)} 获胜！`;
       const p0L = this.getPlayerLabel(0);
       const p1L = this.getPlayerLabel(1);
+      const aiConceded = this.appMode === 'ai' && st.endReason === 'concession' && st.winner === 0;
+      const concession = aiConceded && onlyBlackRemains(st)
+        ? `只剩黑球，落后 ${st.scores[0] - st.scores[1]} 分，AI 已认输。`
+        : 'AI 已认输';
       this.elModalCard.innerHTML = `
         <h2>${winnerLabel}</h2>
         ${st.tour ? `<div class="series-result">${cup.complete(st) ? '比赛结束' : '局间休息'}　${cup.wins(st).join('　−　')}　${cup.labelOf(st.tour.format)}${st.tour.blue ? '　点蓝 ' + st.tour.blue.join('−') : ''}</div>${stats(st.tour)}` : ''}
-        ${this.appMode === 'ai' && st.endReason === 'concession' && st.winner === 0 ? '<p>AI 已认输</p>' : ''}
+        ${aiConceded ? `<p>${concession}</p>` : ''}
         ${st.pool ? '<p>' + (st.pool.ending ?? '认输结束') + '</p>' : `<p>最终比分：<b>${p0L} ${st.scores[0]} : ${st.scores[1]} ${p1L}</b><br/>单局最高杆：${p0L} (${st.highestBreak[0]}) / ${p1L} (${st.highestBreak[1]})</p>`}
         <div class="modal-actions">
           <button class="btn primary" id="btnRematch">${st.tour && !cup.complete(st) ? '下一局' : '再来一场'}</button>

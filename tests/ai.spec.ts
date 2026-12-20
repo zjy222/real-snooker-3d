@@ -2,8 +2,10 @@ import { describe, expect, it } from 'vitest';
 import { defaultSnookerAI, shouldAIConcede, TacticalSnookerAI } from '../src/ai';
 import type { AIAction, AIDifficulty } from '../src/ai/types';
 import { computeCueClearance } from '../src/controls/cueClearance';
-import { BALL_DIAMETER, BALL_POINTS, BALL_RADIUS, BAULK_LINE_X } from '../src/core/constants';
+import { BALL_DIAMETER, BALL_POINTS, BALL_RADIUS, BAULK_LINE_X, DEFAULT_CUE_MASS } from '../src/core/constants';
 import type { BallColor, BallState } from '../src/core/types';
+import { newRack } from '../src/eight/rules';
+import { startTour, wins } from '../src/match/competition';
 import { AdvancedPhysicsEngine, defaultPhysicsEngine } from '../src/physics';
 import {
   concedeFrame, createNewFrame, declareFreeBall, evaluateShot, getRemainingPoints, isSnookeredOnAllTargets,
@@ -29,9 +31,55 @@ function position(balls: BallState[], overrides: Partial<SnookerMatchState> = {}
   };
 }
 
-describe('AI concession at the start of a visit', () => {
+describe('AI concession decisions', () => {
   const balls = [makeBall('cue', 0, 0), makeBall('pink', 0.9, 0), makeBall('black', 1.4, 0)];
   const state = position(balls, { targetMode: 'clearance', scores: [63, 30] });
+  const lastBlack = position([balls[0], { ...balls[1], status: 'potted' }, balls[2]], {
+    targetMode: 'clearance', scores: [58, 50],
+  });
+
+  it('concedes on the last black only when a tie is out of reach', () => {
+    for (const margin of [16, 20, 24]) expect(shouldAIConcede(lastBlack, margin)).toBe(true);
+    for (const gap of [7, 6, 0, -5]) {
+      expect(shouldAIConcede({ ...lastBlack, scores: [50 + gap, 50] })).toBe(false);
+    }
+    expect(shouldAIConcede({ ...lastBlack, phase: 'ball_in_hand_d', cueBallInHand: true })).toBe(true);
+  });
+
+  it('respects the switch, player turn, pending decisions and excluded formats', () => {
+    expect(shouldAIConcede(lastBlack, 0)).toBe(false);
+    expect(shouldAIConcede({ ...lastBlack, activePlayer: 0 })).toBe(false);
+    expect(shouldAIConcede({ ...lastBlack, phase: 'awaiting_foul_decision' })).toBe(false);
+    expect(shouldAIConcede({ ...lastBlack, tour: startTour(0, 1).tour })).toBe(false);
+    expect(shouldAIConcede({ ...newRack(1), phase: 'playing', scores: [100, 0] })).toBe(false);
+  });
+
+  const straightPot = {
+    aimAngle: Math.PI / 2, elevation: 0.028, tipOffsetX: 0, tipOffsetY: -0.006,
+    cueSpeed: 2, cueMass: DEFAULT_CUE_MASS, chalkLevel: 1, lateralErrorRad: 0,
+  };
+
+  it('concedes immediately after potting pink and credits the frame and break', () => {
+    const before = position([
+      makeBall('cue', 0, 0.28 - BALL_DIAMETER - 0.7), makeBall('pink', 0, 0.28), balls[2],
+    ], { targetMode: 'clearance', scores: [64, 50], tour: startTour(3, 1).tour });
+    const after = evaluateShot(before, physics.simulateShot(before.balls, straightPot)).nextState;
+    expect(after).toMatchObject({ scores: [64, 56], remainingPointsOnTable: 7, activePlayer: 1, currentBreak: 6 });
+    expect(shouldAIConcede(after)).toBe(true);
+    const end = concedeFrame(after, 1);
+    expect(end).toMatchObject({ winner: 0, endReason: 'concession', scores: [64, 56], highestBreak: [0, 6] });
+    expect(wins(end)).toEqual([1, 0]);
+  });
+
+  it('allows the AI to pot black for a tie and play the re-spotted black', () => {
+    const before = position([
+      makeBall('cue', 0, 0.28 - BALL_DIAMETER - 0.7), makeBall('black', 0, 0.28),
+    ], { targetMode: 'clearance', scores: [57, 50] });
+    expect(shouldAIConcede(before)).toBe(false);
+    const after = evaluateShot(before, physics.simulateShot(before.balls, straightPot)).nextState;
+    expect(after).toMatchObject({ scores: [57, 57], phase: 'respot_black', winner: null });
+    expect(shouldAIConcede(after)).toBe(false);
+  });
 
   it('uses the deficit after a full clearance and preserves scores on concession', () => {
     expect(state.remainingPointsOnTable).toBe(13);
