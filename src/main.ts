@@ -21,6 +21,7 @@ import {
   DEFAULT_CONCEDE_MARGIN,
   defaultSnookerAI as snookerAI,
   onlyBlackRemains,
+  onlyPinkAndBlackRemain,
   shouldAIConcede,
   type AIAction,
   type AIDifficulty,
@@ -746,7 +747,7 @@ class SnookerApp {
         <div id="settingsDrawer" class="panel settings-drawer hidden">
           <div class="drawer-heading">球台设置 <small>${isEight ? '中式八球' : '斯诺克'}</small></div>
           ${cameraPanel}
-          <label class="setting-row" id="aiConcedeRow" style="${isEight ? 'display:none' : ''}" title="开启后，AI 上手时清台仍落后所选分数就认输。只剩黑球时，落后超过 7 分就认输。限时赛除外。">
+          <label class="setting-row" id="aiConcedeRow" style="${isEight ? 'display:none' : ''}" title="通常按超分值认输。只剩粉黑时，AI 会看还需多少罚分、能否藏住粉球。只剩黑球时，落后超过 7 分就认输。限时赛除外。">
             <span>AI 自动认输</span>
             <select id="aiConcedeSelect" class="select">
               <option value="16">超分 16 分</option>
@@ -939,7 +940,7 @@ class SnookerApp {
       }
       this.showToast(
         this.aiConcedeMargin
-          ? `AI 上手时，清台仍落后至少 ${this.aiConcedeMargin} 分就认输。只剩黑球时，落后超过 7 分就认输。`
+          ? `通常超分 ${this.aiConcedeMargin} 分时 AI 认输。只剩粉黑或黑球时，AI 会提前判断追分机会。`
           : '已关闭 AI 自动认输',
       );
     });
@@ -1829,7 +1830,21 @@ class SnookerApp {
 
   private beginAIShot(plannedShot?: AIAction): void {
     this.strokeCtrl.setEnabled(false);
-    if (this.isAITurn() && shouldAIConcede(this.matchState, this.aiConcedeMargin)) {
+    // Keep the exact plan that justified continuing, including its human error.
+    let cachedPlan = plannedShot;
+    const plan = (): AIAction => {
+      if (cachedPlan) return cachedPlan;
+      this.ensureCueBallPlacedInD();
+      const opponent = isEight ? defaultSnookerAI : new TacticalSnookerAI(this.desk.style);
+      cachedPlan = opponent.chooseShot(
+        this.matchState,
+        defaultPhysicsEngine,
+        this.aiDifficulty,
+        this.matchState.phase === 'break_off' ? this.aiOpenings.next() : Date.now() & 0xffffff,
+      );
+      return cachedPlan;
+    };
+    if (this.isAITurn() && shouldAIConcede(this.matchState, this.aiConcedeMargin, () => !!plan().plannedFullSnooker)) {
       this.cancelAITurn();
       this.matchState = concedeFrame(this.matchState, 1);
       this.syncMatchHud();
@@ -1840,15 +1855,7 @@ class SnookerApp {
       this.animateAIShot(plannedShot);
       return;
     }
-    this.ensureCueBallPlacedInD();
-
-    const opponent = isEight ? defaultSnookerAI : new TacticalSnookerAI(this.desk.style);
-    const action = opponent.chooseShot(
-      this.matchState,
-      defaultPhysicsEngine,
-      this.aiDifficulty,
-      this.matchState.phase === 'break_off' ? this.aiOpenings.next() : Date.now() & 0xffffff,
-    );
+    const action = plan();
 
     if (action.cueBallPlacement && this.matchState.cueBallInHand) {
       const placed = placeCueBallInD(this.matchState, action.cueBallPlacement);
@@ -2315,8 +2322,9 @@ class SnookerApp {
       const p0L = this.getPlayerLabel(0);
       const p1L = this.getPlayerLabel(1);
       const aiConceded = this.appMode === 'ai' && st.endReason === 'concession' && st.winner === 0;
-      const concession = aiConceded && onlyBlackRemains(st)
-        ? `只剩黑球，落后 ${st.scores[0] - st.scores[1]} 分，AI 已认输。`
+      const lastBalls = onlyBlackRemains(st) ? '黑球' : onlyPinkAndBlackRemain(st) ? '粉球和黑球' : '';
+      const concession = lastBalls
+        ? `只剩${lastBalls}，落后 ${st.scores[0] - st.scores[1]} 分，AI 已认输。`
         : 'AI 已认输';
       this.elModalCard.innerHTML = `
         <h2>${winnerLabel}</h2>

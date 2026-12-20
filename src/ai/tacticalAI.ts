@@ -1,4 +1,5 @@
 import { openingOrder } from './openings';
+import { freeBallBonus, onlyPinkAndBlackRemain } from './concession';
 import {placeAnywhere, judge as matchJudge} from '../match/competition';
 import { computeCueClearance } from '../controls/cueClearance';
 import { BALL_POINTS, DEFAULT_CUE_MASS } from '../core/constants';
@@ -822,6 +823,23 @@ function rateTrial(candidate: Candidate, physics: IPhysicsEngine, skill: typeof 
   return { ...summary, score, snooker };
 }
 
+// The rules count even one obscured edge as a snooker. To keep chasing
+// multiple fouls, require black to cover the entire range of hits on pink.
+function hidesPink(trial: Trial, diameter: number): boolean {
+  if (!trial.snooker) return false;
+  const live = trial.nextState.balls.filter(ball => ball.status === 'on_table');
+  const cue = live.find(ball => ball.color === 'cue');
+  const pink = live.find(ball => ball.color === 'pink');
+  const black = live.find(ball => ball.color === 'black');
+  if (!cue || !pink || !black) return false;
+  const target = delta(cue.pos, pink.pos);
+  const blocker = delta(cue.pos, black.pos);
+  const near = length(blocker), far = length(target);
+  if (near <= EPS || near >= far || far <= diameter) return false;
+  const separation = Math.acos(clamp(dot(target, blocker) / (near * far), -1, 1));
+  return separation + Math.asin(diameter / far) < Math.asin(Math.min(1, diameter / near));
+}
+
 function confirmPosition(trial: Trial, physics: IPhysicsEngine): boolean {
   const { nextState } = trial;
   if (nextState.phase !== 'playing' || nextState.activePlayer !== trial.candidate.position.state.activePlayer) return false;
@@ -952,7 +970,7 @@ export class TacticalSnookerAI implements ISnookerAI {
     const [aimNoise, paceNoise] = gaussianPair(rngSeed);
     const enemy = state.activePlayer === 0 ? 1 : 0;
     const needsSnookers =
-      state.scores[enemy] - state.scores[state.activePlayer] > state.remainingPointsOnTable;
+      state.scores[enemy] - state.scores[state.activePlayer] > state.remainingPointsOnTable + freeBallBonus(state);
     const trials: Trial[] = [];
     const tried = new Set<string>();
     const test = (candidate: Candidate, limit = skill.trials): Trial | undefined => {
@@ -1189,6 +1207,24 @@ export class TacticalSnookerAI implements ISnookerAI {
     if (solidDirect) attemptSafety(skill.trials);
     if (needsSnookers && !best()?.legal) {
       for (const route of shortlist) test(potCandidate(route, physics, COLOR_STROKES[0]));
+    }
+    if (needsSnookers && state.tour?.format !== 0 && onlyPinkAndBlackRemain(state)) {
+      // Ordinary safety search groups similar angles. Here, try different
+      // speeds on those same lines before deciding that no cover is available.
+      const covers = (trial: Trial) => hidesPink(trial, 2 * physics.table.ballRadius);
+      let full = trials.find(covers);
+      const limit = trials.length + base.trials;
+      for (const candidate of rankedSafety) {
+        if (full || trials.length >= limit) break;
+        const trial = test(candidate, limit);
+        if (trial && covers(trial)) full = trial;
+      }
+      if (full) {
+        const action = this.executeWithError(full, skill, aimNoise, paceNoise);
+        action.plannedFullSnooker = true;
+        action.thoughtSummary = '用黑球完全挡住粉球，争取罚分追赶';
+        return action;
+      }
     }
     const selected = best();
     if (selected) return this.executeWithError(selected, skill, aimNoise, paceNoise);

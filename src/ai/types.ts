@@ -23,6 +23,8 @@ export interface AIAction {
   /** Object intended to drop on a Chinese eight-ball combination. */
   calledBallId?: string;
   targetPocketId?: PocketId;
+  /** The intended shot leaves no direct contact before execution error is applied. */
+  plannedFullSnooker?: boolean;
   /** Concise human-readable tactical summary shown in HUD while AI lines up */
   thoughtSummary: string;
 }
