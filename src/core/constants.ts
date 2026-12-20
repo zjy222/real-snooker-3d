@@ -312,10 +312,19 @@ export type PracticeDrillId =
   | 'standard_rack'
   | 'stun_straight'
   | 'stun_cut_30'
+  | 'masse_escape'
   | 'blue_spot_drill'
   | 'cushion_side_drill';
 
 export function createPracticeDrill(drill: PracticeDrillId): BallState[] {
+  if (drill === 'masse_escape') {
+    // A full-ball obstruction, 34 cm into the one-metre line to the red.
+    return [
+      makeBall('cue', 'cue', -0.55, 0),
+      makeBall('blue', 'blue', -0.21, 0),
+      makeBall('red_1', 'red', 0.45, 0),
+    ];
+  }
   if (drill === 'standard_rack') {
     const rack = createStandardRack();
     // Reproducible D placement for the two-cushion safety lesson.

@@ -714,6 +714,7 @@ class SnookerApp {
               <option value="stun_straight" selected>直线斯登 / 轻推 / 低杆</option>
               <option value="stun_cut_30">30° 斯登切球</option>
               <option value="cushion_side_drill">顺塞 / 反塞吃库</option>
+              <option value="masse_escape">扎杆解球 · 绕蓝打红</option>
               <option value="blue_spot_drill">中台围球走位</option>
               <option value="standard_rack">标准 22 球</option>
             </select>
@@ -2367,7 +2368,10 @@ class SnookerApp {
     return parts.length > 0 ? parts.join('+') : '中杆';
   }
 
-  private loadDrill(drill: PracticeDrillId, mode: 'free' | 'demo' | 'follow' = 'free'): void {
+  private loadDrill(
+    drill: PracticeDrillId,
+    mode: 'free' | 'demo' | 'follow' = drill === 'masse_escape' ? 'demo' : 'free',
+  ): void {
     if (this.appMode !== 'practice') return;
     if (this.studio.editing || this.studio.playing) checkpoint(null);
     this.leaveExtras();
@@ -2402,6 +2406,7 @@ class SnookerApp {
     }
     const lesson = this.coach.lesson;
     const shot = lessonShot(lesson, this.balls);
+    if (lesson.masse) this.coach.drawRoute(defaultPhysicsEngine.simulateShot(this.balls, shot));
     if (mode === 'follow') this.strokeCtrl.setAimAngleImmediate(shot.aimAngle);
     this.preShotAimAngle = this.strokeCtrl.aimAngle;
     this.strokeCtrl.setEnabled(mode !== 'demo');
@@ -2412,7 +2417,7 @@ class SnookerApp {
       this.aiPendingAction = {
         shot,
         thoughtSummary: lesson.name,
-        intent: drill === 'standard_rack' ? 'break_off' : drill === 'cushion_side_drill' ? 'safety' : 'pot',
+        intent: lesson.masse ? 'snooker_escape' : drill === 'standard_rack' ? 'break_off' : drill === 'cushion_side_drill' ? 'safety' : 'pot',
       };
       this.aiAnimPhase = 'aiming';
       this.aiStartAngle = this.strokeCtrl.aimAngle;
@@ -2621,10 +2626,10 @@ class SnookerApp {
         : 0.268;
 
     if (this.aiAnimPhase === 'aiming') {
-      const dur = teaching ? 4.4 : 0.72;
+      const dur = teaching ? this.coach.aimDuration : 0.72;
       const p = Math.min(1, this.aiAnimTimer / dur);
       if (teaching) this.coach.animate('aiming', p);
-      const ease = 1 - Math.pow(1 - (teaching ? Math.min(1, p / 0.42) : p), 3);
+      const ease = 1 - Math.pow(1 - (teaching ? Math.min(1, p / this.coach.aimEnd) : p), 3);
       const delta = normalizeAngleDelta(this.aiStartAngle, target.aimAngle);
       this.strokeCtrl.setAimAngleImmediate(this.aiStartAngle + delta * ease);
       this.aiCuePullback = 0.028 + (flowing ? 0.06 * Math.sin(p * Math.PI * 2) ** 2 : 0);
@@ -2742,6 +2747,10 @@ class SnookerApp {
       }
 
       const f0 = res.frames[this.playbackFrameIdx];
+      if (this.coach.demonstrating && this.coach.lesson.masse) {
+        const white = f0.balls.find(b => b.id === 'cue');
+        if (white) this.coach.track(f0.time, white.pos);
+      }
       const f1 = res.frames[Math.min(this.playbackFrameIdx + 1, res.frames.length - 1)];
       const span = f1.time - f0.time;
       const alpha = span > 1e-6 ? Math.max(0, Math.min(1, (clampedSimTime - f0.time) / span)) : 0;
@@ -2910,14 +2919,16 @@ class SnookerApp {
         : this.strokeCtrl.tipOffsetY;
     const clearance = computeCueClearance(this.balls, activeAngle, activeTipY, TABLE);
     this.strokeCtrl.minElevation = clearance.minElevation;
+    const requestedElevation = aiActive
+      ? this.aiPendingAction!.shot.elevation
+      : onlineRemoteActive ? this.remoteAim.elevation : this.strokeCtrl.elevation;
     const effectiveElevation = Math.max(
-      aiActive
-        ? this.aiPendingAction!.shot.elevation
-        : onlineRemoteActive
-          ? this.remoteAim.elevation
-          : this.strokeCtrl.elevation,
+      this.coach.demonstrating ? this.coach.cueElevation(requestedElevation) : requestedElevation,
       clearance.minElevation,
     );
+    if (this.appMode === 'practice' && !this.isPlayingShot && !this.activeResult) {
+      this.coach.updateAngles(activeAngle, effectiveElevation);
+    }
     const activePullback = aiActive
       ? this.aiCuePullback
       : onlineRemoteActive
@@ -2942,7 +2953,9 @@ class SnookerApp {
       now / 1000,
     );
 
-    const basePreviewSpeed = this.strokeCtrl.cueSpeedLimit * 0.45;
+    const guide =
+      this.appMode === 'practice' && !this.studio.playing && this.coach.guiding ? this.coach.lesson : null;
+    const basePreviewSpeed = guide?.masse ? guide.speed : this.strokeCtrl.cueSpeedLimit * 0.45;
     const rawPreviewSpeed =
       readout.isStroking && !aiActive && !onlineRemoteActive
         ? readout.liveSpeedMs || basePreviewSpeed
@@ -3005,26 +3018,28 @@ class SnookerApp {
     const spinName = this.describeSpin(nx, ny);
     const tipLimit = defaultPhysicsEngine.config.muTipMax * (0.45 + 0.55 * this.strokeCtrl.chalkLevel);
     const isMiscueZone = Math.hypot(nx, ny) > tipLimit;
-    const showElevation = readout.isPointerLocked && !readout.isSelectingTip &&
+    const demoLift = aiActive && this.coach.demonstrating && !!this.coach.lesson.masse &&
+      effectiveElevation > NATURAL_ELEVATION;
+    const showElevation = demoLift || readout.isPointerLocked && !readout.isSelectingTip &&
       (readout.isElevating || this.strokeCtrl.elevation > NATURAL_ELEVATION) &&
       !this.isPlayingShot && !this.isPlacingCueBall && !this.isOpponentTurn() &&
       !aiActive && !this.coach.demonstrating && !modalOpen && !this.studio.editing && !this.review.active;
     this.elElevation.classList.toggle('hidden', !showElevation);
     if (showElevation) {
       const degrees = (effectiveElevation * 180 / Math.PI).toFixed(2);
-      this.elElevation.classList.toggle('adjusting', readout.isElevating);
+      this.elElevation.classList.toggle('adjusting', demoLift || readout.isElevating);
       if (this.elElevationValue.textContent !== degrees + '°') {
         this.elElevationValue.textContent = degrees + '°';
         this.elElevation.style.setProperty('--lift', degrees + 'deg');
       }
-      const hint = this.strokeCtrl.elevation < clearance.minElevation ? '球杆避障，已到最低角度'
+      const hint = demoLift ? `AI 示范 · 抬杆至 ${this.coach.lesson.masse!.elevationDeg}°`
+        : guide?.masse ? `目标 ${guide.masse.elevationDeg}° · 松开 E 保持杆角`
+        : this.strokeCtrl.elevation < clearance.minElevation ? '球杆避障，已到最低角度'
         : isMiscueZone ? '击点太偏，容易滑杆'
         : Math.abs(nx) < 0.03 ? '松开 E 后用左键加左右塞打弧线'
         : spinName + ' · 松开 E 保持角度';
       if (this.elElevationHint.textContent !== hint) this.elElevationHint.textContent = hint;
     }
-    const guide =
-      this.appMode === 'practice' && !this.studio.playing && this.coach.guiding ? this.coach.lesson : null;
     if (readout.isSelectingTip) {
       this.elTipOverlay.classList.toggle('guided', !!guide);
       if (guide) {

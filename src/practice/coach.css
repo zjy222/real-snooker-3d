@@ -63,6 +63,40 @@
   font-size: 19px;
   letter-spacing: 0.04em;
 }
+.coach-route {
+  margin: 12px 0 8px;
+  border: 1px solid var(--line);
+  background: linear-gradient(120deg, #164739, #0e352c);
+  border-radius: 7px;
+}
+.coach-route svg {
+  display: block;
+  width: 100%;
+  fill: #c4d9c8;
+  font-size: 10px;
+}
+.coach-angles {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  text-align: center;
+  color: #c5d2cb;
+  font-size: 12px;
+}
+.coach-angles > div + div {
+  border-left: 1px solid var(--line);
+}
+.coach-angles strong {
+  display: block;
+  color: var(--gold);
+  font-size: 16px;
+  margin-top: 3px;
+}
+.coach-angles .matched {
+  color: var(--accent);
+}
+.coach-angles + .coach-example {
+  margin: 12px 0;
+}
 .coach-example {
   gap: 16px;
   line-height: 1.8;

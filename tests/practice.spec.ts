@@ -61,6 +61,45 @@ describe('practice demonstrations', () => {
     });
     expect(angles[0] - angles[1]).toBeGreaterThan(0.45);
   });
+  it.each([0, 1])(
+    'clears the blocking blue on the illustrated side without jumping or banking (%i)',
+    (index) => {
+      const lesson = lessons.masse_escape[index];
+      const result = play('masse_escape', index);
+      const [white, blue, red] = result.initialBalls;
+      expect(blue.pos.y).toBe(white.pos.y);
+      expect(red.pos.y).toBe(white.pos.y);
+      expect(blue.pos.x).toBeGreaterThan(white.pos.x);
+      expect(blue.pos.x).toBeLessThan(red.pos.x);
+      expect((result.shot.elevation * 180) / Math.PI).toBeCloseTo(55);
+      expect(result.shot.tipOffsetX).toBe(index ? -0.009 : 0.009);
+      expect(result.shot.cueSpeed).toBe(2);
+      expect(result.events[1]).toMatchObject({ type: 'ball_ball', ballId: 'cue', otherBallId: 'red_1' });
+      expect(result.finalBalls.find((b) => b.id === 'blue')!.pos).toEqual(blue.pos);
+      const path = result.frames.filter((f) => f.time < result.events[1].time).map((f) => f.balls[0].pos);
+      const gap =
+        Math.min(...path.map((p) => Math.hypot(p.x - blue.pos.x, p.y - blue.pos.y))) -
+        2 * engine.table.ballRadius;
+      expect(gap).toBeGreaterThan(0.01);
+      expect(path.every((p) => Math.abs(p.z - white.pos.z) < 0.0001)).toBe(true);
+      const side = path.find((p) => p.x >= blue.pos.x)!.y;
+      expect(side * (index ? -1 : 1)).toBeGreaterThan(2 * engine.table.ballRadius);
+      expect(feedback(lesson, result)).toContain(index ? '从右侧绕蓝' : '从左侧绕蓝');
+    },
+  );
+
+  it('coaches the specific miss, including a scratch caused by missing spin or elevation', () => {
+    const lesson = lessons.masse_escape[0];
+    const balls = createPracticeDrill('masse_escape');
+    const shot = lessonShot(lesson, balls);
+    const tryShot = (change: Partial<typeof shot>) =>
+      feedback(lesson, engine.simulateShot(balls, { ...shot, ...change }));
+    expect(tryShot({ aimAngle: 0 })).toContain('向左调 20.0°');
+    expect(tryShot({ elevation: 0.028 })).toContain('抬高杆尾到 55°');
+    expect(tryShot({ tipOffsetX: 0 })).toContain('向右移 9 mm');
+    expect(tryShot({ cueSpeed: 1.6 })).toContain('向前送杆再快一点');
+    expect(tryShot({ cueSpeed: 2.05 })).toContain('成功');
+  });
   it('leaves a clear pot on the blue', () => {
     const result = play('blue_spot_drill');
     const balls = result.finalBalls

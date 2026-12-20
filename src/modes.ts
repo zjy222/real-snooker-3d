@@ -81,6 +81,7 @@ const setup = practice
       ['cushion_side_drill', '吃库练习', '顺塞与反塞'],
       ['blue_spot_drill', '中台围球', '打红叫蓝'],
       ['standard_rack', '标准球型', '开球与两库回防'],
+      ['masse_escape', '扎杆解球', 'AI 分步示范 · 绕过蓝球，先碰红球'],
     ]
       .map(
         ([k, title, text]) =>

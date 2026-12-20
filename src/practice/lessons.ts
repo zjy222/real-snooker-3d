@@ -1,6 +1,6 @@
 import { BALL_DIAMETER, DEFAULT_CUE_MASS, SNOOKER_TABLE, type PracticeDrillId } from '../core/constants';
 import type { BallState, PocketId, ShotInput, ShotSimulationResult } from '../core/types';
-import { computeCueClearance } from '../controls/cueClearance';
+import { computeCueClearance, NATURAL_ELEVATION } from '../controls/cueClearance';
 import { CUE_SPEED_LIMIT, type PowerGear } from '../controls/strokeController';
 
 export interface Lesson {
@@ -13,11 +13,30 @@ export interface Lesson {
   speed: number;
   pull: number; // peak distance on the player's Ctrl readout, cm
   gear: PowerGear;
+  masse?: { elevationDeg: number; around: '左' | '右' };
+}
+
+function masseLesson(around: '左' | '右'): Lesson {
+  const left = around === '左';
+  const spin = left ? '右' : '左';
+  return {
+    name: `${around}绕 · ${spin}塞`,
+    line: ((left ? 20 : -20) * Math.PI) / 180,
+    tip: [left ? 9 : -9, 0],
+    speed: 2,
+    pull: 16,
+    gear: 'normal',
+    masse: { elevationDeg: 55, around },
+    aim: `蓝球挡住了红球。以两球连线为准，向${around}偏 20°，给母球留出绕行空间。`,
+    delivery: `按住左键，击点从球心向${spin}移 9 mm，保持同高。${spin}塞会让母球向${spin}弯回来。`,
+    observe: `看母球从蓝球${around}侧绕过，向${spin}弯回，直接碰到红球。无需进袋。`,
+  };
 }
 
 // Fixed, reproducible examples. The competitive AI's random execution error would
 // make the illustrated contact point disagree with the shot being demonstrated.
 export const lessons: Record<PracticeDrillId, Lesson[]> = {
+  masse_escape: [masseLesson('左'), masseLesson('右')],
   stun_straight: [
     {
       name: '定杆',
@@ -137,7 +156,10 @@ export function lessonShot(lesson: Lesson, balls: readonly BallState[]): ShotInp
     aimAngle,
     tipOffsetX: lesson.tip[0] / 1000,
     tipOffsetY,
-    elevation: Math.max(0.028, computeCueClearance(balls, aimAngle, tipOffsetY).minElevation),
+    elevation: Math.max(
+      lesson.masse ? (lesson.masse.elevationDeg * Math.PI) / 180 : NATURAL_ELEVATION,
+      computeCueClearance(balls, aimAngle, tipOffsetY).minElevation,
+    ),
     cueMass: DEFAULT_CUE_MASS,
     cueSpeed: lesson.speed,
     chalkLevel: 1,
@@ -148,8 +170,59 @@ export function lessonShot(lesson: Lesson, balls: readonly BallState[]): ShotInp
 export function feedback(lesson: Lesson, result: ShotSimulationResult): string {
   const { shot, events, telemetry } = result;
   if (telemetry.miscued) return '滑杆了，先按 C 擦粉，击点向球心收一点。';
-  if (events.some((e) => e.ballId === 'cue' && e.type === 'ball_pocket'))
-    return '母球落袋，先检查击球厚薄和出杆速度。';
+  const scratch = events.some((e) => e.ballId === 'cue' && e.type === 'ball_pocket');
+  if (lesson.masse) {
+    const first = events.find(
+      (e) => e.type === 'ball_ball' || e.type === 'ball_cushion' || e.type === 'ball_jaw',
+    );
+    const angle = (shot.elevation * 180) / Math.PI;
+    const speed = shot.cueSpeed.toFixed(2);
+    if (events.some((e) => e.type === 'double_hit')) return '出现连击，缩短送杆距离后再试。';
+    if (events.some((e) => e.type === 'ball_off_table')) return '球跳出台面了。按 2 选标准档，减慢送杆速度。';
+    if (first?.type === 'ball_ball' && telemetry.firstHitBallId === 'red_1') {
+      if (scratch) return '已绕蓝碰红，但母球落袋了。再检查击点和送杆速度。';
+      const blue = result.initialBalls.find((b) => b.id === 'blue')?.pos;
+      if (blue) {
+        for (const frame of result.frames) {
+          if (frame.time >= first.time) break;
+          const white = frame.balls.find((b) => b.id === 'cue');
+          if (!white || white.pos.x < blue.x) continue;
+          if (Math.abs(white.pos.y - blue.y) < BALL_DIAMETER - 0.001)
+            return '母球越过了蓝球。试着放慢送杆，让母球沿台面绕行。';
+          const side = white.pos.y > blue.y ? '左' : '右';
+          return `成功！从${side}侧绕蓝，先碰红球。抬杆 ${angle.toFixed(1)}°，杆速 ${speed} m/s。`;
+        }
+      }
+    }
+    const reason = scratch
+      ? '母球落袋。'
+      : telemetry.firstHitBallId === 'blue' && first?.type === 'ball_ball'
+        ? '先碰到蓝球。'
+        : first && first.type !== 'ball_ball'
+          ? '先碰库了。'
+          : '没碰到红球。';
+    const delta = shot.aimAngle + (shot.lateralErrorRad ?? 0) - Number(lesson.line);
+    const miss = (Math.atan2(Math.sin(delta), Math.cos(delta)) * 180) / Math.PI;
+    if (Math.abs(miss) > 1)
+      return reason + `向${miss > 0 ? '右' : '左'}调 ${Math.abs(miss).toFixed(1)}°，或点「跟练」自动对准。`;
+    if (Math.abs(angle - lesson.masse.elevationDeg) > 1)
+      return (
+        reason +
+        `本杆 ${angle.toFixed(1)}°，按住 E ${angle < lesson.masse.elevationDeg ? '抬高' : '压低'}杆尾到 ${lesson.masse.elevationDeg}°。`
+      );
+    if (Math.abs(shot.tipOffsetX * 1000 - lesson.tip[0]) > 0.6 || Math.abs(shot.tipOffsetY * 1000) > 0.6)
+      return (
+        reason +
+        `按 X 归中，按住左键向${lesson.tip[0] > 0 ? '右' : '左'}移 ${Math.abs(lesson.tip[0])} mm，对准金圈。`
+      );
+    if (Math.abs(shot.cueSpeed - lesson.speed) > 0.08)
+      return (
+        reason +
+        `实测 ${speed} m/s，向前送杆再${shot.cueSpeed > lesson.speed ? '慢' : '快'}一点，目标 ${lesson.speed.toFixed(2)} m/s。`
+      );
+    return reason + '按 R 重打，配合 Shift 微调击点和杆角。';
+  }
+  if (scratch) return '母球落袋，先检查击球厚薄和出杆速度。';
   const difference = shot.cueSpeed - lesson.speed;
   if (Math.abs(difference) > 0.15) {
     return `实测 ${shot.cueSpeed.toFixed(2)} m/s，下次${difference > 0 ? '放慢' : '加快'}向前送杆的速度。`;

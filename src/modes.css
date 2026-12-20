@@ -151,6 +151,28 @@
   text-align: left;
   padding: 23px 18px;
 }
+.selection .practice-options [data-drill="masse_escape"] {
+  grid-column: 1 / -1;
+  position: relative;
+  padding-block: 16px;
+}
+.practice-options [data-drill="masse_escape"]::after {
+  content: '';
+  position: absolute;
+  right: 20px;
+  top: 50%;
+  width: 106px;
+  height: 40px;
+  transform: translateY(-50%);
+  background:
+    radial-gradient(circle at 8px 29px, #f3efe2 5px, transparent 6px),
+    radial-gradient(circle at 40px 29px, #5081c9 5px, transparent 6px),
+    radial-gradient(circle at 98px 29px, #de5951 5px, transparent 6px),
+    radial-gradient(ellipse 45px 22px at 50% 30px, transparent 94%, #d9ba7b 96% 100%, transparent 104%) 0 0 / 100% 30px no-repeat;
+}
+@media (max-width: 450px) {
+  .practice-options [data-drill="masse_escape"]::after { display: none; }
+}
 .selection [hidden] {
   display: none;
 }
