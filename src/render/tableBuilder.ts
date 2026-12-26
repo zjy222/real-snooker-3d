@@ -1,4 +1,5 @@
 import { stamp } from '../identity';
+import { runnerGeometry, leatherSeam, THROAT } from './pocketRunner';
 import * as THREE from 'three';
 import {
   isEight,
@@ -68,10 +69,10 @@ export function createSnookerEnvironment(renderer: THREE.WebGLRenderer): THREE.T
     envScene.add(strip);
   }
 
-  // Deep green cloth bounce from below
+  // Colour-matched cloth bounce from below
   const greenBounce = new THREE.Mesh(
     new THREE.PlaneGeometry(5.8, 3.4),
-    new THREE.MeshBasicMaterial({ color: 0x08381b, side: THREE.DoubleSide }),
+    new THREE.MeshBasicMaterial({ color: isEight ? 0x08304c : 0x08381b, side: THREE.DoubleSide }),
   );
   greenBounce.position.set(0, -0.45, 0);
   greenBounce.rotation.x = -Math.PI / 2;
@@ -122,9 +123,9 @@ function createBaizeMaps(): {
     height * 0.5,
     width * 0.60,
   );
-  baseGrad.addColorStop(0, isEight ? '#116995' : '#0d5e2e');
-  baseGrad.addColorStop(0.55, isEight ? '#0d527e' : '#094922');
-  baseGrad.addColorStop(1, isEight ? '#08304c' : '#052d14');
+  baseGrad.addColorStop(0, isEight ? '#146895' : '#105e30');
+  baseGrad.addColorStop(0.55, isEight ? '#115f89' : '#0d562b');
+  baseGrad.addColorStop(1, isEight ? '#0d4b70' : '#0b4624');
   ctx.fillStyle = baseGrad;
   ctx.fillRect(0, 0, width, height);
 
@@ -133,7 +134,7 @@ function createBaizeMaps(): {
     const px = width * frac;
     const py = height * 0.5;
     const pool = ctx.createRadialGradient(px, py, 20, px, py, width * 0.24);
-    pool.addColorStop(0, 'rgba(95, 195, 130, 0.07)');
+    pool.addColorStop(0, isEight ? 'rgba(93, 160, 210, 0.045)' : 'rgba(95, 195, 130, 0.045)');
     pool.addColorStop(1, 'rgba(0, 0, 0, 0)');
     ctx.fillStyle = pool;
     ctx.fillRect(0, 0, width, height);
@@ -144,42 +145,54 @@ function createBaizeMaps(): {
   const wool=ctx.getImageData(0,0,width,height);
   let seed=1731;
   const noise=()=>((seed=Math.imul(1664525,seed)+1013904223>>>0)/4294967296)-.5;
-  const warp=new Float32Array(width);
-  for(let y=0;y<height;y++){
-    let weft=0;
-    for(let x=0;x<width;x++){
-      weft=.69*weft+noise();
-      warp[x]=.38*warp[x]+noise();
-      const grain=1+.057*weft+.026*warp[x]+.026*noise();
-      const offset=(y*width+x)*4;
-      for(let k=0;k<3;k++)wool.data[offset+k]*=grain;
+  // Interpolate a broad brushed layer beneath the millimetre-scale fibres.
+  const cell = isEight ? 36 : 18;
+  const brush = new Float32Array(2 + Math.ceil(width / 112));
+  const next = brush.map(noise);
+  const warp = new Float32Array(width);
+  for (let y = 0; y < height; y++) {
+    if (y % cell === 0) {
+      brush.set(next);
+      for (let i = 0; i < next.length; i++) next[i] = noise();
+    }
+    const fy = (y % cell) / cell;
+    let weft = 0;
+    for (let x = 0; x < width; x++) {
+      const j = Math.floor(x / 112), fx = x / 112 - j;
+      const nap = (1 - fy) * (brush[j] * (1 - fx) + brush[j + 1] * fx)
+        + fy * (next[j] * (1 - fx) + next[j + 1] * fx);
+      weft = (isEight ? 0.48 : 0.72) * weft + noise();
+      warp[x] = 0.36 * warp[x] + noise();
+      const grain = 1 + 0.068 * weft + 0.037 * warp[x] + 0.034 * noise() + 0.043 * nap;
+      const offset = (y * width + x) * 4;
+      for (let k = 0; k < 3; k++) wool.data[offset + k] *= grain;
     }
   }
-  ctx.putImageData(wool,0,0);
+  ctx.putImageData(wool, 0, 0);
 
   // Deep cushion-rail ambient occlusion along all 4 perimeter edges
-  const aoEdge = 58;
+  const aoEdge = 37;
   const edgeGradTop = ctx.createLinearGradient(0, 0, 0, aoEdge);
-  edgeGradTop.addColorStop(0, 'rgba(0,0,0,0.52)');
+  edgeGradTop.addColorStop(0, 'rgba(0,0,0,0.39)');
   edgeGradTop.addColorStop(1, 'rgba(0,0,0,0)');
   ctx.fillStyle = edgeGradTop;
   ctx.fillRect(0, 0, width, aoEdge);
 
   const edgeGradBot = ctx.createLinearGradient(0, height - aoEdge, 0, height);
   edgeGradBot.addColorStop(0, 'rgba(0,0,0,0)');
-  edgeGradBot.addColorStop(1, 'rgba(0,0,0,0.52)');
+  edgeGradBot.addColorStop(1, 'rgba(0,0,0,0.39)');
   ctx.fillStyle = edgeGradBot;
   ctx.fillRect(0, height - aoEdge, width, aoEdge);
 
   const edgeGradL = ctx.createLinearGradient(0, 0, aoEdge, 0);
-  edgeGradL.addColorStop(0, 'rgba(0,0,0,0.52)');
+  edgeGradL.addColorStop(0, 'rgba(0,0,0,0.39)');
   edgeGradL.addColorStop(1, 'rgba(0,0,0,0)');
   ctx.fillStyle = edgeGradL;
   ctx.fillRect(0, 0, aoEdge, height);
 
   const edgeGradR = ctx.createLinearGradient(width - aoEdge, 0, width, 0);
   edgeGradR.addColorStop(0, 'rgba(0,0,0,0)');
-  edgeGradR.addColorStop(1, 'rgba(0,0,0,0.52)');
+  edgeGradR.addColorStop(1, 'rgba(0,0,0,0.39)');
   ctx.fillStyle = edgeGradR;
   ctx.fillRect(width - aoEdge, 0, aoEdge, height);
 
@@ -199,6 +212,24 @@ function createBaizeMaps(): {
     ctx.beginPath();
     ctx.arc(px, py, rOuter, 0, Math.PI * 2);
     ctx.fill();
+  }
+
+  // Scattered chalk dust and worn fibres near frequently used spots.
+  const dust = (x: number, y: number, span: number) => {
+    ctx.fillStyle = isEight ? 'rgba(173,213,225,0.13)' : 'rgba(124,174,178,0.16)';
+    for (let i = 0; i < 19; i++)
+      ctx.fillRect(x + noise() * span, y + noise() * span, 0.6 + noise(), 1.2);
+  };
+  for (let i = 0; i < 34; i++)
+    dust(toCanvasX(BAULK_LINE_X) + noise() * 285, height * (0.5 + noise() * 0.68), 12);
+  for (const spot of Object.values(SPOTS)) {
+    const x = toCanvasX(spot.x), y = toCanvasY(spot.y);
+    const wear = ctx.createRadialGradient(x, y, 3, x, y, 15);
+    wear.addColorStop(0, 'rgba(170,190,145,0.12)');
+    wear.addColorStop(1, 'rgba(160,190,155,0)');
+    ctx.fillStyle = wear;
+    ctx.fillRect(x - 15, y - 15, 30, 30);
+    dust(x, y, 30);
   }
 
   // Official chalked baulk line & D semicircle
@@ -253,7 +284,7 @@ function createBaizeMaps(): {
       const hash = noise();
 
       const nx = Math.max(-1, Math.min(1, twill * 0.06 + hash * 0.29));
-      const ny = Math.max(-1, Math.min(1, fiber * 0.07 + hash * 0.33));
+      const ny = Math.max(-1, Math.min(1, fiber * 0.07 + noise() * 0.36));
       const nz = Math.sqrt(Math.max(0.1, 1 - nx * nx - ny * ny));
 
       nImg.data[idx] = Math.round((nx * 0.5 + 0.5) * 255);
@@ -502,14 +533,14 @@ export function createBallSurfaceTextures(): {
   rCanvas.width = rW;
   rCanvas.height = rH;
   const rCtx = rCanvas.getContext('2d')!;
-  rCtx.fillStyle = '#121212';
+  rCtx.fillStyle = '#999999';
   rCtx.fillRect(0, 0, rW, rH);
   for (let i = 0; i < 180; i++) {
     const x = Math.random() * rW;
     const y = Math.random() * rH;
     const r = 3 + Math.random() * 9;
     const g = rCtx.createRadialGradient(x, y, 0.5, x, y, r);
-    const v = 42 + Math.floor(Math.random() * 48);
+    const v = 162 + Math.floor(Math.random() * 41);
     g.addColorStop(0, `rgba(${v}, ${v}, ${v}, 0.85)`);
     g.addColorStop(1, 'rgba(18, 18, 18, 0)');
     rCtx.fillStyle = g;
@@ -761,7 +792,7 @@ function buildTurnedLegGeometry(): THREE.LatheGeometry {
  */
 // Every cut must be strictly inside the contour for ShapeGeometry's triangulator.
 // The middle pockets extend more than 11 cm behind the face of the rail.
-export function slateGeometry(table:typeof TABLE){
+function slateShape(table: typeof TABLE) {
   const shape=buildRoundedRectShape(table.halfLength+.126,table.halfWidth+.126,.12);
   for(const p of table.pockets){
     const hole=new THREE.Path();
@@ -769,7 +800,36 @@ export function slateGeometry(table:typeof TABLE){
     hole.absarc(p.dropCenter.x,p.dropCenter.y,p.dropRadius / Math.cos(Math.PI/64),0,Math.PI*2,true);
     shape.holes.push(hole);
   }
-  return new THREE.ShapeGeometry(shape,32);
+  return shape;
+}
+
+export function slateGeometry(table: typeof TABLE) {
+  return new THREE.ShapeGeometry(slateShape(table), 32);
+}
+
+/** Tileable short staples for the cushions. ExtrudeGeometry uses metre-scale UVs. */
+function napTexture() {
+  const n = 256, data = new Uint8Array(n * n * 4);
+  let seed = 803;
+  const random = () => (seed = Math.imul(1664525, seed) + 1013904223 >>> 0) / 4294967296;
+  for (let y = 0; y < n; y++) {
+    let fibre = 0;
+    for (let x = 0; x < n; x++) {
+      fibre = 0.59 * fibre + (random() - 0.5);
+      const i = (y * n + x) * 4;
+      data[i] = data[i + 1] = data[i + 2] = Math.min(255, 226 + 42 * fibre + 24 * (random() - 0.5));
+      data[i + 3] = 255;
+    }
+  }
+  const texture = new THREE.DataTexture(data, n, n);
+  texture.wrapS = texture.wrapT = THREE.RepeatWrapping;
+  texture.repeat.set(3, 3);
+  texture.generateMipmaps = true;
+  texture.magFilter = THREE.LinearFilter;
+  texture.minFilter = THREE.LinearMipmapLinearFilter;
+  texture.anisotropy = 4;
+  texture.needsUpdate = true;
+  return texture;
 }
 
 export function buildSnookerTableGroup(): THREE.Group {
@@ -800,11 +860,13 @@ export function buildSnookerTableGroup(): THREE.Group {
     envMapIntensity: 0.12,
     sheen: 0.25,
     sheenRoughness: 0.85,
-    sheenColor: new THREE.Color(0x1b6e3c),
+    sheenColor: new THREE.Color(isEight ? 0x337aa2 : 0x277442),
   });
 
+  const nap = napTexture();
   const cushionClothMat = new THREE.MeshPhysicalMaterial({
-    color: isEight ? 0x104e79 : 0x094e26,
+    color: isEight ? 0x175d87 : 0x125a2e,
+    map: nap,
     normalMap: baizeNormal,
     normalScale: new THREE.Vector2(0.50, 0.50),
     roughnessMap: baizeRough,
@@ -813,12 +875,14 @@ export function buildSnookerTableGroup(): THREE.Group {
     envMapIntensity: 0.15,
     sheen: 0.24,
     sheenRoughness: 0.82,
-    sheenColor: new THREE.Color(0x1b6e3c),
+    sheenColor: new THREE.Color(isEight ? 0x337aa2 : 0x277442),
   });
 
   const { map: woodMap, bumpMap: woodBump } = createMahoganyMaps();
   const mahoganyMat = new THREE.MeshPhysicalMaterial({
     map: woodMap,
+    emissiveMap: woodMap,
+    emissive: 0x64594c,
     bumpMap: woodBump,
     bumpScale: 0.0022,
     roughness: 0.24,
@@ -848,7 +912,11 @@ export function buildSnookerTableGroup(): THREE.Group {
   });
 
   const leatherMat = new THREE.MeshPhysicalMaterial({
-    color: 0x1e1512,
+    color: 0x512b1a,
+    map: nap,
+    bumpMap: nap,
+    bumpScale: 0.00028,
+    emissive: 0x100804,
     roughness: 0.46,
     metalness: 0.04,
     clearcoat: 0.22,
@@ -862,13 +930,15 @@ export function buildSnookerTableGroup(): THREE.Group {
     side: THREE.DoubleSide,
   });
 
-  const netMat = new THREE.MeshStandardMaterial({
-    color: 0xd4c7aa,
-    roughness: 0.92,
-    wireframe: true,
-    transparent: true,
-    opacity: 0.64,
+  const steel = new THREE.MeshStandardMaterial({
+    color: 0xc4ccd0, metalness: 0.74, roughness: 0.26, envMapIntensity: 1.45,
+    emissive: 0x43484b, emissiveIntensity: 0.59,
   });
+  const lining = new THREE.MeshStandardMaterial({
+    color: 0x332822, roughness: 0.76, side: THREE.DoubleSide, emissive: 0x171411,
+  });
+  const thread = new THREE.MeshStandardMaterial({ color: 0xb89663, roughness: 0.9 });
+
 
   // 1. Slate playing surface with recessed pocket wells
   const bedGeo = slateGeometry(TABLE);
@@ -888,12 +958,17 @@ export function buildSnookerTableGroup(): THREE.Group {
   bedMesh.receiveShadow = true;
   group.add(bedMesh);
 
-  // Dark slate under-slab well depth
-  const deepSlate = new THREE.Mesh(
-    new THREE.BoxGeometry(L + frameOuter * 2 - 0.04, 0.05, W + frameOuter * 2 - 0.04),
-    new THREE.MeshStandardMaterial({ color: 0x050608, roughness: 0.95 }),
-  );
-  deepSlate.position.y = -0.10;
+  // The slate and timber stop short of the actual chutes. There is no false floor.
+  // The same six through-holes continue through the slab. An inset box
+  // leaves a transparent gap when the camera is level with the apron.
+  const backing = new THREE.ExtrudeGeometry(slateShape(TABLE), {
+    bevelEnabled: false, depth: 0.036, curveSegments: 32,
+  });
+  backing.rotateX(-Math.PI / 2);
+  const deepSlate = new THREE.Mesh(backing, new THREE.MeshStandardMaterial({
+    color: 0x221914, roughness: 0.92,
+  }));
+  deepSlate.position.y = -0.03625;
   group.add(deepSlate);
 
   // 2. Six seamless curved-jaw cushion rails aligned 1:1 with TABLE
@@ -1024,41 +1099,29 @@ export function buildSnookerTableGroup(): THREE.Group {
     const cx = p.dropCenter.x;
     const cy = p.dropCenter.y;
 
-    // Matte-black subterranean pocket liner (strictly below slate surface so zero seam peeks out!)
+    // Taper from the slate edge into a short chute, open through the apron.
     const chute = new THREE.Mesh(
-      new THREE.CylinderGeometry(p.dropRadius + 0.001, p.dropRadius * 0.85, 0.14, 30, 1, true),
+      new THREE.CylinderGeometry(p.dropRadius - 0.0001, p.dropRadius * 0.91, -THROAT, 56, 1, true),
       wellLinerMat,
     );
-    chute.position.copy(physXYToThree(cx, cy, -0.07));
-    // Hide the wooden cabinet below the slate inside each pocket.
-    const shade = new THREE.Mesh(new THREE.CircleGeometry(p.dropRadius,64),wellLinerMat);
-    shade.rotation.x = -Math.PI/2;
-    shade.position.copy(physXYToThree(cx,cy,-0.030));
-    group.add(shade);
-    group.add(chute);
-
-    // Denser woven cotton pocket net (tagged for dynamic drop stretch)
-    const net = new THREE.Mesh(
-      new THREE.CylinderGeometry(p.dropRadius * 0.88, p.dropRadius * 0.52, 0.23, 20, 6, true),
-      netMat,
-    );
-    net.name = `pocket_net_${p.id}`;
-    net.position.copy(physXYToThree(cx, cy, -0.198));
-    group.add(net);
-
-    // Lower catch rail hoop under basket
-    const catchLoop = new THREE.Mesh(
-      new THREE.TorusGeometry(p.dropRadius * 0.52, 0.004, 8, 20),
-      catchRailMat,
-    );
-    catchLoop.rotation.x = Math.PI / 2;
-    catchLoop.position.copy(physXYToThree(cx, cy, -0.312));
-    group.add(catchLoop);
+    chute.position.copy(physXYToThree(cx, cy, THROAT / 2));
+    const binding = new THREE.Mesh(new THREE.TorusGeometry(p.dropRadius * 0.92, 0.0034, 8, 48), catchRailMat);
+    binding.rotation.x = Math.PI / 2;
+    binding.position.copy(physXYToThree(cx, cy, THROAT));
+    const runner = runnerGeometry(p, HW, TABLE.ballRadius);
+    const wires = new THREE.Mesh(runner.metal, steel);
+    wires.name = 'pocket_runner_' + p.id;
+    group.add(chute, binding, wires, new THREE.Mesh(runner.lining, lining));
 
     // Sculpted flush brass plate + open-mouth rolled leather collar
     const hoodGroup = new THREE.Group();
     hoodGroup.name = `pocket_hood_${p.id}`;
-    hoodGroup.position.set(0, 0, 0);
+    const facing = Math.atan2(Math.sign(cy), Math.sign(cx));
+    const seam = new THREE.Mesh(leatherSeam(p.dropRadius + 0.001, facing), thread);
+    seam.position.copy(physXYToThree(cx, cy, woodH - 0.006));
+    const topSeam = new THREE.Mesh(leatherSeam(p.dropRadius + 0.0055, facing), thread);
+    topSeam.position.copy(physXYToThree(cx, cy, woodH + 0.005));
+    hoodGroup.add(seam, topSeam);
 
     if (isMiddle) {
       const sy = cy > 0 ? 1 : -1;
@@ -1192,19 +1255,29 @@ export function buildSnookerTableGroup(): THREE.Group {
   }
 
   // 5. Rounded Championship Wooden Cabinet / Apron & 8 Victorian Lathe-Turned Legs
-  const apronShape = buildRoundedRectShape(HL + frameOuter - 0.002, HW + frameOuter - 0.002, 0.126);
-  const apronGeo = extrudePhysicsShape(apronShape, 0.205, 0.004, 0.004);
-  const apron = new THREE.Mesh(apronGeo, mahoganyMat);
-  apron.position.y = -0.242;
-  apron.castShadow = true;
-  apron.receiveShadow = true;
-  group.add(apron);
-
-  const trimShape = buildRoundedRectShape(HL + frameOuter + 0.004, HW + frameOuter + 0.004, 0.130);
-  const apronTrimGeo = extrudePhysicsShape(trimShape, 0.026, 0.004, 0.004);
-  const apronTrim = new THREE.Mesh(apronTrimGeo, darkWoodMat);
-  apronTrim.position.y = -0.246;
-  group.add(apronTrim);
+  // Recess the frame behind the pocket chutes. Separate rails leave a real
+  // opening at every pocket, including the two corners beside each end rail.
+  const cabinet = new THREE.Mesh(new THREE.BoxGeometry(L - 0.133, 0.198, W - 0.133), darkWoodMat);
+  cabinet.position.y = -0.14;
+  group.add(cabinet);
+  const apronRail = (x: number, y: number, half: number, end: boolean) => {
+    const add = (wide: number, height: number, base: number, mat: THREE.Material) => {
+      const profile = buildRoundedRectShape(half, wide, 0.019);
+      const piece = new THREE.Mesh(extrudePhysicsShape(profile, height, 0.003, 0.003), mat);
+      piece.position.copy(physXYToThree(x, y, base));
+      if (end) piece.rotation.y = Math.PI / 2;
+      piece.castShadow = height > 0.1;
+      piece.receiveShadow = true;
+      group.add(piece);
+    };
+    add(0.097, 0.2, -0.226, mahoganyMat);
+    add(0.102, 0.024, -0.247, darkWoodMat);
+    add(0.1, 0.002, -0.209, catchRailMat);
+  };
+  for (const sign of [-1, 1]) {
+    for (const x of [-1, 1]) apronRail(x * (HL / 2 + 0.012), sign * (HW + 0.047), HL / 2 - 0.07, false);
+    apronRail(sign * (HL + 0.047), 0, HW - 0.058, true);
+  }
 
   // 0.786 m plus the 39 mm rail puts the pool rail top at 825 mm.
   const floorY = isEight ? -0.786 : -0.87;

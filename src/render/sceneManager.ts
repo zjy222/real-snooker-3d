@@ -1,5 +1,5 @@
 import { loadCameraSettings, type CameraSettings } from './cameraSettings';
-import { CueSightline } from './cueSightline';
+import { CueSightline, shaftPitch } from './cueSightline';
 import {Venue} from './venue';
 import { stamp } from '../identity';
 import { numberTexture } from '../eight/textures';
@@ -19,14 +19,15 @@ import {
 } from './tableProfile';
 import type {
   BallState,
-  IPhysicsEngine,
   PhysicsEvent,
   ShotSimulationResult,
   SimulationFrame,
   Vec2,
   Vec3,
 } from '../core/types';
-import { AdvancedPhysicsEngine, defaultPhysicsEngine } from '../physics';
+import { Solver } from '../simulation/solver';
+import { ClothPile } from './clothPile';
+import type { Pace } from '../physics/cloth';
 import {
   SnookerCameraDirector,
   type PlayerCameraView,
@@ -75,6 +76,7 @@ export class SnookerSceneManager {
   private ballShadows = new Map<string, THREE.Mesh>();
   private pocketVisuals = new Map<string, PocketVisualRef>();
   private pocketAnimator = new PocketDropAnimator();
+  private readonly pile: ClothPile;
   private lightCanopy: THREE.Object3D | null = null;
   private composer: EffectComposer;
   private bloomPass: UnrealBloomPass;
@@ -130,13 +132,13 @@ export class SnookerSceneManager {
     this.surround.visible = settings.background !== 'plain';
     this.trim.visible = settings.background === 'full';
   }
-  private previewEngine: IPhysicsEngine = new AdvancedPhysicsEngine({
-    ...defaultPhysicsEngine.config,
-    maxSimTime: 2.35,
-    recordInterval: 1 / 90,
-  }, TABLE);
+  private readonly preview = new Solver();
+  private previewBoard = '';
+  private previewGeneration = 0;
+  private shadowPose = '';
+  private quality = -1;
+  pace: Pace = 'standard';
   private lastPreviewKey = '';
-  private lastPreviewMs = 0;
   private tmpAxis = new THREE.Vector3();
   private tmpQuat = new THREE.Quaternion();
   private tmpPos: Vec3 = { x: 0, y: 0, z: 0 };
@@ -155,6 +157,8 @@ export class SnookerSceneManager {
     this.renderer.setSize(w, h);
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
     this.renderer.shadowMap.enabled = true;
+    this.renderer.shadowMap.autoUpdate = false;
+    this.renderer.shadowMap.needsUpdate = true;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 0.90;
@@ -165,6 +169,7 @@ export class SnookerSceneManager {
 
     this.setupLighting();
     const tableGroup = buildSnookerTableGroup();
+    this.pile = new ClothPile(tableGroup.getObjectByName('playing_surface') as THREE.Mesh<THREE.BufferGeometry, THREE.MeshPhysicalMaterial>);
     this.lightCanopy = tableGroup.getObjectByName('overhead_light_canopy') ?? null;
     this.scene.add(tableGroup);
     this.surround = tableGroup.getObjectByName('arena_surround')!;
@@ -175,10 +180,8 @@ export class SnookerSceneManager {
 
     for (const p of TABLE.pockets) {
       const hood = tableGroup.getObjectByName(`pocket_hood_${p.id}`);
-      const net = tableGroup.getObjectByName(`pocket_net_${p.id}`);
       this.pocketVisuals.set(p.id, {
         hood: hood ?? undefined,
-        net: net ?? undefined,
         baseHoodPos: hood ? hood.position.clone() : new THREE.Vector3(),
       });
     }
@@ -303,7 +306,7 @@ export class SnookerSceneManager {
   }
 
   private setupLighting(): void {
-    const hemi = new THREE.HemisphereLight(0xdce6f5, 0x060b08, 0.14);
+    const hemi = new THREE.HemisphereLight(0xdce6f5, 0x947767, 0.21);
     this.scene.add(hemi);
 
     // Three warm overhead arena spotlights with soft shadows across the full 12ft table
@@ -339,8 +342,8 @@ export class SnookerSceneManager {
     // Procedural English Ash woodgrain + 4-point Ebony & Maple splice texture
     const cueTex = this.createSnookerCueTexture();
 
-    // 1. Layered blue-chalked Elk Master leather tip + curved dome cap (9.5 mm diameter = 0.00475 m radius)
-    const tipMat = new THREE.MeshStandardMaterial({ color: 0x266c9c, roughness: 0.92 });
+    // 1. Burnished leather tip + curved dome cap (9.5 mm diameter = 0.00475 m radius)
+    const tipMat = new THREE.MeshStandardMaterial({ color: 0x493a34, roughness: 0.58 });
     const tip = new THREE.Mesh(new THREE.CylinderGeometry(0.00455, 0.00475, 0.005, 18), tipMat);
     tip.rotation.z = -Math.PI / 2;
     tip.position.x = -0.0028;
@@ -348,7 +351,7 @@ export class SnookerSceneManager {
 
     const tipDome = new THREE.Mesh(
       new THREE.SphereGeometry(0.00455, 16, 10, 0, Math.PI * 2, 0, Math.PI * 0.5),
-      tipMat,
+      new THREE.MeshStandardMaterial({ color: 0x4381a6, roughness: 0.96 }),
     );
     tipDome.rotation.z = -Math.PI / 2;
     tipDome.scale.set(1, 0.45, 1);
@@ -442,13 +445,24 @@ export class SnookerSceneManager {
     sCtx.fillStyle = sGrad;
     sCtx.fillRect(0, 0, 512, 1024);
 
-    sCtx.strokeStyle = 'rgba(116, 72, 30, 0.16)';
-    sCtx.lineWidth = 2.0;
-    for (let i = 0; i < 64; i++) {
-      const y = i * 18;
+    // Long pores follow the shaft, broken up by irregular V-shaped growth rings.
+    for (let i = 0; i < 157; i++) {
+      const x = (i * 107.1) % 512, y = (i * 61.2) % 1250 - 210;
+      sCtx.strokeStyle = i % 4 ? 'rgba(110,64,26,0.085)' : 'rgba(255,244,207,0.18)';
+      sCtx.lineWidth = 0.8 + i % 3;
       sCtx.beginPath();
-      sCtx.moveTo(0, y + 32);
-      sCtx.quadraticCurveTo(256, y - 34, 512, y + 32);
+      sCtx.moveTo(x, y);
+      sCtx.quadraticCurveTo(x + 4 * Math.sin(i), y + 96, x + 7, y + 160 + 98 * Math.cos(i));
+      sCtx.stroke();
+    }
+    for (let i = 0; i < 14; i++) {
+      const y = 83 * i + 16 * Math.sin(i), x = 250 + 12 * Math.cos(i);
+      sCtx.strokeStyle = 'rgba(116, 72, 30, 0.14)';
+      sCtx.lineWidth = 2.3;
+      sCtx.beginPath();
+      sCtx.moveTo(0, y + 122);
+      sCtx.bezierCurveTo(x - 44, y + 88, x - 60, y, x, y);
+      sCtx.bezierCurveTo(x + 64, y, x + 47, y + 88, 512, y + 122);
       sCtx.stroke();
     }
 
@@ -561,15 +575,44 @@ export class SnookerSceneManager {
       return;
     }
     line.visible = true;
-    line.geometry.dispose();
-    line.geometry = new THREE.BufferGeometry().setFromPoints(pts);
+    const geometry = line.geometry;
+    let positions = geometry.getAttribute('position');
+    if (positions.count < pts.length) {
+      geometry.dispose();
+      positions = new THREE.BufferAttribute(new Float32Array(3 * THREE.MathUtils.ceilPowerOfTwo(pts.length)), 3)
+        .setUsage(THREE.DynamicDrawUsage);
+      geometry.setAttribute('position', positions);
+    }
+    pts.forEach((p, i) => positions.setXYZ(i, p.x, p.y, p.z));
+    positions.needsUpdate = true;
+    geometry.setDrawRange(0, pts.length);
+    line.frustumCulled = false;
   }
 
-  triggerPocketDrop(ev: PhysicsEvent, entryVel: Vec3, entryOmega: Vec3): void {
+  triggerPocketVisualForEvent(ev: PhysicsEvent, res: ShotSimulationResult): void {
+    let preVel: Vec3 = { x: 0, y: 0, z: 0 };
+    let preOmega: Vec3 = { x: 0, y: 0, z: 0 };
+    for (let i = res.frames.length - 1; i >= 0; i--) {
+      const f = res.frames[i];
+      if (f.time >= ev.time) continue;
+      const snap = f.balls.find((b) => b.id === ev.ballId && b.status === 'on_table');
+      if (snap) {
+        preVel = { ...snap.vel };
+        preOmega = { ...snap.omega };
+        break;
+      }
+    }
+    if (Math.hypot(preVel.x, preVel.y) < 1e-4) {
+      const initBall = res.initialBalls.find((b) => b.id === ev.ballId);
+      if (initBall && Math.hypot(initBall.vel.x, initBall.vel.y) > 1e-4) {
+        preVel = { ...initBall.vel };
+        preOmega = { ...initBall.omega };
+      }
+    }
     if (!ev.pocketId) return;
     const pocket = TABLE.pockets.find((p) => p.id === ev.pocketId);
     if (!pocket) return;
-    this.pocketAnimator.startDrop(ev.ballId, pocket, ev.position, entryVel, entryOmega);
+    this.pocketAnimator.startDrop(ev.ballId, pocket, ev.position, preVel, preOmega);
   }
 
   private setPointerRay(clientX: number, clientY: number): boolean {
@@ -692,6 +735,7 @@ export class SnookerSceneManager {
   }
 
   clearPocketAnimations(): void {
+    this.pile.reset(true);
     this.pocketAnimator.clear(this.ballMeshes, this.ballShadows);
   }
 
@@ -699,6 +743,7 @@ export class SnookerSceneManager {
   private readonly shadowMap = createBallContactShadowTexture();
 
   syncBallsInitial(balls: readonly BallState[]): void {
+    this.renderer.shadowMap.needsUpdate = true;
     this.clearPocketAnimations();
 
     // Clear existing ball meshes & contact shadows
@@ -716,7 +761,7 @@ export class SnookerSceneManager {
     this.ballShadows.clear();
 
     const sphereGeo = new THREE.SphereGeometry(BALL_RADIUS, 48, 36);
-    const shadowGeo = new THREE.PlaneGeometry(BALL_RADIUS * 2.18, BALL_RADIUS * 2.18);
+    const shadowGeo = new THREE.PlaneGeometry(BALL_RADIUS * 2.34, BALL_RADIUS * 2.34);
     const shadowTex = this.shadowMap;
     const { cueMap, colorMaps, roughnessMap } = this.ballMaps;
 
@@ -725,13 +770,13 @@ export class SnookerSceneManager {
         color: 0xffffff,
         map: b.color === 'cue' ? cueMap : isEight ? numberTexture(numberOf(b)) : colorMaps[b.color],
         roughnessMap: b.color === 'cue' && !isEight ? null : roughnessMap,
-        ior: 1.60,
-        roughness: 0.085,
+        ior: 1.54,
+        roughness: b.color === 'cue' && !isEight ? 0.18 : 0.22,
         metalness: 0.0,
-        clearcoat: 1.0,
-        clearcoatRoughness: 0.014,
-        reflectivity: 1.0,
-        envMapIntensity: 1.55,
+        clearcoat: 0.64,
+        clearcoatRoughness: 0.115,
+        reflectivity: 0.58,
+        envMapIntensity: 1.26,
         sheen: 0.03,
       });
       const mesh = new THREE.Mesh(sphereGeo, mat);
@@ -761,9 +806,11 @@ export class SnookerSceneManager {
       this.scene.add(shadowMesh);
       this.ballShadows.set(b.id, shadowMesh);
     });
+    this.pocketAnimator.restore(balls, this.ballMeshes, this.pocketVisuals);
   }
 
   private updateShadowForHeight(shadow: THREE.Mesh, pos: Vec3): void {
+    this.renderer.shadowMap.needsUpdate = true;
     const lift = Math.max(0, pos.z - BALL_RADIUS);
     shadow.position.set(pos.x, 0.0008, -pos.y);
     shadow.scale.setScalar(1 + Math.min(0.6, lift * 8));
@@ -823,6 +870,7 @@ export class SnookerSceneManager {
       }
 
       physToThree(this.tmpPos, mesh.position);
+      if (this.quality >= 1 && simDt > 0) this.pile.contact(snap0.id, this.tmpPos);
       if (shadow) {
         this.updateShadowForHeight(shadow, this.tmpPos);
       }
@@ -840,8 +888,15 @@ export class SnookerSceneManager {
   }
 
   applyBallStates(balls: readonly BallState[]): void {
+    this.renderer.shadowMap.needsUpdate = true;
+    this.pile.reset();
+    this.pocketAnimator.restore(balls, this.ballMeshes, this.pocketVisuals);
     for (const b of balls) {
-      if (this.pocketAnimator.isAnimating(b.id)) continue;
+      if (this.pocketAnimator.isAnimating(b.id)) {
+        const shadow = this.ballShadows.get(b.id);
+        if (shadow) shadow.visible = false;
+        continue;
+      }
       if (b.id === 'cue' && this.cueDropAnim.active) continue;
       const mesh = this.ballMeshes.get(b.id);
       const shadow = this.ballShadows.get(b.id);
@@ -887,26 +942,18 @@ export class SnookerSceneManager {
     const cDepth = Math.sqrt(
       Math.max(0, BALL_RADIUS * BALL_RADIUS - aim.tipOffsetX ** 2 - aim.tipOffsetY ** 2),
     );
-    const totalBack = cDepth + 0.008 + aim.cuePullback;
-    const cosE = Math.cos(aim.elevation);
-    const sinE = Math.sin(aim.elevation);
-
-    const tipX =
-      cueBall.pos.x -
-      ux * cosE * totalBack +
-      ux * sinE * aim.tipOffsetY +
-      rx * (aim.tipOffsetX + aim.cueLateralOffset);
-    const tipY =
-      cueBall.pos.y -
-      uy * cosE * totalBack +
-      uy * sinE * aim.tipOffsetY +
-      ry * (aim.tipOffsetX + aim.cueLateralOffset);
-    const tipZ = cueBall.pos.z + cosE * aim.tipOffsetY + sinE * totalBack;
-
-    physToThree({ x: tipX, y: tipY, z: tipZ }, this.cueStick.position);
-
-    // Orient cue local +X along shot direction (ux*cosE, -sinE, -uy*cosE in Three coords)
-    const dirThree = new THREE.Vector3(ux * cosE, -sinE, -uy * cosE).normalize();
+    const cosE = Math.cos(aim.elevation), sinE = Math.sin(aim.elevation);
+    const back = cosE * cDepth - sinE * aim.tipOffsetY;
+    const side = aim.tipOffsetX + aim.cueLateralOffset;
+    const contact = {
+      x: cueBall.pos.x - ux * back + rx * side,
+      y: cueBall.pos.y - uy * back + ry * side,
+      z: cueBall.pos.z + cosE * aim.tipOffsetY + sinE * cDepth,
+    };
+    const pitch = shaftPitch(TABLE, contact, ux, uy, aim.elevation);
+    const dirThree = new THREE.Vector3(ux * Math.cos(pitch), -Math.sin(pitch), -uy * Math.cos(pitch));
+    physToThree(contact, this.cueStick.position);
+    this.cueStick.position.addScaledVector(dirThree, -(0.008 + aim.cuePullback));
     const xAxis = new THREE.Vector3(1, 0, 0);
     this.cueStick.quaternion.setFromUnitVectors(xAxis, dirThree);
 
@@ -932,140 +979,35 @@ export class SnookerSceneManager {
       return;
     }
 
-    // Novice mode: Real physics preview showing Squirt, Swerve, CIT/SIT, Topspin Follow, Stun, Backspin Draw, and Cushion Side Rebound!
-    const previewSpeed = aim.previewCueSpeed ?? 1.55;
-    const previewKey = `${cueBall.pos.x.toFixed(4)}|${cueBall.pos.y.toFixed(4)}|${aim.aimAngle.toFixed(8)}|${aim.elevation.toFixed(3)}|${aim.tipOffsetX.toFixed(5)}|${aim.tipOffsetY.toFixed(5)}|${previewSpeed.toFixed(2)}|${balls.filter((b) => b.status === 'on_table').length}`;
-    const nowMs = performance.now();
-    if (previewKey !== this.lastPreviewKey && nowMs - this.lastPreviewMs >= 7) {
-      this.lastPreviewKey = previewKey;
-      this.lastPreviewMs = nowMs;
-      this.updatePhysicsAimPreview(cueBall, balls, aim, previewSpeed);
+    // Board changes invalidate in-flight previews. During a continuous turn
+    // keep displaying the latest completed path while the next one is solved.
+    const speed = aim.previewCueSpeed ?? 1.55;
+    const board = this.pace + balls.filter(b => b.status === 'on_table')
+      .map(b => [b.id, b.pos.x, b.pos.y].join(',')).join('|');
+    if (board !== this.previewBoard) {
+      this.previewBoard = board;
+      this.previewGeneration++;
+      this.lastPreviewKey = '';
+      this.aimMainLine.visible = this.objectLine.visible = this.tangentLine.visible = this.ghostBallMesh.visible = false;
     }
-  }
-
-  /**
-   * Computes a fast, spin-faithful trajectory preview directly from the physics engine:
-   * - White curve: cue ball incoming trajectory (shows real squirt + swerve!)
-   * - Ghost ball: exact impact contact point
-   * - Green line: object ball outgoing direction (shows real CIT/SIT throw!)
-   * - Gold curve: cue ball post-impact path (shows Follow / Stun / Draw / Running & Check Side off cushions!)
-   */
-  private updatePhysicsAimPreview(
-    cueBall: BallState,
-    balls: readonly BallState[],
-    aim: AimVisualState,
-    previewSpeed: number,
-  ): void {
-    const previewRes = this.previewEngine.simulateShot(balls, {
-      aimAngle: aim.aimAngle,
-      elevation: aim.elevation,
-      tipOffsetX: aim.tipOffsetX,
-      tipOffsetY: aim.tipOffsetY,
-      cueSpeed: previewSpeed,
-      cueMass: DEFAULT_CUE_MASS,
-      chalkLevel: 1.0,
-      lateralErrorRad: 0,
+    const key = [aim.aimAngle, aim.elevation, aim.tipOffsetX, aim.tipOffsetY, speed].join(',');
+    if (key === this.lastPreviewKey) return;
+    this.lastPreviewKey = key;
+    const generation = this.previewGeneration;
+    this.preview.submit('aim', {
+      eight: isEight, pace: this.pace, balls,
+      shot: { aimAngle: aim.aimAngle, elevation: aim.elevation, tipOffsetX: aim.tipOffsetX,
+        tipOffsetY: aim.tipOffsetY, cueSpeed: speed, cueMass: DEFAULT_CUE_MASS, chalkLevel: 1, lateralErrorRad: 0 },
+    }, path => {
+      if (generation !== this.previewGeneration || this.getAimAidLevel() !== 'novice') return;
+      const convert = (p: Vec3) => physXYToThree(p.x, p.y, p.z);
+      this.setPolylinePoints(this.aimMainLine, path.incoming.map(convert));
+      this.setPolylinePoints(this.objectLine, path.object.map(convert));
+      this.setPolylinePoints(this.tangentLine, path.outgoing.map(convert));
+      const ghost = path.incoming.at(-1);
+      this.ghostBallMesh.visible = !!ghost && !!path.event && path.event.type !== 'ball_pocket';
+      if (ghost) this.ghostBallMesh.position.copy(convert(ghost));
     });
-
-    // Find first meaningful cue ball event (ball_ball, ball_cushion, ball_jaw, or ball_pocket)
-    const firstEv = previewRes.events.find(
-      (e) =>
-        (e.type === 'ball_ball' && (e.ballId === 'cue' || e.otherBallId === 'cue')) ||
-        ((e.type === 'ball_cushion' || e.type === 'ball_jaw' || e.type === 'ball_pocket') &&
-          e.ballId === 'cue'),
-    );
-
-    const hitTime = firstEv ? firstEv.time : previewRes.duration;
-    const hitBallId =
-      firstEv?.type === 'ball_ball'
-        ? firstEv.ballId === 'cue'
-          ? firstEv.otherBallId ?? null
-          : firstEv.ballId
-        : null;
-
-    const prePts: THREE.Vector3[] = [];
-    const postCuePts: THREE.Vector3[] = [];
-    const objPts: THREE.Vector3[] = [];
-
-    let ghostPos: THREE.Vector3 | null = null;
-    let postCueDist = 0;
-    let lastPostCue: THREE.Vector3 | null = null;
-    let objDist = 0;
-    let lastObj: THREE.Vector3 | null = null;
-
-    for (const f of previewRes.frames) {
-      const cb = f.balls.find((b) => b.id === 'cue');
-      if (cb && cb.status === 'on_table') {
-        const pt = physXYToThree(cb.pos.x, cb.pos.y, BALL_RADIUS);
-        if (f.time <= hitTime + 1e-4) {
-          prePts.push(pt);
-          ghostPos = pt;
-        } else if (postCueDist < 0.62) {
-          if (postCuePts.length === 0 && ghostPos) {
-            postCuePts.push(ghostPos.clone());
-            lastPostCue = ghostPos;
-          }
-          if (lastPostCue) {
-            postCueDist += pt.distanceTo(lastPostCue);
-          }
-          postCuePts.push(pt);
-          lastPostCue = pt;
-        }
-      }
-
-      if (hitBallId && f.time >= hitTime - 1e-4 && objDist < 0.72) {
-        const ob = f.balls.find((b) => b.id === hitBallId);
-        if (ob && ob.status === 'on_table') {
-          const opt = physXYToThree(ob.pos.x, ob.pos.y, BALL_RADIUS);
-          if (lastObj) {
-            objDist += opt.distanceTo(lastObj);
-          }
-          objPts.push(opt);
-          lastObj = opt;
-        }
-      }
-    }
-
-    // The collision event is the centre-to-centre midpoint at impact.
-    // Use it instead of snapping the ghost to the last recorded frame.
-    const target = hitBallId && balls.find(b => b.id === hitBallId);
-    if (target && firstEv) {
-      const { x, y } = firstEv.position;
-      ghostPos = physXYToThree(2 * x - target.pos.x, 2 * y - target.pos.y, BALL_RADIUS);
-      prePts.push(ghostPos);
-      if (postCuePts.length) postCuePts[0] = ghostPos;
-      objPts.unshift(physXYToThree(target.pos.x, target.pos.y, BALL_RADIUS));
-    }
-
-    if (prePts.length < 2) {
-      const ux = Math.cos(aim.aimAngle);
-      const uy = Math.sin(aim.aimAngle);
-      let maxStep = 0.5;
-      if (Math.abs(ux) > 1e-4) {
-        const edgeX = ux > 0 ? TABLE.halfLength : -TABLE.halfLength;
-        maxStep = Math.min(maxStep, Math.max(0.02, (edgeX - cueBall.pos.x) / ux));
-      }
-      if (Math.abs(uy) > 1e-4) {
-        const edgeY = uy > 0 ? TABLE.halfWidth : -TABLE.halfWidth;
-        maxStep = Math.min(maxStep, Math.max(0.02, (edgeY - cueBall.pos.y) / uy));
-      }
-      prePts.push(
-        physXYToThree(cueBall.pos.x, cueBall.pos.y, BALL_RADIUS),
-        physXYToThree(cueBall.pos.x + ux * maxStep, cueBall.pos.y + uy * maxStep, BALL_RADIUS),
-      );
-    }
-
-    this.setPolylinePoints(this.aimMainLine, prePts);
-
-    if (ghostPos && firstEv && firstEv.type !== 'ball_pocket') {
-      this.ghostBallMesh.visible = true;
-      this.ghostBallMesh.position.copy(ghostPos);
-    } else {
-      this.ghostBallMesh.visible = false;
-    }
-
-    this.setPolylinePoints(this.objectLine, objPts);
-    this.setPolylinePoints(this.tangentLine, postCuePts);
   }
 
   private raycastFirstBallOrCushion(
@@ -1205,6 +1147,8 @@ export class SnookerSceneManager {
 
   setOnlineMatch(online: boolean): void {
     this.onlineMatch = online;
+    this.previewGeneration++;
+    this.previewBoard = '';
     this.aimGroup.visible = false;
     this.lastPreviewKey = '';
     this.renderShotTrace(null);
@@ -1213,6 +1157,8 @@ export class SnookerSceneManager {
   setAimAidLevel(level: AimAidLevel): void {
     if (this.onlineMatch) return;
     this.aimAidLevel = level;
+    this.previewGeneration++;
+    this.previewBoard = '';
   }
 
   getAimAidLevel(): AimAidLevel {
@@ -1291,6 +1237,24 @@ export class SnookerSceneManager {
     }
   }
 
+  setQuality(level: number) {
+    if (level === this.quality) return;
+    this.quality = level;
+    const ratio = Math.min(window.devicePixelRatio, [1, 1.25, 1.65, 2][level]);
+    const samples = [0, 0, 2, 4][level];
+    for (const target of [this.composer.renderTarget1, this.composer.renderTarget2]) {
+      if (target.samples !== samples) {
+        target.samples = samples;
+        target.dispose();
+      }
+    }
+    this.renderer.setPixelRatio(ratio);
+    this.composer.setPixelRatio(ratio);
+    this.bloomPass.enabled = level >= 2;
+    this.renderer.shadowMap.enabled = level > 0;
+    this.renderer.shadowMap.needsUpdate = true;
+  }
+
   resize(width: number, height: number): void {
     const safeH = Math.max(1, height);
     this.camera.aspect = width / safeH;
@@ -1307,6 +1271,15 @@ export class SnookerSceneManager {
   }
 
   render(): void {
+    this.pile.update(performance.now());
+    // Lighting is fixed in world space. Camera-only changes reuse the shadow atlas.
+    const pose = this.cueStick.visible
+      ? [...this.cueStick.position.toArray(), ...this.cueStick.quaternion.toArray()].join('/')
+      : 'hidden';
+    if (pose !== this.shadowPose || this.hasActivePocketAnimations()) {
+      this.shadowPose = pose;
+      this.renderer.shadowMap.needsUpdate = true;
+    }
     this.composer.render();
   }
 }

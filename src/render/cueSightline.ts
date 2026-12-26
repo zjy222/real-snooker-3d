@@ -7,8 +7,22 @@ import {
   type Object3D,
   type PerspectiveCamera,
 } from 'three';
-import type { BallState, Vec3 } from '../core/types';
+import type { BallState, TableGeometry, Vec3 } from '../core/types';
 import { physToThree } from './coord';
+
+/** The rendered brass and tapered shaft stand higher than the collision
+ * nose. Pivot the visible shaft around its fixed contact point, leaving
+ * the stroke controller, simulation and on-screen elevation unchanged. */
+export function shaftPitch(table: TableGeometry, contact: Vec3, ux: number, uy: number, pitch: number) {
+  const span = (p: number, direction: number, half: number) =>
+    Math.abs(direction) < 1e-6 ? Infinity : (half + Math.sign(direction) * p) / Math.abs(direction);
+  const distance = Math.min(span(contact.x, ux, table.halfLength), span(contact.y, uy, table.halfWidth));
+  if (distance > 1.5 || pitch > 0.5) return pitch;
+  const radius = Math.min(0.015, 0.0055 + 0.0066 * Math.max(0, distance));
+  const required = Math.atan2(0.050 + radius - contact.z, Math.max(0.065, distance));
+  const blend = Math.min(1, (1.5 - distance) / 0.08);
+  return pitch + blend * Math.max(0, Math.min(0.095, required - pitch));
+}
 
 export type CueSection = Mesh<CylinderGeometry, Material>;
 

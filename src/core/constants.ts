@@ -210,7 +210,7 @@ export const DEFAULT_PHYSICS_CONFIG: PhysicsConfig = {
   muSlide: 0.20,
   muRoll: 0.0165,
   spinDecayZ: 10.0,
-  napBias: 0.0014,
+  napBias: 0.0013,
   eBallBall: 0.955,
   muBallBall: 0.042,
   eCushion: 0.62,

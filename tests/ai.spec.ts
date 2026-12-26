@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { defaultSnookerAI, shouldAIConcede, TacticalSnookerAI } from '../src/ai';
+import { fullyCovered } from '../src/ai/tacticalAI';
 import type { AIAction, AIDifficulty } from '../src/ai/types';
 import { computeCueClearance } from '../src/controls/cueClearance';
 import { BALL_DIAMETER, BALL_POINTS, BALL_RADIUS, BAULK_LINE_X, DEFAULT_CUE_MASS } from '../src/core/constants';
@@ -33,7 +34,8 @@ function position(balls: BallState[], overrides: Partial<SnookerMatchState> = {}
 
 describe('AI concession decisions', () => {
   const balls = [makeBall('cue', 0, 0), makeBall('pink', 0.9, 0), makeBall('black', 1.4, 0)];
-  const state = position([...balls, makeBall('blue', 0.4, 0.3)], { targetMode: 'clearance', scores: [68, 30] });
+  const bluePinkBlack = position([...balls, makeBall('blue', 0.4, 0.3)], { targetMode: 'clearance', scores: [78, 50] });
+  const state = position([...bluePinkBlack.balls, makeBall('brown', -0.3, 0.4)], { targetMode: 'clearance', scores: [72, 30] });
   const pinkBlack = position(balls, { targetMode: 'clearance', scores: [73, 50] });
   const lastBlack = position([balls[0], { ...balls[1], status: 'potted' }, balls[2]], {
     targetMode: 'clearance', scores: [58, 50],
@@ -85,6 +87,64 @@ describe('AI concession decisions', () => {
     expect(shouldAIConcede({ ...free, scores: [84, 50] })).toBe(true);
   });
 
+  it('distinguishes joint cover from two blocked edges with a playable gap', () => {
+    const layout = (offset: number) => [
+      makeBall('cue', 0, 0), makeBall('blue', 1, 0),
+      makeBall('pink', 0.5, offset), makeBall('black', 0.5, -offset),
+    ];
+    const closed = layout(0.044);
+    expect(fullyCovered(closed, 'blue', BALL_DIAMETER)).toBe(true);
+    for (const color of ['pink', 'black']) {
+      expect(fullyCovered(closed.filter(b => b.color !== color), 'blue', BALL_DIAMETER)).toBe(false);
+    }
+    const open = layout(0.062);
+    expect(isSnookeredOnAllTargets(open, ['blue'])).toBe(true);
+    expect(fullyCovered(open, 'blue', BALL_DIAMETER)).toBe(false);
+    expect(fullyCovered([...open, makeBall('black', 1.2, 0)], 'blue', BALL_DIAMETER)).toBe(false);
+  });
+
+  it('counts the minimum fouls needed on blue and respects the configured ceiling', () => {
+    const behind = (gap: number): SnookerMatchState => ({ ...bluePinkBlack, scores: [50 + gap, 50] });
+    const ordinaryCover = (difficult: boolean) => !difficult;
+    expect(bluePinkBlack.remainingPointsOnTable).toBe(18);
+    expect(shouldAIConcede(behind(25))).toBe(false);
+    expect(shouldAIConcede(behind(26))).toBe(true);
+    expect(shouldAIConcede(behind(32), 20, ordinaryCover)).toBe(false);
+    expect(shouldAIConcede(behind(33), 20, ordinaryCover)).toBe(true);
+    expect(shouldAIConcede(behind(33), 20, () => true)).toBe(false);
+    expect(shouldAIConcede(behind(34), 16, () => true)).toBe(true);
+    expect(shouldAIConcede(behind(38), 20, () => true)).toBe(true);
+    expect(shouldAIConcede(behind(39), 24, () => true)).toBe(false);
+    expect(shouldAIConcede(behind(40), 24, () => true)).toBe(true);
+    expect(shouldAIConcede(behind(40), 0)).toBe(false);
+    expect(shouldAIConcede({ ...behind(40), activePlayer: 0 })).toBe(false);
+    expect(shouldAIConcede({ ...behind(40), tour: startTour(0, 1).tour })).toBe(false);
+    expect(shouldAIConcede(pending(behind(40), true))).toBe(false);
+    const free = { ...behind(30), freeBallAvailable: true };
+    expect(shouldAIConcede(free)).toBe(false);
+    expect(shouldAIConcede(declareFreeBall(free, 'pink'))).toBe(false);
+  });
+
+  it('keeps chasing a third foul on blue only if the planned snooker denies an easy escape', () => {
+    const layout = (x: number, y: number, gap: number) => position([
+      makeBall('cue', -0.8, 0), makeBall('blue', 0, 0), makeBall('pink', x, y), makeBall('black', 1.4, 0.3),
+    ], { targetMode: 'clearance', scores: [50 + gap, 50] });
+    const check = (s: SnookerMatchState, concede: boolean) => {
+      const action = ai.chooseShot(s, physics, 'club', 17);
+      expect(shouldAIConcede(s, 20, hard => !!action.plannedFullSnooker && (!hard || !!action.plannedDifficultEscape))).toBe(concede);
+      if (!concede) {
+        const { evaluation } = play(s, action);
+        expect(evaluation.foul).toBeUndefined();
+        expect(evaluation.nextState.activePlayer).toBe(0);
+        expect(fullyCovered(evaluation.nextState.balls, 'blue', BALL_DIAMETER)).toBe(true);
+      }
+    };
+    check(bluePinkBlack, true);
+    check(layout(-0.7, -0.2, 28), false);
+    check(layout(-0.7, -0.2, 34), true);
+    check(layout(-0.5, 0.6, 34), false);
+  });
+
   it('respects the switch, player turn, pending decisions and excluded formats', () => {
     expect(shouldAIConcede(lastBlack, 0)).toBe(false);
     expect(shouldAIConcede({ ...lastBlack, activePlayer: 0 })).toBe(false);
@@ -121,14 +181,14 @@ describe('AI concession decisions', () => {
   });
 
   it('uses the deficit after a full clearance and preserves scores on concession', () => {
-    expect(state.remainingPointsOnTable).toBe(18);
-    expect(shouldAIConcede({ ...state, scores: [67, 30] })).toBe(false);
+    expect(state.remainingPointsOnTable).toBe(22);
+    expect(shouldAIConcede({ ...state, scores: [71, 30] })).toBe(false);
     expect(shouldAIConcede(state)).toBe(true);
     expect(shouldAIConcede(state, 24)).toBe(false);
     expect(shouldAIConcede(state, 0)).toBe(false);
-    expect(shouldAIConcede({ ...state, scores: [64, 30] }, 16)).toBe(true);
+    expect(shouldAIConcede({ ...state, scores: [68, 30] }, 16)).toBe(true);
     expect(concedeFrame(state, 1)).toMatchObject({
-      phase: 'frame_over', winner: 0, scores: [68, 30], endReason: 'concession',
+      phase: 'frame_over', winner: 0, scores: [72, 30], endReason: 'concession',
     });
   });
 
@@ -144,7 +204,7 @@ describe('AI concession decisions', () => {
   it('includes a free ball and the ensuing colour when reds remain', () => {
     const free = { ...state, freeBallAvailable: true };
     expect(shouldAIConcede(free)).toBe(false);
-    expect(shouldAIConcede({ ...free, scores: [73, 30] })).toBe(true);
+    expect(shouldAIConcede({ ...free, scores: [76, 30] })).toBe(true);
     const red = position([...balls, makeBall('red', 1.1, 0.4)], { freeBallAvailable: true, scores: [78, 30] });
     expect(shouldAIConcede(red)).toBe(false);
     expect(shouldAIConcede({ ...declareFreeBall(red, 'pink'), scores: [79, 30] })).toBe(true);

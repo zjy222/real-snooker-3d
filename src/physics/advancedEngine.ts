@@ -427,7 +427,20 @@ function circleEntry(body: Body, center: Vec2, radius: number, end: number, capt
 
 function pocketEntry(body: Body, pocket: PocketDefinition, table: TableGeometry, end: number): number {
   const captureHeight = table.ballRadius + 0.004;
-  const dt = circleEntry(body, pocket.dropCenter, pocket.dropRadius, end, true);
+  // Fast glancing balls need enough unsupported travel for the centre to
+  // descend. Leave a narrow playable lip before committing the pot. Head-on
+  // entries and dying rolls retain their original time of impact.
+  let capture = pocket.dropRadius;
+  if (table === SNOOKER_TABLE || table === POOL_TABLE) {
+    const { pos, vel } = body.ball;
+    const dx = pos.x - pocket.dropCenter.x, dy = pos.y - pocket.dropCenter.y;
+    if (pocket.dropCenter.x + capture < body.minX || pocket.dropCenter.x - capture > body.maxX ||
+        pocket.dropCenter.y + capture < body.minY || pocket.dropCenter.y - capture > body.maxY) return Infinity;
+    const across = Math.abs(dx * vel.y - dy * vel.x) / capture;
+    const pace = Math.max(0, across - 0.55);
+    capture -= LIP_WIDTH * pace * pace / (pace * pace + 2.25);
+  }
+  const dt = circleEntry(body, pocket.dropCenter, capture, end, true);
   if (dt === Infinity || heightAt(body, dt) <= captureHeight) return dt;
   if (body.minZ > captureHeight) return Infinity;
 
@@ -437,7 +450,7 @@ function pocketEntry(body: Body, pocket: PocketDefinition, table: TableGeometry,
     if (crossing < dt || crossing > end || vel.z + body.az * crossing >= 0) continue;
     const x = sphereValue(pos.x - pocket.dropCenter.x, vel.x, body.ax, crossing);
     const y = sphereValue(pos.y - pocket.dropCenter.y, vel.y, body.ay, crossing);
-    if (x * x + y * y <= pocket.dropRadius * pocket.dropRadius) return crossing;
+    if (x * x + y * y <= capture * capture) return crossing;
   }
   return Infinity;
 }
@@ -1165,7 +1178,8 @@ export class AdvancedPhysicsEngine implements IPhysicsEngine {
   constructor(config: Partial<PhysicsConfig> = {}, table: TableGeometry = SNOOKER_TABLE) {
     // Exact TOI, slip-to-roll and slate transitions split this upper bound as needed.
     // Only acceleration changes from steering due to the nap are sampled per step.
-    this.baseline = new BaselinePhysicsEngine({ fixedDt: DEFAULT_CCD_STEP, ...config }, table);
+    const cloth = table === POOL_TABLE ? { napBias: 0.00016, muRoll: 0.0165, muSlide: 0.199 } : {};
+    this.baseline = new BaselinePhysicsEngine({ fixedDt: DEFAULT_CCD_STEP, ...cloth, ...config }, table);
     this.config = this.baseline.config;
     this.table = table;
     const { fixedDt, maxSimTime, recordInterval } = this.config;
@@ -1187,7 +1201,7 @@ export class AdvancedPhysicsEngine implements IPhysicsEngine {
     const normX = Math.abs(shot.tipOffsetX) / this.table.ballRadius;
     // Smoothly blend into full transfer. Identical offsets give the same
     // spin-to-speed ratio for a feather stroke and a firm stroke.
-    const t = Math.max(0, Math.min(1, (normX - 0.065) / 0.175));
+    const t = Math.max(0, Math.min(1, (normX - 0.056) / 0.202));
     res.omega.z *= 0.32 + 0.68 * t * t * (3 - 2 * t);
     return res;
   }

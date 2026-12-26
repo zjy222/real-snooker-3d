@@ -1,5 +1,5 @@
 import { openingOrder } from './openings';
-import { freeBallBonus, onlyPinkAndBlackRemain } from './concession';
+import { finalColourOn, freeBallBonus } from './concession';
 import {placeAnywhere, judge as matchJudge} from '../match/competition';
 import { computeCueClearance } from '../controls/cueClearance';
 import { BALL_POINTS, DEFAULT_CUE_MASS } from '../core/constants';
@@ -589,11 +589,12 @@ function bankPath(start: Vec2, target: Vec2, rails: readonly Rail[], reflection:
   return points;
 }
 
-function bankRoutes(position: Position, options: readonly Option[], rails: readonly Rail[], physics: IPhysicsEngine): BankRoute[] {
+function bankRoutes(position: Position, options: readonly Option[], rails: readonly Rail[], physics: IPhysicsEngine, maxRails: 1 | 2 = 2): BankRoute[] {
   const { table, config } = physics;
   const sequences: Rail[][] = [];
   for (const rail of rails) {
     sequences.push([rail]);
+    if (maxRails === 1) continue;
     for (const second of rails) {
       if (rail !== second && dot(rail.surface.normal, second.surface.normal) < 0.9) sequences.push([rail, second]);
     }
@@ -823,21 +824,42 @@ function rateTrial(candidate: Candidate, physics: IPhysicsEngine, skill: typeof 
   return { ...summary, score, snooker };
 }
 
-// The rules count even one obscured edge as a snooker. To keep chasing
-// multiple fouls, require black to cover the entire range of hits on pink.
-function hidesPink(trial: Trial, diameter: number): boolean {
-  if (!trial.snooker) return false;
-  const live = trial.nextState.balls.filter(ball => ball.status === 'on_table');
+// Merge the blocked angles relative to the target line. Two balls can hide
+// opposite edges yet leave a playable gap between them.
+export function fullyCovered(balls: readonly BallState[], on: 'blue' | 'pink', diameter: number): boolean {
+  const live = balls.filter(ball => ball.status === 'on_table');
   const cue = live.find(ball => ball.color === 'cue');
-  const pink = live.find(ball => ball.color === 'pink');
-  const black = live.find(ball => ball.color === 'black');
-  if (!cue || !pink || !black) return false;
-  const target = delta(cue.pos, pink.pos);
-  const blocker = delta(cue.pos, black.pos);
-  const near = length(blocker), far = length(target);
-  if (near <= EPS || near >= far || far <= diameter) return false;
-  const separation = Math.acos(clamp(dot(target, blocker) / (near * far), -1, 1));
-  return separation + Math.asin(diameter / far) < Math.asin(Math.min(1, diameter / near));
+  const ballOn = live.find(ball => ball.color === on);
+  if (!cue || !ballOn) return false;
+  const target = delta(cue.pos, ballOn.pos);
+  const far = length(target);
+  if (far <= diameter) return false;
+  const edge = Math.asin(diameter / far);
+  const spans: [number, number][] = [];
+  for (const ball of live) {
+    if (ball === cue || ball === ballOn) continue;
+    const blocker = delta(cue.pos, ball.pos);
+    const near = length(blocker);
+    if (near <= EPS || near >= far) continue;
+    const center = Math.atan2(target.x * blocker.y - target.y * blocker.x, dot(target, blocker));
+    const width = Math.asin(Math.min(1, diameter / near));
+    spans.push([center - width, center + width]);
+  }
+  let coveredTo = -edge;
+  for (const [left, right] of spans.sort((a, b) => a[0] - b[0])) {
+    if (left >= coveredTo) break;
+    coveredTo = Math.max(coveredTo, right);
+    if (coveredTo > edge) return true;
+  }
+  return false;
+}
+
+function hasEasyEscape(state: SnookerMatchState, physics: IPhysicsEngine): boolean {
+  const position = makePosition(state, physics);
+  if (!position) return true;
+  // Count short, clear paths using the same rebound estimates as the escape AI.
+  const routes = bankRoutes(position, ballOptions(position), railsFor(physics.table), physics, 1);
+  return routes.some(route => route.length <= physics.table.width * 1.5);
 }
 
 function confirmPosition(trial: Trial, physics: IPhysicsEngine): boolean {
@@ -969,8 +991,8 @@ export class TacticalSnookerAI implements ISnookerAI {
     const cautious = this.style === 'guardian' || protect;
     const [aimNoise, paceNoise] = gaussianPair(rngSeed);
     const enemy = state.activePlayer === 0 ? 1 : 0;
-    const needsSnookers =
-      state.scores[enemy] - state.scores[state.activePlayer] > state.remainingPointsOnTable + freeBallBonus(state);
+    const shortfall = state.scores[enemy] - state.scores[state.activePlayer] - state.remainingPointsOnTable - freeBallBonus(state);
+    const needsSnookers = shortfall > 0;
     const trials: Trial[] = [];
     const tried = new Set<string>();
     const test = (candidate: Candidate, limit = skill.trials): Trial | undefined => {
@@ -1208,10 +1230,14 @@ export class TacticalSnookerAI implements ISnookerAI {
     if (needsSnookers && !best()?.legal) {
       for (const route of shortlist) test(potCandidate(route, physics, COLOR_STROKES[0]));
     }
-    if (needsSnookers && state.tour?.format !== 0 && onlyPinkAndBlackRemain(state)) {
+    const on = needsSnookers && state.tour?.format !== 0 ? finalColourOn(state) : null;
+    if (on === 'blue' || on === 'pink') {
       // Ordinary safety search groups similar angles. Here, try different
       // speeds on those same lines before deciding that no cover is available.
-      const covers = (trial: Trial) => hidesPink(trial, 2 * physics.table.ballRadius);
+      const difficult = on === 'blue' && shortfall > 2 * BALL_POINTS.black;
+      const covers = (trial: Trial) => trial.snooker &&
+        fullyCovered(trial.nextState.balls, on, 2 * physics.table.ballRadius) &&
+        (!difficult || !hasEasyEscape(trial.nextState, physics));
       let full = trials.find(covers);
       const limit = trials.length + base.trials;
       for (const candidate of rankedSafety) {
@@ -1222,7 +1248,9 @@ export class TacticalSnookerAI implements ISnookerAI {
       if (full) {
         const action = this.executeWithError(full, skill, aimNoise, paceNoise);
         action.plannedFullSnooker = true;
-        action.thoughtSummary = '用黑球完全挡住粉球，争取罚分追赶';
+        if (difficult) action.plannedDifficultEscape = true;
+        action.thoughtSummary = on === 'pink' ? '用黑球完全挡住粉球，争取罚分追赶'
+          : difficult ? '藏住蓝球，尽量封住一库解球路线' : '借粉球或黑球藏住蓝球，争取罚分追赶';
         return action;
       }
     }

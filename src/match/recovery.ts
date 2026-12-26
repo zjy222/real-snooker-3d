@@ -3,7 +3,7 @@ import type { Style } from '../ai/tacticalAI';
 import type { Layout } from '../practice/studio';
 import type { PlayerIndex, SnookerMatchState } from '../rules/types';
 
-export type Recovery =
+type TableRecovery =
   | {
       mode: 'ai' | 'local_1v1';
       saved: SnookerMatchState;
@@ -13,6 +13,8 @@ export type Recovery =
       plannedShot?: AIAction;
     }
   | { mode: 'practice'; layout: Layout };
+
+export type Recovery = TableRecovery & { pace?: import('../physics/cloth').Pace };
 
 // Keep the snapshot on this history entry only. A fresh visit, copied URL,
 // other tab or manual save must never inherit the current table.

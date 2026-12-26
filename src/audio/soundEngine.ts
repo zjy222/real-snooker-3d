@@ -1063,11 +1063,17 @@ export class SnookerSoundEngine {
     );
   }
 
-  /** Triggered dynamically by PocketDropAnimator when the ball lands in the cotton pocket net / rail loop */
-  playPocketNetSettle(pos: Vec3, speed: number, when = this.ctx?.currentTime): void {
+  playRunnerStop(pos: Vec3, againstBall: boolean, when = this.ctx?.currentTime): void {
+    if (this.muted || !this.ctx || this.ctx.state !== 'running') return;
+    const sample = this.recordings?.pick(againstBall ? 'ballSoft' : 'rail') ?? this.cushionBuffers;
+    this.playBufferOneShot(sample, againstBall ? 0.12 : 0.085, pos, 0.91, 0.05, 3300, when);
+  }
+
+  /** Damped contact where the short guide feeds into the runners. */
+  playRunnerEntry(pos: Vec3, speed: number, when = this.ctx?.currentTime): void {
     if (this.muted || !this.ctx || this.ctx.state !== 'running') return;
     const intensity = Math.max(0.18, Math.min(1, speed / 2.2));
-    const gainVal = 0.31 * Math.pow(intensity, 0.78);
+    const gainVal = 0.19 * Math.pow(intensity, 0.78);
     this.playBufferOneShot(
       this.recordings?.pick('net') ?? this.pocketNetBuffers,
       gainVal,
@@ -1101,7 +1107,8 @@ export class SnookerSoundEngine {
     play('ball_jaw', 2.61, 1.15);
     play('ball_pocket', 2.72, 1.25);
     this.playPocketLeatherHit(pos, 1.1, start + 2.79);
-    this.playPocketNetSettle(pos, 1.8, start + 2.94);
+    this.playRunnerEntry(pos, 1.8, start + 2.94);
+    this.playRunnerStop(pos, true, start + 3.28);
   }
 
   /** Polite Crucible audience applause for 50+ breaks, centuries, or frame wins */

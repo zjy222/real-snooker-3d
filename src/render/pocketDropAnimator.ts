@@ -1,16 +1,17 @@
 import * as THREE from 'three';
-import { BALL_RADIUS } from './tableProfile';
-import type { PocketDefinition, Vec3 } from '../core/types';
+import { BALL_RADIUS, TABLE } from './tableProfile';
+import { EXIT, THROAT, RunnerLoad, runnerPoint, sleeveY, slotDistance } from './pocketRunner';
+import type { BallState, PocketDefinition, Vec3 } from '../core/types';
 import { physOmegaToThree, physToThree } from './coord';
 
 export interface PocketDropCallbacks {
   onLeatherWallHit?: (pos: Vec3, speed: number) => void;
-  onNetCatch?: (pos: Vec3, speed: number) => void;
+  onRunnerEntry?: (pos: Vec3, speed: number) => void;
+  onRunnerStop?: (pos: Vec3, againstBall: boolean) => void;
 }
 
 export interface PocketVisualRef {
   hood?: THREE.Object3D;
-  net?: THREE.Object3D;
   baseHoodPos: THREE.Vector3;
 }
 
@@ -19,30 +20,43 @@ interface PocketSpringState {
   hoodVel: number;
   hoodDirX: number;
   hoodDirZ: number;
-  netStretch: number;
-  netVel: number;
 }
 
 interface ActivePocketDrop {
   ballId: string;
   pocket: PocketDefinition;
   elapsed: number;
-  duration: number;
+  run?: number;
+  speed: number;
   pos: Vec3;
   vel: Vec3;
   omega: Vec3;
   wallBounceCount: number;
-  caughtInNet: boolean;
 }
 
-/**
- * Plays a realistic 3-stage physical pocket drop animation (~0.56 s) when a ball enters a pocket:
- * 1. Lip tip-over across the curved slate edge under gravity while preserving ball spin
- * 2. Cylindrical leather pocket-chute wall bounce(s) with dynamic damped rebound
- * 3. Catch & gentle settle inside the woven cotton net basket as contact shadow fades out
- */
+/** Visual continuation after the physics engine has confirmed a pot. */
 export class PocketDropAnimator {
   private drops = new Map<string, ActivePocketDrop>();
+  private load = new RunnerLoad();
+  private stored = new Set<string>();
+
+  restore(balls: readonly BallState[], meshes: Map<string, THREE.Mesh>, visuals: Map<string, PocketVisualRef>) {
+    this.lastVisuals = visuals;
+    this.load.sync(balls);
+    this.stored.clear();
+    for (const pocket of TABLE.pockets) this.settle(pocket, meshes);
+  }
+
+  private settle(pocket: PocketDefinition, meshes: Map<string, THREE.Mesh>) {
+    this.load.visible(pocket.id).forEach((id, index) => {
+      const mesh = meshes.get(id);
+      if (!mesh || this.drops.has(id)) return;
+      this.stored.add(id);
+      mesh.visible = true;
+      const distance = slotDistance(index, BALL_RADIUS);
+      physToThree(runnerPoint(pocket, TABLE.halfWidth, distance), mesh.position);
+    });
+  }
   private pocketSprings = new Map<string, PocketSpringState>();
   private lastVisuals: Map<string, PocketVisualRef> | null = null;
   private tmpAxis = new THREE.Vector3();
@@ -61,12 +75,12 @@ export class PocketDropAnimator {
     const ix = dist > 1e-5 ? dx / dist : 1;
     const iy = dist > 1e-5 ? dy / dist : 0;
 
-    // Ensure even slow "hangers" roll cleanly inward over the slate lip
+    // A dying roll tips in under gravity rather than snapping to a fixed speed.
     let vx = entryVel.x;
     let vy = entryVel.y;
     const inward = vx * ix + vy * iy;
-    if (inward < 0.28) {
-      const boost = 0.28 - inward;
+    if (inward < 0.035) {
+      const boost = 0.035 - inward;
       vx += ix * boost;
       vy += iy * boost;
     }
@@ -84,7 +98,7 @@ export class PocketDropAnimator {
       ballId,
       pocket,
       elapsed: 0,
-      duration: 0.56,
+      speed: 0,
       pos: {
         x: entryPos.x,
         y: entryPos.y,
@@ -93,7 +107,7 @@ export class PocketDropAnimator {
       vel: {
         x: vx,
         y: vy,
-        z: Math.min(-0.08, entryVel.z),
+        z: Math.min(0, entryVel.z),
       },
       omega: {
         x: entryOmega.x - iy * tipSpinScale,
@@ -101,12 +115,11 @@ export class PocketDropAnimator {
         z: entryOmega.z,
       },
       wallBounceCount: 0,
-      caughtInNet: false,
     });
   }
 
   isAnimating(ballId: string): boolean {
-    return this.drops.has(ballId);
+    return this.drops.has(ballId) || this.stored.has(ballId);
   }
 
   hasActiveDrops(): boolean {
@@ -129,10 +142,11 @@ export class PocketDropAnimator {
       }
     }
     this.drops.clear();
+    this.stored.clear();
+    this.load.clear();
     if (this.lastVisuals) {
       for (const vis of this.lastVisuals.values()) {
         if (vis.hood) vis.hood.position.copy(vis.baseHoodPos);
-        if (vis.net) vis.net.scale.set(1, 1, 1);
       }
     }
     this.pocketSprings.clear();
@@ -141,7 +155,7 @@ export class PocketDropAnimator {
   private getSpring(pocketId: string): PocketSpringState {
     let s = this.pocketSprings.get(pocketId);
     if (!s) {
-      s = { hoodShake: 0, hoodVel: 0, hoodDirX: 0, hoodDirZ: 0, netStretch: 0, netVel: 0 };
+      s = { hoodShake: 0, hoodVel: 0, hoodDirX: 0, hoodDirZ: 0 };
       this.pocketSprings.set(pocketId, s);
     }
     return s;
@@ -159,83 +173,119 @@ export class PocketDropAnimator {
     }
     if (this.drops.size === 0 && this.pocketSprings.size === 0) return;
 
-    const safeDt = Math.min(0.035, Math.max(0.0005, dt));
+    // Substep through all elapsed playback time, even at 10-20 fps.
+    const steps = Math.max(1, Math.ceil(dt * 180));
+    for (let i = 0; i < steps; i++) this.step(dt / steps, ballMeshes, ballShadows, callbacks);
+  }
+
+  private step(safeDt: number, ballMeshes: Map<string, THREE.Mesh>,
+    ballShadows: Map<string, THREE.Mesh>, callbacks?: PocketDropCallbacks) {
 
     for (const [ballId, drop] of this.drops) {
       drop.elapsed += safeDt;
 
-      const cx = drop.pocket.dropCenter.x;
-      const cy = drop.pocket.dropCenter.y;
-      const radialDist = Math.hypot(drop.pos.x - cx, drop.pos.y - cy);
+      let finished = false;
+      if (drop.run === undefined) {
+        const cx = drop.pocket.dropCenter.x;
+        const cy = drop.pocket.dropCenter.y;
+        const radialDist = Math.hypot(drop.pos.x - cx, drop.pos.y - cy);
 
-      // 1. Slate lip tip-over & gravity drop
-      if (drop.elapsed <= 0.06) {
-        drop.vel.z -= 3.2 * safeDt;
-      }
-      if (radialDist < drop.pocket.dropRadius - 0.004 || drop.elapsed > 0.04) {
+        // 1. Slate lip tip-over & gravity drop
+        const overhang = Math.max(0, drop.pocket.dropRadius - radialDist);
+        if (drop.pos.z > 0 && radialDist > 0.001) {
+          const pull = Math.min(4.7, 1.2 + 7 * overhang / BALL_RADIUS) * safeDt / radialDist;
+          drop.vel.x += (cx - drop.pos.x) * pull;
+          drop.vel.y += (cy - drop.pos.y) * pull;
+        }
         drop.vel.z -= 9.81 * safeDt;
-      }
 
-      drop.pos.x += drop.vel.x * safeDt;
-      drop.pos.y += drop.vel.y * safeDt;
-      drop.pos.z += drop.vel.z * safeDt;
+        drop.pos.x += drop.vel.x * safeDt;
+        drop.pos.y += drop.vel.y * safeDt;
+        drop.pos.z += drop.vel.z * safeDt;
 
-      // 2. Cylindrical leather pocket chute wall bounce(s)
-      const wallRadius = Math.max(0.016, drop.pocket.dropRadius - BALL_RADIUS * 0.62);
-      const rx = drop.pos.x - cx;
-      const ry = drop.pos.y - cy;
-      const dist = Math.hypot(rx, ry);
-      if (dist > wallRadius && drop.pos.z < BALL_RADIUS * 0.85) {
-        const nx = rx / dist;
-        const ny = ry / dist;
-        drop.pos.x = cx + nx * wallRadius;
-        drop.pos.y = cy + ny * wallRadius;
+        // 2. Cylindrical leather pocket chute wall bounce(s)
+        const wallRadius = drop.pocket.dropRadius - Math.sqrt(Math.max(0,
+          BALL_RADIUS ** 2 - Math.max(0, drop.pos.z) ** 2));
+        const rx = drop.pos.x - cx;
+        const ry = drop.pos.y - cy;
+        const dist = Math.hypot(rx, ry);
+        if (dist > wallRadius && drop.pos.z > THROAT) {
+          const nx = rx / dist;
+          const ny = ry / dist;
+          drop.pos.x = cx + nx * wallRadius;
+          drop.pos.y = cy + ny * wallRadius;
 
-        const vn = drop.vel.x * nx + drop.vel.y * ny;
-        if (vn > 0.05) {
-          const tx = -ny;
-          const ty = nx;
-          const vt = drop.vel.x * tx + drop.vel.y * ty;
-          const newVn = -vn * 0.32;
-          const newVt = vt * 0.68;
-          drop.vel.x = newVn * nx + newVt * tx;
-          drop.vel.y = newVn * ny + newVt * ty;
-          drop.vel.z *= 0.85;
-          drop.wallBounceCount += 1;
-          if (drop.wallBounceCount <= 2) {
-            const spring = this.getSpring(drop.pocket.id);
-            spring.hoodDirX = nx;
-            spring.hoodDirZ = -ny;
-            spring.hoodVel += Math.min(0.085, vn * 0.055);
-            callbacks?.onLeatherWallHit?.({ ...drop.pos }, vn);
+          const vn = drop.vel.x * nx + drop.vel.y * ny;
+          if (vn > 0.05) {
+            const tx = -ny;
+            const ty = nx;
+            const vt = drop.vel.x * tx + drop.vel.y * ty;
+            const newVn = -vn * 0.32;
+            const newVt = vt * 0.68;
+            drop.vel.x = newVn * nx + newVt * tx;
+            drop.vel.y = newVn * ny + newVt * ty;
+            drop.vel.z *= 0.85;
+            drop.wallBounceCount += 1;
+            if (drop.wallBounceCount <= 2) {
+              const spring = this.getSpring(drop.pocket.id);
+              spring.hoodDirX = nx;
+              spring.hoodDirZ = -ny;
+              spring.hoodVel += Math.min(0.085, vn * 0.055);
+              callbacks?.onLeatherWallHit?.({ ...drop.pos }, vn);
+            }
           }
         }
-      }
 
-      // 3. Cotton net basket catch & gentle settle
-      const netFloorZ = -0.165;
-      if (drop.pos.z <= netFloorZ) {
-        drop.pos.z = netFloorZ;
-        if (!drop.caughtInNet) {
-          drop.caughtInNet = true;
-          const fallSpeed = Math.abs(drop.vel.z);
-          const spring = this.getSpring(drop.pocket.id);
-          spring.netVel += Math.min(2.2, 0.85 + fallSpeed * 0.55);
-          callbacks?.onNetCatch?.({ ...drop.pos }, fallSpeed);
-          drop.vel.z = fallSpeed * 0.22;
-          drop.vel.x *= 0.35;
-          drop.vel.y *= 0.35;
-        } else {
-          drop.vel.x *= Math.exp(-safeDt * 12);
-          drop.vel.y *= Math.exp(-safeDt * 12);
+        if (drop.pos.z <= THROAT) {
+          // Guide the ball outboard while the sleeve absorbs lateral motion.
+          const f = Math.min(1, (THROAT - drop.pos.z) / (THROAT - EXIT));
+          const y = sleeveY(drop.pocket, TABLE.halfWidth, f);
+          const damp = Math.exp(-safeDt * 55);
+          drop.vel.x *= damp;
+          drop.vel.y *= damp;
+          drop.pos.x = cx + (drop.pos.x - cx) * (1 - f);
+          drop.pos.y = y + (drop.pos.y - y) * (1 - f);
         }
-        // Pull gently toward basket center while spinning down
-        drop.pos.x += (cx - drop.pos.x) * Math.min(1, safeDt * 6);
-        drop.pos.y += (cy - drop.pos.y) * Math.min(1, safeDt * 6);
-        const spinDecay = Math.exp(-safeDt * 8);
-        drop.omega.x *= spinDecay;
-        drop.omega.y *= spinDecay;
-        drop.omega.z *= spinDecay;
+        if (drop.pos.z <= EXIT) {
+          const pocketId = drop.pocket.id;
+          const list = this.load.visible(pocketId);
+          const lead = this.drops.get(list.at(-1) ?? '');
+          if (lead?.run !== undefined && lead.run < BALL_RADIUS * 2.03) {
+            drop.pos.z = EXIT;
+            drop.vel.z = 0;
+          } else {
+            if (ballId !== 'cue') {
+              this.load.catch(ballId, pocketId);
+              if (list.length && !this.load.visible(pocketId).includes(list[0])) {
+                const old = ballMeshes.get(list[0]);
+                if (old) old.visible = false;
+                this.stored.delete(list[0]);
+                this.settle(drop.pocket, ballMeshes);
+              }
+            }
+            drop.run = 0;
+            drop.speed = Math.min(1.05, 0.48 + Math.abs(drop.vel.z) * 0.23);
+            drop.pos = runnerPoint(drop.pocket, TABLE.halfWidth, 0);
+            callbacks?.onRunnerEntry?.({ ...drop.pos }, Math.abs(drop.vel.z));
+          }
+        }
+      } else {
+        const list = this.load.visible(drop.pocket.id);
+        const index = ballId === 'cue' ? list.length : list.indexOf(ballId);
+        const end = slotDistance(index, BALL_RADIUS);
+        const lead = this.drops.get(list[index - 1]);
+        const limit = lead?.run === undefined ? end : Math.min(end, lead.run - BALL_RADIUS * 2.03);
+        const ds = Math.max(0, Math.min(drop.speed * safeDt, limit - drop.run));
+        const next = runnerPoint(drop.pocket, TABLE.halfWidth, drop.run + ds);
+        const dx = next.x - drop.pos.x;
+        const dz = next.z - drop.pos.z;
+        // Convert the drop along the curved rails to rolling speed with damping.
+        drop.speed = Math.sqrt(Math.max(0.12, drop.speed ** 2 - 14 * dz)) * Math.exp(-1.6 * safeDt);
+        drop.omega = { x: 0, y: dx / (BALL_RADIUS * safeDt), z: 0 };
+        drop.pos = next;
+        drop.run += ds;
+        finished = drop.run >= end - 1e-6 || (ballId === 'cue' && drop.run >= 0.15);
+        if (finished && ballId !== 'cue') callbacks?.onRunnerStop?.({ ...drop.pos }, index > 0);
       }
 
       // Apply transform to mesh
@@ -254,8 +304,8 @@ export class PocketDropAnimator {
           mesh.quaternion.premultiply(this.tmpQuat);
         }
 
-        if (drop.elapsed > 0.42) {
-          const fadeT = Math.min(1, (drop.elapsed - 0.42) / (drop.duration - 0.42));
+        if (ballId === 'cue' && drop.run !== undefined) {
+          const fadeT = Math.min(1, drop.run / 0.15);
           mesh.scale.setScalar(1 - 0.16 * fadeT);
           if (mesh.material instanceof THREE.Material) {
             mesh.material.transparent = true;
@@ -283,7 +333,7 @@ export class PocketDropAnimator {
         }
       }
 
-      if (drop.elapsed >= drop.duration) {
+      if (finished) {
         if (mesh) {
           mesh.visible = false;
           mesh.scale.setScalar(1);
@@ -297,17 +347,15 @@ export class PocketDropAnimator {
           shadow.scale.setScalar(1);
         }
         this.drops.delete(ballId);
+        this.settle(drop.pocket, ballMeshes);
       }
     }
 
-    // Damped spring animation for pocket leather hoods & cotton nets
-    const visuals = pocketVisuals ?? this.lastVisuals;
+    // Damped spring animation for pocket leather hoods
+    const visuals = this.lastVisuals;
     for (const [pocketId, s] of this.pocketSprings) {
       s.hoodVel += (-360 * s.hoodShake - 26 * s.hoodVel) * safeDt;
       s.hoodShake += s.hoodVel * safeDt;
-
-      s.netVel += (-210 * s.netStretch - 16 * s.netVel) * safeDt;
-      s.netStretch = Math.max(-0.04, Math.min(0.11, s.netStretch + s.netVel * safeDt));
 
       const vis = visuals?.get(pocketId);
       if (vis?.hood) {
@@ -317,18 +365,11 @@ export class PocketDropAnimator {
           vis.baseHoodPos.z + s.hoodDirZ * s.hoodShake,
         );
       }
-      if (vis?.net) {
-        vis.net.scale.set(1 - s.netStretch * 0.24, 1 + s.netStretch, 1 - s.netStretch * 0.24);
-      }
-
       if (
         Math.abs(s.hoodShake) < 1e-4 &&
-        Math.abs(s.hoodVel) < 1e-3 &&
-        Math.abs(s.netStretch) < 1e-4 &&
-        Math.abs(s.netVel) < 1e-3
+        Math.abs(s.hoodVel) < 1e-3
       ) {
         if (vis?.hood) vis.hood.position.copy(vis.baseHoodPos);
-        if (vis?.net) vis.net.scale.set(1, 1, 1);
         this.pocketSprings.delete(pocketId);
       }
     }

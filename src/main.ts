@@ -3,7 +3,10 @@ import { previewKey } from './audio/referee';
 import * as cup from './match/competition';
 import { checkpoint, type Recovery } from './match/recovery';
 import { deskMarkup, MatchDesk, stats, board, formatsHtml, options } from './match/desk';
-import { TacticalSnookerAI, styles } from './ai/tacticalAI';
+import { styles } from './ai/tacticalAI';
+import { Solver } from './simulation/solver';
+import { concede } from './simulation/jobs';
+import { previewSpeed, tableEngine, type Pace } from './physics/cloth';
 import { reaction, type Reaction } from './audio/audience';
 import { Studio, decode, encode, type Layout } from './practice/studio';
 import { Review } from './render/review';
@@ -20,9 +23,7 @@ import { objective, remaining, groupName, breakDialog } from './eight/hud';
 import {
   DEFAULT_CONCEDE_MARGIN,
   defaultSnookerAI as snookerAI,
-  onlyBlackRemains,
-  onlyPinkAndBlackRemain,
-  shouldAIConcede,
+  finalColourOn,
   type AIAction,
   type AIDifficulty,
 } from './ai';
@@ -33,11 +34,9 @@ import { BALL_HEX_COLORS, createPracticeDrill, type PracticeDrillId } from './co
 import type {
   BallColor,
   BallState,
-  PhysicsEvent,
   ShotInput,
   ShotSimulationResult,
   Vec2,
-  Vec3,
 } from './core/types';
 import {
   SnookerOnlineClient,
@@ -139,6 +138,7 @@ export interface Launch {
   mode: AppMode;
   difficulty: AIDifficulty;
   saved?: SnookerMatchState;
+  pace?: Pace;
   nextBreaker?: PlayerIndex;
   plannedShot?: AIAction;
   layout?: Layout;
@@ -218,6 +218,10 @@ class SnookerApp {
   private showTrace = false;
   private showTelemetry = false;
   private lastRafTime = performance.now();
+  private fpsStart = 0;
+  private fpsFrames = 0;
+  private fpsReadout?: HTMLElement;
+  private localPace: Pace = 'standard';
 
   // HUD Elements
   private elPracticeControls!: HTMLElement;
@@ -453,6 +457,7 @@ class SnookerApp {
       ?.replace(/[^a-z0-9]/gi, '')
       .slice(0, 8);
     if (launch) {
+      if (launch.pace === 'slow' || launch.pace === 'fast') this.localPace = launch.pace;
       this.aiDifficulty = launch.difficulty;
       this.elAiDiffSelect.value = launch.difficulty;
       if (launch.saved) {
@@ -746,8 +751,19 @@ class SnookerApp {
 
         <div id="settingsDrawer" class="panel settings-drawer hidden">
           <div class="drawer-heading">球台设置 <small>${isEight ? '中式八球' : '斯诺克'}</small></div>
+          <label class="setting-row">台速
+            <select class="select" id="clothPace">
+              <option value="slow">慢台</option><option value="standard" selected>标准台</option><option value="fast">快台</option>
+            </select>
+          </label>
+          <label class="setting-row">画质
+            <select class="select" id="graphics">
+              <option value="0">流畅</option><option value="1">均衡</option><option value="2" selected>高清</option><option value="3">极致</option>
+            </select>
+          </label>
+          <label class="setting-row">显示帧率 <input id="showFps" type="checkbox"></label>
           ${cameraPanel}
-          <label class="setting-row" id="aiConcedeRow" style="${isEight ? 'display:none' : ''}" title="通常按超分值认输。只剩粉黑时，AI 会看还需多少罚分、能否藏住粉球。只剩黑球时，落后超过 7 分就认输。限时赛除外。">
+          <label class="setting-row" id="aiConcedeRow" style="${isEight ? 'display:none' : ''}" title="通常按超分值认输。剩蓝粉黑或粉黑时，AI 会根据所需罚分和防守机会提前认输。只剩黑球时，落后超过 7 分就认输。限时赛除外。">
             <span>AI 自动认输</span>
             <select id="aiConcedeSelect" class="select">
               <option value="16">超分 16 分</option>
@@ -940,7 +956,7 @@ class SnookerApp {
       }
       this.showToast(
         this.aiConcedeMargin
-          ? `通常超分 ${this.aiConcedeMargin} 分时 AI 认输。只剩粉黑或黑球时，AI 会提前判断追分机会。`
+          ? `通常超分 ${this.aiConcedeMargin} 分时 AI 认输。从蓝球开始，AI 会根据球形和所需罚分判断追分机会。`
           : '已关闭 AI 自动认输',
       );
     });
@@ -991,6 +1007,45 @@ class SnookerApp {
 
     root.querySelector('#btnRetry')!.addEventListener('click', () => this.retryPreviousShot());
 
+    const pace = root.querySelector<HTMLSelectElement>('#clothPace')!;
+    const graphics = root.querySelector<HTMLSelectElement>('#graphics')!;
+    const fps = root.querySelector<HTMLInputElement>('#showFps')!;
+    const counter = document.createElement('small');
+    counter.style.cssText = 'position:absolute;right:14px;bottom:10px;color:#c6ead6;pointer-events:none;font:12px monospace';
+    root.appendChild(counter);
+    const remember = (key: string, value: string) => {
+      try { localStorage.setItem('fc.' + key, value); } catch { /* session only */ }
+    };
+    try {
+      const quality = localStorage.getItem('fc.quality');
+      if (quality && /^[0-3]$/.test(quality)) graphics.value = quality;
+      fps.checked = localStorage.getItem('fc.fps') === '1';
+    } catch { /* defaults */ }
+    const configure = () => {
+      this.sceneMgr.setQuality(Number(graphics.value));
+      counter.hidden = !fps.checked;
+      this.fpsReadout = fps.checked ? counter : undefined;
+      this.fpsStart = this.fpsFrames = 0;
+    };
+    configure();
+    graphics.onchange = () => { configure(); remember('quality', graphics.value); };
+    fps.onchange = () => { configure(); remember('fps', fps.checked ? '1' : '0'); };
+    pace.onchange = () => {
+      if (this.appMode === 'online_1v1' || this.isPlayingShot || this.isOpponentTurn() ||
+          this.coach.demonstrating || this.review.active || this.strokeCtrl.getReadout().isStroking) {
+        pace.value = this.sceneMgr.pace;
+        this.showToast('请在自己瞄准时切换台速');
+        return;
+      }
+      this.localPace = this.sceneMgr.pace = pace.value as Pace;
+      if (this.appMode === 'practice' && !this.studio.playing && !this.studio.editing && this.coach.lesson.masse) {
+        const layout = createPracticeDrill(this.currentDrill);
+        const shot = lessonShot(this.coach.lesson, layout);
+        this.coach.drawRoute(tableEngine(false, this.localPace).simulateShot(layout, shot));
+      }
+      this.saveProgress();
+      this.showToast(pace.value === 'standard' ? '已恢复标准台速' : '已调整台速，教学参考力度按标准台标定');
+    };
     bindCameraPanel(root, this.sceneMgr.cameraOptions, (options) => {
       this.sceneMgr.configureCamera(options);
       this.strokeCtrl.lookSensitivity = options.sensitivity;
@@ -1152,6 +1207,9 @@ class SnookerApp {
     this.onlineClient.music = this.desk.entries[0];
     this.onlineClient.format = this.desk.format;
     this.sceneMgr.setOnlineMatch(mode === 'online_1v1');
+    const pace = document.querySelector<HTMLSelectElement>('#clothPace')!;
+    pace.disabled = mode === 'online_1v1';
+    pace.value = this.sceneMgr.pace = pace.disabled ? 'standard' : this.localPace;
     this.syncAimSettings();
     this.elLastRuling.textContent = '';
     this.cancelAITurn();
@@ -1314,7 +1372,10 @@ class SnookerApp {
     });
   }
 
+  private readonly thinking = new Solver();
+  private turnVersion = 0;
   private cancelAITurn(): void {
+    this.turnVersion++;
     this.aiPendingAction = null;
     this.aiAnimPhase = 'idle';
     this.aiAnimTimer = 0;
@@ -1428,6 +1489,7 @@ class SnookerApp {
               this.desk.style = saved.style;
               this.aiDifficulty = this.elAiDiffSelect.value = saved.difficulty;
               saved.state.tour.ready = Date.now();
+              this.localPace = saved.pace === 'slow' || saved.pace === 'fast' ? saved.pace : 'standard';
               this.pendingLoad = { saved: saved.state };
               this.switchMode(saved.mode);
             } catch {
@@ -1466,7 +1528,7 @@ class SnookerApp {
     if (this.appMode === 'online_1v1') return; // Only the room can restore a network game.
     if (this.appMode === 'practice') {
       if (this.studio.editing || this.studio.playing) {
-        checkpoint({ mode: 'practice', layout: this.studio.layout });
+        checkpoint({ mode: 'practice', pace: this.localPace, layout: this.studio.layout });
       }
       return;
     }
@@ -1474,6 +1536,7 @@ class SnookerApp {
     // ruling, never a mid-roll position or the previous player's turn.
     checkpoint({
       mode: this.appMode,
+      pace: this.localPace,
       saved: this.localEvaluation?.nextState ?? this.matchState,
       difficulty: this.aiDifficulty,
       style: this.desk.style,
@@ -1497,6 +1560,7 @@ class SnookerApp {
         'fc.match',
         JSON.stringify({
           state: this.matchState,
+          pace: this.localPace,
           mode: this.appMode,
           difficulty: this.aiDifficulty,
           style: this.desk.style,
@@ -1794,32 +1858,34 @@ class SnookerApp {
       this.matchState.pendingFoul?.beneficiary === 1
     ) {
       this.strokeCtrl.setEnabled(false);
-      const dec = defaultSnookerAI.chooseFoulDecision(
-        this.matchState,
-        defaultPhysicsEngine,
-        this.aiDifficulty,
-      );
-      const decLabel =
-        dec === 'reset_and_replay'
-          ? 'AI 决定：要求你复位重打 (Miss)！'
-          : dec === 'force_opponent_play'
-            ? 'AI 决定：让你原地继续击球'
-            : 'AI 决定：自己接手击球';
-      const foul = this.matchState.pendingFoul;
-      this.showToast(`${this.foulMessage(foul)} · ${decLabel}`, 4600);
-      window.setTimeout(() => {
-        if (this.appMode !== 'ai' || this.matchState.pendingFoul !== foul) return;
-        this.matchState = applyFoulDecision(this.matchState, dec);
-        this.ensureCueBallPlacedInD();
-        this.balls = cloneBalls(this.matchState.balls);
-        this.sceneMgr.applyBallStates(this.balls);
-        this.syncMatchHud();
-        if (this.isAITurn()) {
-          this.beginAIShot();
-        } else {
-          this.strokeCtrl.setEnabled(true);
-        }
-      }, 1150);
+      const version = ++this.turnVersion;
+      const state = this.matchState;
+      this.thinking.submit('foul', {
+        eight: isEight, pace: this.sceneMgr.pace, state, style: this.desk.style, difficulty: this.aiDifficulty,
+      }, dec => {
+        if (version !== this.turnVersion || this.matchState !== state || !state.pendingFoul) return;
+        const decLabel =
+          dec === 'reset_and_replay'
+            ? 'AI 决定：要求你复位重打 (Miss)！'
+            : dec === 'force_opponent_play'
+              ? 'AI 决定：让你原地继续击球'
+              : 'AI 决定：自己接手击球';
+        const foul = state.pendingFoul;
+        this.showToast(`${this.foulMessage(foul)} · ${decLabel}`, 4600);
+        window.setTimeout(() => {
+          if (this.appMode !== 'ai' || this.matchState.pendingFoul !== foul) return;
+          this.matchState = applyFoulDecision(this.matchState, dec);
+          this.ensureCueBallPlacedInD();
+          this.balls = cloneBalls(this.matchState.balls);
+          this.sceneMgr.applyBallStates(this.balls);
+          this.syncMatchHud();
+          if (this.isAITurn()) {
+            this.beginAIShot();
+          } else {
+            this.strokeCtrl.setEnabled(true);
+          }
+        }, 1150);
+      });
       return;
     }
 
@@ -1830,33 +1896,34 @@ class SnookerApp {
 
   private beginAIShot(plannedShot?: AIAction): void {
     this.strokeCtrl.setEnabled(false);
-    // Keep the exact plan that justified continuing, including its human error.
-    let cachedPlan = plannedShot;
-    const plan = (): AIAction => {
-      if (cachedPlan) return cachedPlan;
-      this.ensureCueBallPlacedInD();
-      const opponent = isEight ? defaultSnookerAI : new TacticalSnookerAI(this.desk.style);
-      cachedPlan = opponent.chooseShot(
-        this.matchState,
-        defaultPhysicsEngine,
-        this.aiDifficulty,
-        this.matchState.phase === 'break_off' ? this.aiOpenings.next() : Date.now() & 0xffffff,
-      );
-      return cachedPlan;
-    };
-    if (this.isAITurn() && shouldAIConcede(this.matchState, this.aiConcedeMargin, () => !!plan().plannedFullSnooker)) {
+    if (plannedShot) {
+      this.acceptPlan(concede(this.matchState, this.aiConcedeMargin, plannedShot) ? null : plannedShot, true);
+      return;
+    }
+    this.ensureCueBallPlacedInD();
+    const state = this.matchState;
+    const version = ++this.turnVersion;
+    this.thinking.submit('plan', {
+      state, eight: isEight, pace: this.sceneMgr.pace, difficulty: this.aiDifficulty, style: this.desk.style,
+      seed: state.phase === 'break_off' ? this.aiOpenings.next() : Date.now() & 0xffffff,
+      margin: this.aiConcedeMargin,
+    }, action => {
+      if (version === this.turnVersion && this.matchState === state && this.isAITurn())
+        this.acceptPlan(action, false);
+    });
+  }
+
+  private acceptPlan(action: AIAction | null, restored: boolean) {
+    if (!action) {
       this.cancelAITurn();
       this.matchState = concedeFrame(this.matchState, 1);
       this.syncMatchHud();
       return;
     }
-    if (plannedShot) {
-      // The AI has already placed the cue ball and declared its target.
-      this.animateAIShot(plannedShot);
+    if (restored) {
+      this.animateAIShot(action);
       return;
     }
-    const action = plan();
-
     if (action.cueBallPlacement && this.matchState.cueBallInHand) {
       const placed = placeCueBallInD(this.matchState, action.cueBallPlacement);
       if (placed !== this.matchState) {
@@ -2322,7 +2389,8 @@ class SnookerApp {
       const p0L = this.getPlayerLabel(0);
       const p1L = this.getPlayerLabel(1);
       const aiConceded = this.appMode === 'ai' && st.endReason === 'concession' && st.winner === 0;
-      const lastBalls = onlyBlackRemains(st) ? '黑球' : onlyPinkAndBlackRemain(st) ? '粉球和黑球' : '';
+      const on = finalColourOn(st);
+      const lastBalls = on && { blue: '蓝球、粉球和黑球', pink: '粉球和黑球', black: '黑球' }[on];
       const concession = lastBalls
         ? `只剩${lastBalls}，落后 ${st.scores[0] - st.scores[1]} 分，AI 已认输。`
         : 'AI 已认输';
@@ -2418,7 +2486,7 @@ class SnookerApp {
     }
     const lesson = this.coach.lesson;
     const shot = lessonShot(lesson, this.balls);
-    if (lesson.masse) this.coach.drawRoute(defaultPhysicsEngine.simulateShot(this.balls, shot));
+    if (lesson.masse) this.coach.drawRoute(tableEngine(isEight, this.sceneMgr.pace).simulateShot(this.balls, shot));
     if (mode === 'follow') this.strokeCtrl.setAimAngleImmediate(shot.aimAngle);
     this.preShotAimAngle = this.strokeCtrl.aimAngle;
     this.strokeCtrl.setEnabled(mode !== 'demo');
@@ -2510,7 +2578,7 @@ class SnookerApp {
     this.preShotAimAngle = this.strokeCtrl.aimAngle;
     this.strokeCtrl.setEnabled(false);
 
-    const result = defaultPhysicsEngine.simulateShot(this.balls, shot);
+    const result = tableEngine(isEight, this.sceneMgr.pace).simulateShot(this.balls, shot);
     // Lock the referee's decision to the target and free ball at impact. Only
     // publish it after the very last drop animation, even on a long slow roll.
     this.localEvaluation =
@@ -2674,29 +2742,6 @@ class SnookerApp {
     }
   }
 
-  private triggerPocketVisualForEvent(ev: PhysicsEvent, res: ShotSimulationResult): void {
-    let preVel: Vec3 = { x: 0, y: 0, z: 0 };
-    let preOmega: Vec3 = { x: 0, y: 0, z: 0 };
-    for (let i = res.frames.length - 1; i >= 0; i--) {
-      const f = res.frames[i];
-      if (f.time >= ev.time) continue;
-      const snap = f.balls.find((b) => b.id === ev.ballId && b.status === 'on_table');
-      if (snap) {
-        preVel = { ...snap.vel };
-        preOmega = { ...snap.omega };
-        break;
-      }
-    }
-    if (Math.hypot(preVel.x, preVel.y) < 1e-4) {
-      const initBall = res.initialBalls.find((b) => b.id === ev.ballId);
-      if (initBall && Math.hypot(initBall.vel.x, initBall.vel.y) > 1e-4) {
-        preVel = { ...initBall.vel };
-        preOmega = { ...initBall.omega };
-      }
-    }
-    this.sceneMgr.triggerPocketDrop(ev, preVel, preOmega);
-  }
-
   private milestones(prevBreak: number, next: SnookerMatchState) {
     if (next.currentBreak >= 147 && prevBreak < 147) this.showTurnBanner('单杆 147', '满分杆');
     else if (next.currentBreak >= 100 && prevBreak < 100)
@@ -2705,12 +2750,22 @@ class SnookerApp {
 
   private loop = (now: number): void => {
     requestAnimationFrame(this.loop);
-    const dt = Math.min(0.05, (now - this.lastRafTime) / 1000);
+    const elapsed = Math.max(0, Math.min(0.25, (now - this.lastRafTime) / 1000));
+    const dt = Math.min(0.05, elapsed);
+    if (this.fpsReadout) {
+      if (!this.fpsStart) this.fpsStart = now;
+      this.fpsFrames++;
+      if (now - this.fpsStart >= 750) {
+        this.fpsReadout.textContent = Math.round(1000 * this.fpsFrames / (now - this.fpsStart)) + ' FPS';
+        this.fpsStart = now;
+        this.fpsFrames = 0;
+      }
+    }
     this.lastRafTime = now;
 
     this.updateClock();
     if (this.review.active) {
-      this.review.render(dt);
+      this.review.render(elapsed);
       return;
     }
     this.strokeCtrl.update(dt);
@@ -2731,7 +2786,7 @@ class SnookerApp {
     if (this.isPlayingShot && this.activeResult) {
       const res = this.activeResult;
       const prevSimTime = Math.min(res.duration, this.playbackTime);
-      this.playbackTime += dt;
+      this.playbackTime += elapsed;
       this.sound.scheduleShot(this.playbackTime, res.shot);
       if (this.crowd && this.playbackTime >= this.crowd.at) {
         this.sound.playApplause(this.crowd.moment);
@@ -2740,13 +2795,26 @@ class SnookerApp {
       const clampedSimTime = Math.min(res.duration, this.playbackTime);
       const simDt = Math.max(0, clampedSimTime - prevSimTime);
 
+      // Advance existing drops up to each pocket event. A ball entering at
+      // the end of a long frame should not be half way down the chute yet.
+      let pocketCursor = this.playbackTime - elapsed;
+      const advanceDrops = (until: number) => {
+        if (until <= pocketCursor) return;
+        this.sceneMgr.updateAnimations(until - pocketCursor, {
+          onLeatherWallHit: (pos, speed) => this.sound.playPocketLeatherHit(pos, speed),
+          onRunnerEntry: (pos, speed) => this.sound.playRunnerEntry(pos, speed),
+          onRunnerStop: (pos, againstBall) => this.sound.playRunnerStop(pos, againstBall),
+        });
+        pocketCursor = until;
+      };
       while (
         this.playedEventIdx < res.events.length &&
         res.events[this.playedEventIdx].time <= this.playbackTime
       ) {
         const ev = res.events[this.playedEventIdx];
         if (ev.type === 'ball_pocket') {
-          this.triggerPocketVisualForEvent(ev, res);
+          advanceDrops(ev.time);
+          this.sceneMgr.triggerPocketVisualForEvent(ev, res);
         }
         this.playedEventIdx++;
       }
@@ -2794,10 +2862,7 @@ class SnookerApp {
         }
       }
 
-      this.sceneMgr.updateAnimations(dt, {
-        onLeatherWallHit: (pos, speed) => this.sound.playPocketLeatherHit(pos, speed),
-        onNetCatch: (pos, speed) => this.sound.playPocketNetSettle(pos, speed),
-      });
+      advanceDrops(this.playbackTime);
 
       if (this.playbackTime >= res.duration && !this.sceneMgr.hasActivePocketAnimations()) {
         this.isPlayingShot = false;
@@ -2967,13 +3032,8 @@ class SnookerApp {
 
     const guide =
       this.appMode === 'practice' && !this.studio.playing && this.coach.guiding ? this.coach.lesson : null;
-    const basePreviewSpeed = guide?.masse ? guide.speed : this.strokeCtrl.cueSpeedLimit * 0.45;
-    const rawPreviewSpeed =
-      readout.isStroking && !aiActive && !onlineRemoteActive
-        ? readout.liveSpeedMs || basePreviewSpeed
-        : basePreviewSpeed;
-    const previewCueSpeed = Math.max(0.055, Math.round(rawPreviewSpeed / 0.05) * 0.05);
-
+    const previewCueSpeed = previewSpeed(this.strokeCtrl.cueSpeedLimit, guide?.speed,
+      readout.isStroking && !aiActive && !onlineRemoteActive ? readout.liveSpeedMs : undefined);
     this.sceneMgr.updateCueAndAim(this.balls, {
       aimAngle: activeAngle,
       elevation: effectiveElevation,
@@ -2982,7 +3042,7 @@ class SnookerApp {
       cuePullback: activePullback,
       cueLateralOffset: aiActive || onlineRemoteActive ? 0 : readout.cueLateralOffset,
       restType: clearance.restType,
-      previewCueSpeed: this.coach.demonstrating ? this.coach.lesson.speed : previewCueSpeed,
+      previewCueSpeed: aiActive ? this.aiPendingAction!.shot.cueSpeed : previewCueSpeed,
       visible: !this.isPlayingShot && !this.isPlacingCueBall && !this.studio.editing,
     });
     this.sceneMgr.updateCamera(
@@ -3087,7 +3147,7 @@ export function restoreGame(data: Recovery) {
   const desk = new MatchDesk();
   const sound = new SnookerSoundEngine();
   if (data.mode === 'practice') {
-    return startGame({ desk, sound, mode: 'practice', difficulty: 'club', studio: true, layout: data.layout });
+    return startGame({ desk, sound, mode: 'practice', difficulty: 'club', studio: true, pace: data.pace, layout: data.layout });
   }
   const tour = data.saved.tour;
   if (tour) {

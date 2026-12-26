@@ -250,7 +250,7 @@ if (!pool && (!mode || pro)) {
         desk.format = formatOf(save.state.tour.format);
         desk.style = save.style;
         save.state.tour.ready = Date.now();
-        void launch({ mode: save.mode, difficulty: save.difficulty, saved: save.state });
+        void launch({ mode: save.mode, difficulty: save.difficulty, pace: save.pace, saved: save.state });
       };
       get('feedback').before(b);
     }
