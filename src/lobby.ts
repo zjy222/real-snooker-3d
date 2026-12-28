@@ -38,7 +38,7 @@ document.querySelector('#app')!.innerHTML = `
 <dt>出杆</dt><dd>按住 Ctrl，鼠标先后拉再向前推</dd>
 <dt>俯视 / 退出瞄准</dt><dd>空格 / Esc 或 Tab，右键拖动不退出瞄准</dd>
 <dt>斯诺克职业赛</dt><dd>选赛制、球风、出场曲与自动瞄向</dd>
-<dt>走台 / 回放</dt><dd>Q 进入或返回，WASD 走台。回放可拖动进度条</dd>
+<dt>走台 / 回放</dt><dd>Q 进入或返回。点球锁定，拖动绕看，滚轮升降。WASD 解除锁定并移动，Shift 慢走。回放可拖动进度条</dd>
 <dt>球桌礼仪</dt><dd>T 拍桌赞赏，G 举手致意</dd>
 <dt>自由摆球</dt><dd>进入斯诺克练球房，选择自由摆球</dd>
 </dl>

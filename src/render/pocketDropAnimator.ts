@@ -12,6 +12,7 @@ export interface PocketDropCallbacks {
 
 export interface PocketVisualRef {
   hood?: THREE.Object3D;
+  net?: THREE.Mesh;
   baseHoodPos: THREE.Vector3;
 }
 
@@ -20,6 +21,9 @@ interface PocketSpringState {
   hoodVel: number;
   hoodDirX: number;
   hoodDirZ: number;
+  stretch: number;
+  speed: number;
+  load: number;
 }
 
 interface ActivePocketDrop {
@@ -147,6 +151,7 @@ export class PocketDropAnimator {
     if (this.lastVisuals) {
       for (const vis of this.lastVisuals.values()) {
         if (vis.hood) vis.hood.position.copy(vis.baseHoodPos);
+        if (vis.net?.morphTargetInfluences) vis.net.morphTargetInfluences[0] = 0;
       }
     }
     this.pocketSprings.clear();
@@ -155,7 +160,7 @@ export class PocketDropAnimator {
   private getSpring(pocketId: string): PocketSpringState {
     let s = this.pocketSprings.get(pocketId);
     if (!s) {
-      s = { hoodShake: 0, hoodVel: 0, hoodDirX: 0, hoodDirZ: 0 };
+      s = { hoodShake: 0, hoodVel: 0, hoodDirX: 0, hoodDirZ: 0, stretch: 0, speed: 0, load: 0 };
       this.pocketSprings.set(pocketId, s);
     }
     return s;
@@ -203,13 +208,17 @@ export class PocketDropAnimator {
         drop.pos.y += drop.vel.y * safeDt;
         drop.pos.z += drop.vel.z * safeDt;
 
-        // 2. Cylindrical leather pocket chute wall bounce(s)
-        const wallRadius = drop.pocket.dropRadius - Math.sqrt(Math.max(0,
+        // The bore narrows towards the lacing. Allow space for the upper
+        // binding and the cords on the far side of the oblique opening.
+        const lipRadius = drop.pocket.dropRadius - Math.sqrt(Math.max(0,
           BALL_RADIUS ** 2 - Math.max(0, drop.pos.z) ** 2));
+        const neckRadius = drop.pocket.dropRadius * 0.92 - BALL_RADIUS - 0.008;
+        const wallRadius = THREE.MathUtils.lerp(lipRadius, neckRadius,
+          THREE.MathUtils.smoothstep(-drop.pos.z, 0, -THROAT));
         const rx = drop.pos.x - cx;
         const ry = drop.pos.y - cy;
         const dist = Math.hypot(rx, ry);
-        if (dist > wallRadius && drop.pos.z > THROAT) {
+        if (dist > wallRadius && drop.pos.z > THROAT - 0.015) {
           const nx = rx / dist;
           const ny = ry / dist;
           drop.pos.x = cx + nx * wallRadius;
@@ -240,11 +249,19 @@ export class PocketDropAnimator {
           // Guide the ball outboard while the sleeve absorbs lateral motion.
           const f = Math.min(1, (THROAT - drop.pos.z) / (THROAT - EXIT));
           const y = sleeveY(drop.pocket, TABLE.halfWidth, f);
+          const spring = this.getSpring(drop.pocket.id);
+          spring.load = Math.max(spring.load, Math.sin(Math.PI * f));
           const damp = Math.exp(-safeDt * 55);
           drop.vel.x *= damp;
           drop.vel.y *= damp;
           drop.pos.x = cx + (drop.pos.x - cx) * (1 - f);
           drop.pos.y = y + (drop.pos.y - y) * (1 - f);
+          const deviation = Math.hypot(drop.pos.x - cx, drop.pos.y - y);
+          const room = neckRadius * (1 - THREE.MathUtils.smoothstep(f, 0, 0.32));
+          if (deviation > room) {
+            drop.pos.x = cx + (drop.pos.x - cx) * room / deviation;
+            drop.pos.y = y + (drop.pos.y - y) * room / deviation;
+          }
         }
         if (drop.pos.z <= EXIT) {
           const pocketId = drop.pocket.id;
@@ -351,13 +368,18 @@ export class PocketDropAnimator {
       }
     }
 
-    // Damped spring animation for pocket leather hoods
+    // The short net relaxes as soon as the ball rolls onto the fixed rails.
     const visuals = this.lastVisuals;
     for (const [pocketId, s] of this.pocketSprings) {
       s.hoodVel += (-360 * s.hoodShake - 26 * s.hoodVel) * safeDt;
       s.hoodShake += s.hoodVel * safeDt;
 
       const vis = visuals?.get(pocketId);
+      s.speed += (1700 * (s.load - s.stretch) - 50 * s.speed) * safeDt;
+      s.stretch += s.speed * safeDt;
+      s.load = 0;
+      const weights = vis?.net?.morphTargetInfluences;
+      if (weights) weights[0] = THREE.MathUtils.clamp(s.stretch, 0, 1);
       if (vis?.hood) {
         vis.hood.position.set(
           vis.baseHoodPos.x + s.hoodDirX * s.hoodShake,
@@ -367,9 +389,11 @@ export class PocketDropAnimator {
       }
       if (
         Math.abs(s.hoodShake) < 1e-4 &&
-        Math.abs(s.hoodVel) < 1e-3
+        Math.abs(s.hoodVel) < 1e-3 &&
+        Math.abs(s.stretch) < 1e-4 && Math.abs(s.speed) < 1e-3
       ) {
         if (vis?.hood) vis.hood.position.copy(vis.baseHoodPos);
+        if (weights) weights[0] = 0;
         this.pocketSprings.delete(pocketId);
       }
     }

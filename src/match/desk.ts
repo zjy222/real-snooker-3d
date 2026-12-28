@@ -16,7 +16,7 @@ export const formatsHtml = (value: number) =>
     .join('');
 export const deskMarkup = `
 <div class="quick-tools panel">
- <button class="btn" id="walk" title="沿球台走动，WASD 移动，Q 返回">走台 Q</button>
+ <button class="btn" id="walk" title="Q 进入或返回，点球锁定，拖动绕看，WASD 自由走台">走台 Q</button>
  <button class="btn" id="replay">回放</button>
  <button class="btn match-tool" id="showStats">数据</button>
  <button class="btn match-tool" id="tap" title="用球杆轻拍桌边 · T">好球 T</button>

@@ -306,7 +306,10 @@
   text-decoration: none;
   text-align: center;
 }
-.hud.viewing > :not(#review, .status-toast),
+canvas.sight-pick {
+  cursor: crosshair;
+}
+.hud.viewing > :not(#review, .status-toast, #raceClock),
 .hud.editing > :not(#editRack, .status-toast) {
   display: none !important;
 }

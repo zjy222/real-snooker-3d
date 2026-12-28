@@ -180,8 +180,10 @@ export class SnookerSceneManager {
 
     for (const p of TABLE.pockets) {
       const hood = tableGroup.getObjectByName(`pocket_hood_${p.id}`);
+      const net = tableGroup.getObjectByName('ring_net_' + p.id);
       this.pocketVisuals.set(p.id, {
         hood: hood ?? undefined,
+        net: net instanceof THREE.Mesh ? net : undefined,
         baseHoodPos: hood ? hood.position.clone() : new THREE.Vector3(),
       });
     }
@@ -629,6 +631,13 @@ export class SnookerSceneManager {
     const meshes = [...this.ballMeshes.values()].filter(mesh => mesh.visible);
     const hit = this.raycaster.intersectObjects(meshes, false)[0];
     return hit?.object.userData.ballId ?? null;
+  }
+
+  // Use the displayed position, including when scrubbing a replay.
+  visibleBallXY(id: string): Vec2 | null {
+    const mesh = this.ballMeshes.get(id);
+    if (!mesh?.visible || mesh.position.y < 0) return null;
+    return { x: mesh.position.x, y: -mesh.position.z };
   }
 
   screenToTableXY(clientX: number, clientY: number): Vec2 | null {

@@ -937,6 +937,10 @@ export function buildSnookerTableGroup(): THREE.Group {
   const lining = new THREE.MeshStandardMaterial({
     color: 0x332822, roughness: 0.76, side: THREE.DoubleSide, emissive: 0x171411,
   });
+  const cotton = new THREE.MeshStandardMaterial({
+    color: 0xf0e6cf, vertexColors: true, roughness: 0.96, metalness: 0,
+    emissive: 0x403a2c, emissiveIntensity: 0.41,
+  });
   const thread = new THREE.MeshStandardMaterial({ color: 0xb89663, roughness: 0.9 });
 
 
@@ -1111,7 +1115,19 @@ export function buildSnookerTableGroup(): THREE.Group {
     const runner = runnerGeometry(p, HW, TABLE.ballRadius);
     const wires = new THREE.Mesh(runner.metal, steel);
     wires.name = 'pocket_runner_' + p.id;
-    group.add(chute, binding, wires, new THREE.Mesh(runner.lining, lining));
+    // Knots and whipping are sub-pixel from the broadcast cameras.
+    const guide = new THREE.LOD();
+    guide.position.copy(physXYToThree(cx, cy, THROAT));
+    const place = (geometry: THREE.BufferGeometry) => {
+      const mesh = new THREE.Mesh(geometry, cotton);
+      mesh.position.copy(guide.position).negate();
+      return mesh;
+    };
+    const net = place(runner.net);
+    net.name = 'ring_net_' + p.id;
+    guide.addLevel(net, 0);
+    guide.addLevel(place(runner.distantNet), 1.4, 0.12);
+    group.add(chute, binding, wires, guide, new THREE.Mesh(runner.lining, lining));
 
     // Sculpted flush brass plate + open-mouth rolled leather collar
     const hoodGroup = new THREE.Group();

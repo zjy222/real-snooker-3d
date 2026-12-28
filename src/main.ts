@@ -10,6 +10,7 @@ import { previewSpeed, tableEngine, type Pace } from './physics/cloth';
 import { reaction, type Reaction } from './audio/audience';
 import { Studio, decode, encode, type Layout } from './practice/studio';
 import { Review } from './render/review';
+import { walkKey } from './render/walkCamera';
 import { PracticeCoach } from './practice/coach';
 import { lessons, lessonShot } from './practice/lessons';
 import { seal } from './identity';
@@ -561,14 +562,19 @@ class SnookerApp {
         this.review.active ||
         this.studio.editing ||
         document.querySelector('dialog[open]') ||
-        document.activeElement?.tagName === 'INPUT' ||
-        document.activeElement?.closest('.camera-panel')
+        document.activeElement?.closest('textarea,[contenteditable=true],input:not([type=range],[type=checkbox],[type=radio])')
       )
         return;
-      if (!e.repeat && e.code === 'KeyQ') {
+      const key = walkKey(e);
+      const directStep = (key === 'KeyA' || key === 'KeyD') && !e.shiftKey && !document.pointerLockElement &&
+        !this.strokeCtrl.getReadout().isStroking && !document.activeElement?.closest('select,input,.camera-panel');
+      if (!e.repeat && !e.ctrlKey && !e.altKey && !e.metaKey && (key === 'KeyQ' || directStep)) {
+        e.preventDefault();
         this.inspect(false);
+        if (directStep) this.review.startStep(key);
         return;
       }
+      if (document.activeElement?.closest('input,.camera-panel')) return;
       if (!e.repeat && (e.code === 'KeyG' || e.code === 'KeyT')) {
         this.gesture(e.code === 'KeyT' ? 'tap' : 'sorry');
         return;
@@ -1466,6 +1472,7 @@ class SnookerApp {
       () => this.saveProgress(),
     );
     if (this.desk.venue) this.sceneMgr.venue.set(this.desk.venue);
+    if (isEight) root.querySelector('#btnMenu')!.before(root.querySelector('#walk')!);
     bind('walk', () => this.inspect(false));
     bind('replay', () => this.inspect(true));
     bind('tap', () => this.gesture('tap'));
@@ -1627,6 +1634,10 @@ class SnookerApp {
     );
   }
   private inspect(replay: boolean) {
+    if (this.appMode === 'online_1v1' && !(this.onlinePlayers[0] && this.onlinePlayers[1])) {
+      this.showToast('等待双方入座后可走台');
+      return;
+    }
     if (
       this.review.active ||
       this.studio.editing ||
@@ -1640,7 +1651,7 @@ class SnookerApp {
       this.showToast('请在自己出杆前使用');
       return;
     }
-    if (this.isMatchMode() && this.matchState.tour?.format === 0 && this.matchState.phase !== 'frame_over') {
+    if (replay && this.isMatchMode() && this.matchState.tour?.format === 0 && this.matchState.phase !== 'frame_over') {
       this.showToast('限时赛结束后可回放');
       return;
     }
@@ -1674,6 +1685,7 @@ class SnookerApp {
             url.search = new URLSearchParams({ game: 'snooker', rack }).toString();
             window.open(url, '_blank', 'noopener');
           },
+      this.appMode !== 'online_1v1',
     );
   }
   private editStudio(layout?: Layout) {
@@ -1746,6 +1758,7 @@ class SnookerApp {
     }
     const updated = cup.expired(s, now);
     if (updated === s) return;
+    this.review.stop();
     this.matchState = updated;
     this.resumeTurn();
     this.sound.referee(

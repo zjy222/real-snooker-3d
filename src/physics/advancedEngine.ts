@@ -6,6 +6,7 @@ import type {
   TableGeometry, TouchingBallInfo, Vec2, Vec3,
 } from '../core/types';
 import { BaselinePhysicsEngine } from './baselineEngine';
+import { throwFriction } from './contactFriction';
 
 const TIME_EPS = 1e-10;
 const CLUSTER_WINDOW = 1e-6;
@@ -86,6 +87,8 @@ interface Contact {
   mu: number;
   muVertical: number;
   noseLever: number;
+  noseHeight: number;
+  rollTransfer: number;
   normalImpulse: number;
   tangentImpulse: number;
   verticalImpulse: number;
@@ -598,8 +601,12 @@ function contactFor(hit: SolidHit, table: TableGeometry, config: PhysicsConfig):
   // Slip speed makes ball-ball throw strongest on slow cuts. On cushions/jaws, signed
   // Running vs Check Side friction differentiates easing from checking without a dead zone.
   let mu: number;
-  if (hit.kind === 'pair') {
-    mu = config.muBallBall * (0.36 + 1.12 / (1 + Math.abs(slip) / 0.40 + speed / 2.4));
+  if (b) {
+    // Second tangent = n × t. Use the spin at impact, not the cue-tip
+    // setting: draw may already have turned into forward roll on the cloth.
+    const vertical = horizontal * (a.vel.z - bv.z) - nz * (vx * nx + vy * ny) / (horizontal || 1)
+      - radius * (tx * (a.omega.x + b.ball.omega.x) + ty * (a.omega.y + b.ball.omega.y));
+    mu = throwFriction(config.muBallBall, speed, slip, table === POOL_TABLE ? 0 : vertical);
   } else {
     const vSpin = radius * horizontal * a.omega.z;
     const spinSpeed = Math.abs(vSpin);
@@ -626,8 +633,24 @@ function contactFor(hit: SolidHit, table: TableGeometry, config: PhysicsConfig):
   }
   const muVertical = hit.kind === 'pair' ? 0 : hit.kind === 'cushion' ? 0.21 : 0.17;
   const noseLever = hit.kind === 'pair' ? 0 : hit.kind === 'cushion' ? 0.045 : 0.035;
+  // A raised rubber nose exerts a torque about both horizontal axes. The
+  // compliant face only transmits part of the forward roll through rebound.
+  let noseHeight = 0;
+  if (hit.kind === 'cushion' && table !== POOL_TABLE) {
+    const side = radius * a.omega.z;
+    const oblique = vt * vt / (vt * vt + 0.04 * speed * speed + 1e-9);
+    // Effective additional lever for oblique rolling contact, not a new
+    // restitution coefficient. Side slip limits grip; with fast normal
+    // impacts the rubber compresses and the extra moment falls off. These
+    // are smooth fit parameters for this cloth and cushion, not WPBSA specs.
+    const grip = speed * speed / (speed * speed + 0.68 + 36 * side * side);
+    const compliance = 1 / (1 + (speed / 1.9) ** 6);
+    noseHeight = Math.max(0, Math.min(0.4, table.cushionHeight / radius - 1)) * oblique * grip * compliance;
+  }
+  const forward = radius * (tx * a.omega.x + ty * a.omega.y);
+  const rollTransfer = noseHeight * Math.min(1, Math.max(0, forward) / Math.max(speed, 0.05)) * 0.35;
   return { hit, b, nx, ny, nz, tx, ty, spinArm: horizontal, initialClosing: closing, eRest: e,
-    reboundSpeed: e * speed, mu, muVertical, noseLever, normalImpulse: 0, tangentImpulse: 0,
+    reboundSpeed: e * speed, mu, muVertical, noseLever, noseHeight, rollTransfer, normalImpulse: 0, tangentImpulse: 0,
     verticalImpulse: 0, penetration, position };
 }
 
@@ -721,6 +744,17 @@ function applyPassivityAndPenetration(
   contacts: readonly Contact[],
   radius: number,
 ): void {
+  // Apply the moment of the accumulated cushion impulse once in both solvers.
+  // Otherwise the pre-impact roll along the rail survives undiminished and
+  // cloth friction bends soft kicks far down the rail after separation.
+  for (const c of contacts) {
+    if (!c.noseHeight) continue;
+    const w = c.hit.a.ball.omega;
+    const turn = 2.5 / radius * c.tangentImpulse * c.noseHeight;
+    const pitch = 2.5 / radius * c.normalImpulse * c.rollTransfer;
+    w.x += turn * c.nx - pitch * c.tx;
+    w.y += turn * c.ny - pitch * c.ty;
+  }
   // In a constrained cluster Newton restitution targets can conflict. Scale the
   // whole resulting impulse vector to the passive kinetic-energy bound if needed.
   const inertia = 0.4 * radius * radius;
@@ -915,6 +949,7 @@ function solveHertzWaveCluster(
                 c.ty * (ba.omega.x + (bb ? bb.omega.x : 0))));
       const maxJt = c.mu * dn;
       const jt = Math.max(-maxJt, Math.min(maxJt, slip / (3.5 * massFactor)));
+      c.tangentImpulse += jt;
 
       dvx[ia] -= jt * c.tx;
       dvy[ia] -= jt * c.ty;

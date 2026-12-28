@@ -1,11 +1,11 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { Mesh } from 'three';
+import { Mesh, Vector3 } from 'three';
 import { createPracticeDrill, DEFAULT_CUE_MASS, SNOOKER_TABLE } from '../src/core/constants';
 import type { ShotInput } from '../src/core/types';
 import { poolRack } from '../src/eight/equipment';
 import { previewSpeed, tableEngine, type Pace } from '../src/physics/cloth';
 import { lessons, lessonShot } from '../src/practice/lessons';
-import { RunnerLoad, runnerGeometry, runnerPoint, slotDistance } from '../src/render/pocketRunner';
+import { EXIT, THROAT, RunnerLoad, runnerGeometry, runnerPoint, slotDistance } from '../src/render/pocketRunner';
 import { shaftPitch } from '../src/render/cueSightline';
 import { PocketDropAnimator } from '../src/render/pocketDropAnimator';
 import { aim, type Tasks } from '../src/simulation/jobs';
@@ -129,6 +129,42 @@ describe('Teaching and solver', () => {
 
 describe('Pocket runners', () => {
   const pocket = SNOOKER_TABLE.pockets[0];
+  it('keeps the short net open through both rings during a fast oblique drop', () => {
+    const { halfWidth, ballRadius, pockets } = SNOOKER_TABLE;
+    for (const p of [pockets[0], pockets[4]]) {
+      const runner = runnerGeometry(p, halfWidth, ballRadius);
+      const net = new Mesh(runner.net);
+      const pos = runner.net.getAttribute('position'), flex = runner.net.morphAttributes.position[0];
+      const visuals = new Map([[p.id, { net, baseHoodPos: new Vector3() }]]);
+      const ball = new Mesh(), meshes = new Map([['red_1', ball]]);
+      const drop = new PocketDropAnimator();
+      const dx = p.dropCenter.x ? 0.045 : 0;
+      const dy = -Math.sqrt(p.dropRadius ** 2 - dx ** 2);
+      drop.startDrop('red_1', p, { x: p.dropCenter.x + dx, y: p.dropCenter.y + dy, z: ballRadius },
+        { x: -2.4 * dx / p.dropRadius, y: -2.4 * dy / p.dropRadius, z: 0 }, { x: 0, y: 0, z: 0 });
+      let peak = 0, nearest = Infinity;
+      for (let frame = 0; frame < 60; frame++) {
+        drop.update(1 / 180, meshes, new Map(), {}, visuals);
+        const weight = net.morphTargetInfluences![0];
+        peak = Math.max(peak, weight);
+        const { x, y, z } = ball.position;
+        if (y > THROAT + ballRadius || y < EXIT - ballRadius) continue;
+        for (let i = 0; i < pos.count; i++) {
+          const distance = (pos.getX(i) + weight * flex.getX(i) - x) ** 2
+            + (pos.getY(i) + weight * flex.getY(i) - y) ** 2
+            + (pos.getZ(i) + weight * flex.getZ(i) - z) ** 2;
+          nearest = Math.min(nearest, distance);
+        }
+      }
+      expect(nearest).toBeGreaterThan(ballRadius ** 2);
+      expect(peak).toBeGreaterThan(0.2);
+      expect(ball.position.y).toBeLessThan(EXIT);
+      drop.update(1, meshes, new Map(), {}, visuals);
+      expect(net.morphTargetInfluences![0]).toBe(0);
+      for (const geo of Object.values(runner)) geo.dispose();
+    }
+  });
+
   it('aligns six touching balls on each sloped rail on both tables', () => {
     for (const eight of [true, false]) {
       const { ballRadius, halfWidth, pockets } = tableEngine(eight).table;

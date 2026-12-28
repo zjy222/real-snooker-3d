@@ -1,10 +1,13 @@
-import type { BallState, IPhysicsEngine, ShotSimulationResult as Result } from '../core/types';
+import type { BallState, IPhysicsEngine, ShotSimulationResult as Result, Vec2 } from '../core/types';
+import { WalkCamera, WalkKeys, walkKey } from './walkCamera';
 import type { SnookerSceneManager } from './sceneManager';
 import { direction, runnerY } from './pocketRunner';
 import { TABLE, isEight } from './tableProfile';
 import { tableEngine, type Pace } from '../physics/cloth';
 
 type RecordShot = Pick<Result, 'initialBalls' | 'shot'> & { title: string; pace?: Pace };
+const freeHint = '点球锁定　拖动转头　WASD 移动　Shift 慢走　滚轮升降';
+const lockHint = '已锁定　拖动绕看　滚轮升降　WASD 解除锁定';
 export class Review {
   private bar = document.querySelector<HTMLElement>('#review')!;
   private list: RecordShot[] = [];
@@ -18,11 +21,15 @@ export class Review {
   private dropTime = 0;
   private pots: Result['events'] = [];
   private nextPot = 0;
-  private yaw = Math.PI;
-  private elevation = 0.86;
+  private walk = new WalkCamera(TABLE);
+  private sightFrom: Vec2 | null = null;
+  private picking = false;
+  private drag: { id: number; x: number; y: number; moved: boolean } | null = null;
+  private overhead = { x: 0, y: 0, zoom: 1 };
+  private trackedBall: string | null = null;
   private focus = -1;
   private pocket = 0;
-  private keys = new Set<string>();
+  private keys = new WalkKeys();
   private balls: BallState[] = [];
   private lastAngle = 0;
   active = false;
@@ -36,29 +43,67 @@ export class Review {
     private note: (s: string) => void,
   ) {
     const canvas = view.renderer.domElement;
+    canvas.addEventListener('pointerdown', (e) => {
+      if (!this.active || e.button !== 0) return;
+      if (this.picking) {
+        this.pickSight(e.clientX, e.clientY);
+        return;
+      }
+      if (this.mode >= 3) return;
+      this.drag = { id: e.pointerId, x: e.clientX, y: e.clientY, moved: false };
+      canvas.setPointerCapture(e.pointerId);
+    });
+    canvas.addEventListener('lostpointercapture', e => {
+      if (this.drag?.id === e.pointerId) this.drag = null;
+    });
+    canvas.addEventListener('pointerup', e => {
+      const drag = this.drag;
+      if (!drag || drag.id !== e.pointerId) return;
+      this.drag = null;
+      if (drag.moved || !this.active || Math.hypot(e.clientX - drag.x, e.clientY - drag.y) > 3) return;
+      const id = this.view.pickBall(e.clientX, e.clientY);
+      if (id) this.lockBall(id);
+    });
     canvas.addEventListener('pointermove', (e) => {
-      if (this.active && e.buttons === 1) {
-        this.mode = 1;
-        const speed = this.view.cameraOptions.sensitivity;
-        this.move(e.movementX * 0.009 * speed, -e.movementY * 0.005 * speed);
+      const drag = this.drag;
+      if (!this.active || this.picking || e.buttons !== 1 || drag?.id !== e.pointerId) return;
+      const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
+      if (!drag.moved && Math.hypot(dx, dy) <= 3) return;
+      drag.moved = true;
+      drag.x = e.clientX;
+      drag.y = e.clientY;
+      if (this.mode === 0) {
+        const cam = this.view.camera;
+        const scale = 2 * cam.position.y * Math.tan(cam.fov * Math.PI / 360) / canvas.clientHeight;
+        this.overhead.x = Math.max(-TABLE.halfLength, Math.min(TABLE.halfLength, this.overhead.x - dx * scale));
+        this.overhead.y = Math.max(-TABLE.halfWidth, Math.min(TABLE.halfWidth, this.overhead.y + dy * scale));
+      } else if (this.mode === 1) {
+        const speed = this.view.cameraOptions.sensitivity * (e.shiftKey ? 0.25 : 1);
+        this.walk.turn(dx * speed, dy * speed);
       }
     });
     canvas.addEventListener('wheel', (e) => {
       if (this.active) {
-        this.mode = 1;
-        this.move(0, -e.deltaY * 0.001);
-      }
-    });
-    window.addEventListener('keydown', (e) => {
-      if (!this.active) return;
-      const k = e.key.toLowerCase();
-      if (k === 'escape' || k === 'q') {
-        this.stop();
         e.preventDefault();
-      } else this.keys.add(k);
+        if (this.picking) return;
+        const delta = -e.deltaY * (e.deltaMode ? 0.025 : 0.0008);
+        if (this.mode === 0) this.overhead.zoom = Math.max(0.8, Math.min(4, this.overhead.zoom * Math.exp(delta)));
+        else if (this.mode === 1) this.walk.lift(delta);
+      }
+    }, { passive: false });
+    window.addEventListener('keydown', (e) => {
+      if (!this.active || e.ctrlKey || e.metaKey || e.altKey) return;
+      const k = walkKey(e);
+      if (k === 'Escape' || k === 'KeyQ') {
+        e.preventDefault();
+        if (!e.repeat) this.stop();
+      } else if (!this.picking && this.keys.press(k)) e.preventDefault();
     });
-    window.addEventListener('keyup', (e) => this.keys.delete(e.key.toLowerCase()));
-    window.addEventListener('blur', () => this.keys.clear());
+    window.addEventListener('keyup', (e) => this.keys.release(walkKey(e)));
+    window.addEventListener('blur', () => {
+      this.keys.clear();
+      this.drag = null;
+    });
   }
   get count() {
     return this.list.length;
@@ -69,13 +114,13 @@ export class Review {
   record(r: Result, title: string) {
     this.list.push({ initialBalls: r.initialBalls, shot: r.shot, title, pace: this.view.pace });
   }
-  start(replay: boolean, balls: BallState[], angle: number, train?: (r: Result) => void) {
+  start(replay: boolean, balls: BallState[], angle: number, train?: (r: Result) => void, allowSight = false) {
     this.active = true;
     this.balls = balls;
     this.lastAngle = angle;
     this.keys.clear();
     this.mode = replay ? 0 : 1;
-    this.yaw = Math.PI - angle;
+    this.resetWalk();
     this.focus = -1;
     this.bar.classList.remove('hidden');
     document.querySelector('.hud')!.classList.add('viewing');
@@ -86,23 +131,38 @@ export class Review {
      <select class="select" id="speed" aria-label="回放速度"><option value=".25">¼ 倍</option><option value=".5" selected>½ 倍</option><option value="1">原速</option></select>
      <input id="seek" type="range" step=".001" min="0" aria-label="进度"/>
      <span id="replayTime"></span><button class="btn" id="hit">首碰</button><button class="btn" id="runnerReplay">落袋</button>${train ? '<button class="btn" id="practiceReplay" title="新标签页还原出杆前的球型">练这一杆 ↗</button>' : ''}<button class="btn" id="bookmark">收藏</button><button class="btn" id="saved">看收藏</button>`
-        : '<span>A / D 沿台移动　W / S 调整高度　拖动旋转</span>'
+        : `<span id="walkHint">${freeHint}</span>`
     }
-     <button class="btn" id="birds">俯视</button><button class="btn" id="railCam">走台</button><button class="btn" id="focus">观察目标</button>
+     <button class="btn" id="birds">俯视</button><button class="btn" id="railCam">自由走台</button>
+     <button class="btn" id="homeCam">回母球</button><button class="btn" id="focus">看下一球</button>
+     ${allowSight && !replay ? '<button class="btn" id="sight" title="依次点选两处，站到球路延长线上">看球路</button>' : ''}
      <button class="btn primary" id="leaveView">返回 Q</button></div>`;
     const el = (id: string) => this.bar.querySelector<HTMLButtonElement>('#' + id)!;
     el('leaveView').onclick = () => this.stop();
-    el('birds').onclick = () => (this.mode = 0);
-    el('railCam').onclick = () => (this.mode = 1);
+    this.bar.addEventListener('click', this.cancelPick, true);
+    el('birds').onclick = () => {
+      this.showOverhead();
+      this.hint('点球锁定　拖动平移　滚轮缩放　再点俯视复位');
+    };
+    el('railCam').onclick = () => {
+      this.mode = 1;
+      this.releaseFocus();
+    };
+    el('homeCam').onclick = () => {
+      this.resetWalk();
+      this.mode = 1;
+      this.hint(freeHint);
+    };
+    if (el('sight')) el('sight').onclick = () => {
+      this.showOverhead();
+      this.picking = true;
+      this.view.renderer.domElement.classList.add('sight-pick');
+      el('walkHint').textContent = '① 点击起点球或台面上的一点';
+    };
     el('focus').onclick = () => {
-      const targets = (this.result?.initialBalls ?? balls).filter((b) => b.status === 'on_table');
-      this.focus = (this.focus + 1) % targets.length;
-      this.mode = 2;
-      const b = targets[this.focus];
-      if (b) {
-        this.yaw = Math.atan2(-b.pos.y, b.pos.x);
-        this.elevation = 0.51;
-      }
+      const targets = this.visibleTargets();
+      if (!targets.length) return;
+      this.lockBall(targets[(this.focus + 1) % targets.length].id);
     };
     if (!replay) {
       const button = document.createElement('button');
@@ -120,6 +180,8 @@ export class Review {
       el('leaveView').before(button, lip);
       this.pocket = TABLE.pockets.findIndex(p => balls.some(b => b.status === 'potted' && b.pocketedIn === p.id));
       button.onclick = () => {
+        this.releaseFocus();
+        this.hint('再次点击切换袋口　点自由走台返回');
         lip.hidden = false;
         this.pocket = this.mode >= 3 ? (this.pocket + 1) % TABLE.pockets.length : Math.max(0, this.pocket);
         if (this.mode < 3) this.mode = 3;
@@ -134,10 +196,11 @@ export class Review {
       this.replayPace = record.pace ?? 'standard';
       const engine = this.replayPace === 'standard' ? this.engine : tableEngine(isEight, this.replayPace);
       this.result = engine.simulateShot(record.initialBalls, record.shot);
+      this.resetWalk();
       this.view.syncBallsInitial(this.result.initialBalls);
       this.time = 0;
       this.playing = true;
-      this.mode = 0;
+      this.showOverhead();
       this.focus = -1;
       pause.textContent = '暂停';
       this.pots = this.result.events.filter(e => e.type === 'ball_pocket' && e.pocketId);
@@ -148,6 +211,7 @@ export class Review {
       runner.onclick = () => {
         const event = this.pots[potIndex];
         if (!event) return;
+        this.releaseFocus();
         this.pocket = TABLE.pockets.findIndex(p => p.id === event.pocketId);
         this.mode = 3;
         this.time = Math.max(0, event.time - 0.12);
@@ -207,6 +271,9 @@ export class Review {
   stop() {
     if (!this.active) return;
     this.active = false;
+    this.cancelPick();
+    this.drag = null;
+    this.keys.clear();
     if (this.result) this.view.syncBallsInitial(this.balls);
     this.result = null;
     this.bar.classList.add('hidden');
@@ -214,17 +281,71 @@ export class Review {
     this.exit();
     this.view.triggerCameraTransition(0.35);
   }
-  private move(dx: number, dy: number) {
-    this.yaw += dx;
-    this.elevation = Math.min(1.65, Math.max(0.105, this.elevation + dy));
+  private resetWalk() {
+    this.trackedBall = null;
+    const cue = (this.result?.initialBalls ?? this.balls).find(b => b.id === 'cue');
+    this.walk.place(cue?.pos ?? { x: 0, y: 0 }, this.result?.shot.aimAngle ?? this.lastAngle);
+  }
+  private hint(text: string) {
+    const label = this.bar.querySelector('#walkHint');
+    if (label) label.textContent = text;
+  }
+  private showOverhead() {
+    this.keys.clear();
+    this.releaseFocus();
+    this.mode = 0;
+    this.overhead = { x: 0, y: 0, zoom: 1 };
+  }
+  private visibleTargets() {
+    return (this.result?.initialBalls ?? this.balls).filter(b => b.status === 'on_table' && this.view.visibleBallXY(b.id));
+  }
+  private lockBall(id: string) {
+    const point = this.view.visibleBallXY(id);
+    if (!point) return;
+    this.keys.clear();
+    this.focus = this.visibleTargets().findIndex(b => b.id === id);
+    this.trackedBall = id;
+    this.mode = 1;
+    this.walk.lockOn(point);
+    this.hint(lockHint);
+  }
+  private releaseFocus() {
+    this.trackedBall = null;
+    this.walk.unlock();
+    this.hint(freeHint);
+  }
+  private cancelPick = () => {
+    if (!this.picking) return;
+    this.picking = false;
+    this.sightFrom = null;
+    this.view.renderer.domElement.classList.remove('sight-pick');
+    this.hint(freeHint);
+  };
+  private pickSight(x: number, y: number) {
+    const pt = this.view.screenToTableXY(x, y);
+    if (!pt || Math.abs(pt.x) > TABLE.halfLength + 0.1 || Math.abs(pt.y) > TABLE.halfWidth + 0.1) return;
+    const id = this.view.pickBall(x, y);
+    const ball = this.balls.find(b => b.id === id && b.status === 'on_table');
+    const pocket = TABLE.pockets.find(p => Math.hypot(p.dropCenter.x - pt.x, p.dropCenter.y - pt.y) < 0.065);
+    const point = ball?.pos ?? pocket?.dropCenter ?? pt;
+    const hint = this.bar.querySelector('#walkHint')!;
+    if (!this.sightFrom) {
+      this.sightFrom = point;
+      hint.textContent = '② 点击目标球、袋口或台面上的一点';
+    } else if (this.walk.sight(this.sightFrom, point)) {
+      this.cancelPick();
+      this.mode = 1;
+      this.hint('已锁定起点　拖动绕看　滚轮升降　WASD 解除锁定');
+    } else hint.textContent = '两点太近，请重新选择终点';
+  }
+  startStep(key: string) {
+    if (this.active) this.keys.press(key);
   }
   render(dt: number) {
-    const held = (k: string) => Number(this.keys.has(k));
-    const dx = held('d') - held('a'),
-      dy = held('w') - held('s');
-    if (dx || dy) {
-      if (!this.mode || this.mode >= 3) this.mode = 1;
-      this.move(dx * dt * this.view.cameraOptions.sensitivity, dy * dt * 0.7 * this.view.cameraOptions.sensitivity);
+    const wasLocked = this.walk.locked;
+    if (this.keys.step(this.walk, dt)) {
+      if (wasLocked || this.mode !== 1) this.releaseFocus();
+      this.mode = 1;
     }
     const r = this.result;
     if (r) {
@@ -264,8 +385,10 @@ export class Review {
     }
     const cam = this.view.camera;
     if (!this.mode) {
-      cam.position.set(0, Math.max(3.7, (TABLE.halfLength + 0.35) / (Math.tan(cam.fov * Math.PI / 360) * cam.aspect)), 0.0001);
-      cam.lookAt(0, 0, 0);
+      const { x, y, zoom } = this.overhead;
+      const span = Math.max(TABLE.halfWidth + 0.36, (TABLE.halfLength + 0.3) / cam.aspect);
+      cam.position.set(x, span / (zoom * Math.tan(cam.fov * Math.PI / 360)), -y + 0.0001);
+      cam.lookAt(x, 0, -y);
     } else if (this.mode === 4) {
       const { x, y } = TABLE.pockets[this.pocket].dropCenter;
       const d = 0.22 / Math.tan(cam.fov * Math.PI / 360);
@@ -281,19 +404,14 @@ export class Review {
       cam.position.set(x - sign * d * 0.28, -0.147, -y - d * Math.sign(y));
       cam.lookAt(x, -0.174, -y);
     } else {
-      const x = Math.cos(this.yaw),
-        z = Math.sin(this.yaw);
-      const dist =
-        1 / Math.max(Math.abs(x) / (TABLE.halfLength + 0.48), Math.abs(z) / (TABLE.halfWidth + 0.48));
-      const focus = (r?.initialBalls ?? this.balls).filter((b) => b.status === 'on_table')[this.focus];
-      let tx = 0,
-        tz = 0;
-      if (this.mode === 2 && focus) {
-        tx = focus.pos.x;
-        tz = -focus.pos.y;
+      if (r && this.trackedBall) {
+        const point = this.view.visibleBallXY(this.trackedBall);
+        if (point) this.walk.lockOn(point);
+        else this.releaseFocus();
       }
-      cam.position.set(dist * x, this.elevation, dist * z);
-      cam.lookAt(tx, 0.015, tz);
+      const { x, y, yaw, pitch, height } = this.walk;
+      cam.position.set(x, height, -y);
+      cam.lookAt(x + Math.cos(yaw), height - Math.tan(pitch), -y - Math.sin(yaw));
     }
     this.view.render();
   }

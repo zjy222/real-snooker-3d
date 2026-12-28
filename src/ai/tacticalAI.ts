@@ -8,6 +8,7 @@ import type {
   TableGeometry, TouchingBallInfo, Vec2,
 } from '../core/types';
 import { AdvancedPhysicsEngine } from '../physics/advancedEngine';
+import { throwFriction } from '../physics/contactFriction';
 import {
   applyFoulDecision, declareFreeBall, evaluateShot, isSnookeredOnAllTargets, nominateColor, placeCueBallInD,
 } from '../rules/snookerRules';
@@ -377,12 +378,24 @@ function potCandidate(route: PotRoute, physics: IPhysicsEngine, stroke: typeof C
   const objectSpeed = 1.40 * Math.sqrt(2 * roll * (objectDistance + 0.08)) + 0.14;
   const strikeSpeed = objectSpeed / (0.96 * cut);
   const speed = clamp(Math.sqrt(strikeSpeed ** 2 + 0.98 * cueDistance) * stroke.pace, 0.48, 4.0);
-  const impactSpeed = Math.max(0.35, speed * (cueDistance > 0.7 ? 0.97 : 1.17));
-  const slip = cross(objectDirection, cueDirection) * impactSpeed;
-  // At a cut, translate the intended pocket line back to a line of centres
-  // using the same slip/stick impulse limits as the ball collision model.
+  // Estimate residual spin at contact for the ghost-ball seed. Sliding changes
+  // R*omega by 2.5 times the change in speed until the two coincide.
+  const initial = physics.computeCueImpact({
+    cueSpeed: speed, cueMass: DEFAULT_CUE_MASS, tipOffsetX: 0, tipOffsetY: stroke.tip * table.ballRadius,
+    aimAngle: 0, elevation: NORMAL_ELEVATION, lateralErrorRad: 0, chalkLevel: 1,
+  });
+  const rollSpeed = table.ballRadius * initial.omega.y;
+  const change = Math.min(Math.max(0, initial.vel.x - rollSpeed) / 3.5,
+    initial.vel.x - Math.sqrt(Math.max(0, initial.vel.x ** 2 - 2 * config.gravity * config.muSlide * cueDistance)));
+  const slideExit = initial.vel.x - change;
+  const slideDistance = (initial.vel.x ** 2 - slideExit ** 2) / Math.max(1e-6, 2 * config.gravity * config.muSlide);
+  const impactSpeed = Math.sqrt(Math.max(0.35 ** 2, slideExit ** 2 - 2 * roll * Math.max(0, cueDistance - slideDistance)));
   const normalSpeed = impactSpeed * cut;
-  const mu = config.muBallBall * (0.36 + 1.12 / (1 + Math.abs(slip) / 0.40 + normalSpeed / 2.4));
+  const slip = cross(objectDirection, cueDirection) * impactSpeed;
+  const spinRatio = (rollSpeed + 2.5 * change) / Math.max(0.01, slideExit);
+  // Bias the seed slightly towards the stun limit to allow for delivery
+  // variation. The full forward simulation always uses the actual spin.
+  const mu = throwFriction(config.muBallBall, normalSpeed, slip, 0.8 * normalSpeed * spinRatio);
   const impulse = normalSpeed * (1 + config.eBallBall) * 0.5;
   const throwAngle = Math.atan2(clamp(slip / 7, -mu * impulse, mu * impulse), impulse);
   const ghost = along(option.ball.pos, direction(angleOf(objectDirection) - correctionScale * throwAngle), -2 * table.ballRadius);
@@ -450,7 +463,7 @@ function safetyCandidates(position: Position, options: readonly Option[], physic
       const transfer = (1 + config.eBallBall) * 0.5 * dot(ray, normal);
       const residual = along(ray, normal, -transfer);
       const incoming = length(delta(cue, contact));
-      for (const speed of [clamp(0.54 + 0.43 * incoming, 0.55, 1.72), 2.35, 3.45, 4.30]) {
+      for (const speed of [clamp(0.54 + 0.43 * incoming, 0.55, 1.72), 2.35, 3.30, 4.15]) {
         const impact = Math.sqrt(Math.max(0, (1.16 * speed) ** 2 - 1.1 * incoming));
         if (impact < 0.1) continue;
         const leave = predictLeave(contact, unit(residual), 0.77 * impact * length(residual), physics);
@@ -601,11 +614,10 @@ function bankRoutes(position: Position, options: readonly Option[], rails: reado
   }
   const routes: BankRoute[] = [];
   const radius = table.ballRadius;
-  // A rolling ball retains its pre-cushion horizontal spin. The subsequent skid
-  // reduces its rebound normal speed, so the apparent mirror is deeper than an
-  // elastic reflection. Keep elastic and intermediate paths for sliding arrivals.
-  const rollingNormal = Math.max(0.19, (2.5 * (config.eCushion - 0.04) - 1) / 3.5);
-  const rollingMirror = clamp(0.67 / rollingNormal, 1, 3.4);
+  // Seed the unfolded path with the effective rolling rebound; the simulation
+  // below refines it for incidence, travel after the rail and residual spin.
+  const rollingNormal = (2.5 * (config.eCushion - 0.06) + 0.16) / 3.5;
+  const rollingMirror = clamp(0.91 / Math.max(0.19, rollingNormal), 1, 3.4);
   for (const option of options) {
     for (const sequence of sequences) {
       for (const reflection of [rollingMirror, rollingMirror * 1.14, rollingMirror * 0.78, 1.45, 1]) {
@@ -1246,7 +1258,12 @@ export class TacticalSnookerAI implements ISnookerAI {
         if (trial && covers(trial)) full = trial;
       }
       if (full) {
-        const action = this.executeWithError(full, skill, aimNoise, paceNoise);
+        // A decision to play on can depend entirely on this cover. Check
+        // the planned delivery as well as the ideal line before committing.
+        let action = this.executeWithError(full, skill, aimNoise, paceNoise);
+        const rehearsal = test({ ...full.candidate, action }, trials.length + 1);
+        if (rehearsal && !covers(rehearsal))
+          action = this.executeWithError(full, skill, aimNoise * 0.5, paceNoise * 0.5);
         action.plannedFullSnooker = true;
         if (difficult) action.plannedDifficultEscape = true;
         action.thoughtSummary = on === 'pink' ? '用黑球完全挡住粉球，争取罚分追赶'

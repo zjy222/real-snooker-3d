@@ -447,6 +447,66 @@ describe('Sprint 2 continuous physics', () => {
     expect(aboveGearing.spin).toBeLessThan(0);
   });
 
+  it('shares ball friction between cut and vertical slip for either sign of spin', () => {
+    const engine = new AdvancedPhysicsEngine({ ...losslessCloth, maxSimTime: 0.2 });
+    const angle = Math.PI / 6;
+    const deflection = (spin: number, sign: number) => {
+      const striker = ball('yellow', 'yellow', 0, 0);
+      striker.vel.x = 1;
+      striker.omega.y = spin / BALL_RADIUS;
+      const red = ball('red', 'red', 0.15, sign * BALL_RADIUS);
+      const result = engine.simulateShot([ball('cue', 'cue', -1, 0), striker, red], makeShot({ cueSpeed: 0 }));
+      const out = result.finalBalls[2].vel;
+      expect(out.x).toBeGreaterThan(0);
+      return angle - sign * Math.atan2(out.y, out.x);
+    };
+    const stun = deflection(0, 1);
+    const roll = deflection(1, 1);
+    expect(roll).toBeGreaterThan(0);
+    expect(roll).toBeLessThan(stun * 0.6);
+    expect(roll).toBeCloseTo(deflection(-1, 1), 8);
+    expect(roll).toBeCloseTo(deflection(1, -1), 8);
+    expect(deflection(0.5, 1)).toBeGreaterThan(roll);
+    expect(deflection(0.5, 1)).toBeLessThan(stun);
+  });
+
+  it('keeps a natural centre hit on a 30 degree cut consistent over different deliveries', () => {
+    const angles = [1, 1.5, 2, 2.5, 3, 4].map(cueSpeed => {
+      const red = ball('red', 'red', 0.7 + 2 * BALL_RADIUS * Math.cos(Math.PI / 6), BALL_RADIUS);
+      const r = defaultPhysicsEngine.simulateShot([ball('cue', 'cue', 0, 0), red], makeShot({ cueSpeed, elevation: 0.028 }));
+      const hit = r.events.find(e => e.type === 'ball_ball')!;
+      const v = r.frames.find(f => f.time > hit.time)!.balls[1].vel;
+      return Math.atan2(v.y, v.x) * 180 / Math.PI;
+    });
+    expect(Math.max(...angles)).toBeLessThan(30);
+    expect(Math.max(...angles) - Math.min(...angles)).toBeLessThan(0.55);
+  });
+
+  it.each([15, 30, 45])('bounds one-rail spread at %i degrees without removing speed effects', degrees => {
+    // Compare paths at equal distances from the bounce, not at equal times
+    // or final rest. A faster white should still travel considerably farther.
+    const distance = 0.60;
+    const angles = [1.5, 2, 2.5, 3].map(cueSpeed => {
+      const x = HALF_LENGTH - BALL_RADIUS;
+      const cue = ball('cue', 'cue', x - 0.70, -0.48);
+      const r = defaultPhysicsEngine.simulateShot([cue], makeShot({
+        aimAngle: degrees * Math.PI / 180, cueSpeed, elevation: 0.028,
+      }));
+      const hit = r.events.find(e => e.type === 'ball_cushion')!;
+      expect(hit.cushionId).toBe('top');
+      const y = hit.position.y;
+      const range = (point: { x: number; y: number }) => Math.hypot(point.x - x, point.y - y);
+      const i = r.frames.findIndex(f => f.time > hit.time && range(f.balls[0].pos) >= distance);
+      expect(i).toBeGreaterThan(0);
+      const a = r.frames[i - 1].balls[0].pos, b = r.frames[i].balls[0].pos;
+      const t = (distance - range(a)) / (range(b) - range(a));
+      return Math.atan2(a.y + t * (b.y - a.y) - y, x - a.x - t * (b.x - a.x));
+    });
+    const spread = 2 * distance * Math.sin((Math.max(...angles) - Math.min(...angles)) / 2);
+    expect(spread).toBeLessThan(0.035);
+    expect(angles[0]).toBeGreaterThan(angles[3]);
+  });
+
   it('detects close head-on tip recontact and does not flag an elevated or thin hit', () => {
     const engine = new AdvancedPhysicsEngine({ maxSimTime: 0.08 });
     const level = makeShot({ cueSpeed: 1.8, elevation: 0.03 });
