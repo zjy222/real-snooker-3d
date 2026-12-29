@@ -165,4 +165,13 @@ describe('Training studio', () => {
     expect(grade(l, engine.simulateShot(l.balls, recommend(l)!))).toContain('完美');
     expect(recommend(pattern(1))).toBeUndefined();
   });
+  it('demonstrates a short delivery in the studio and flags a potted double hit', () => {
+    const l = decode('[[["cue",0,0.3775],["red_1",0,0.45]],"red_1",null,0.15,0]');
+    const shot = recommend(l)!;
+    expect(shot.followThrough).toBeLessThan(0.02);
+    expect(grade(l, engine.simulateShot(l.balls, shot))).toContain('目标球进袋');
+    const long = engine.simulateShot(l.balls, { ...shot, followThrough: 0.05 });
+    expect(long.events.some(e => e.type === 'ball_pocket' && e.ballId === l.target)).toBe(true);
+    expect(grade(l, long)).toContain('连击');
+  });
 });

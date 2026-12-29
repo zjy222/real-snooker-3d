@@ -170,6 +170,7 @@ export function lessonShot(lesson: Lesson, balls: readonly BallState[]): ShotInp
 export function feedback(lesson: Lesson, result: ShotSimulationResult): string {
   const { shot, events, telemetry } = result;
   if (telemetry.miscued) return '滑杆了，先按 C 擦粉，击点向球心收一点。';
+  if (events.some((e) => e.type === 'double_hit')) return '连击了。缩短送杆，触球时停住鼠标或立刻回拉。';
   const scratch = events.some((e) => e.ballId === 'cue' && e.type === 'ball_pocket');
   if (lesson.masse) {
     const first = events.find(
@@ -177,7 +178,6 @@ export function feedback(lesson: Lesson, result: ShotSimulationResult): string {
     );
     const angle = (shot.elevation * 180) / Math.PI;
     const speed = shot.cueSpeed.toFixed(2);
-    if (events.some((e) => e.type === 'double_hit')) return '出现连击，缩短送杆距离后再试。';
     if (events.some((e) => e.type === 'ball_off_table')) return '球跳出台面了。按 2 选标准档，减慢送杆速度。';
     if (first?.type === 'ball_ball' && telemetry.firstHitBallId === 'red_1') {
       if (scratch) return '已绕蓝碰红，但母球落袋了。再检查击点和送杆速度。';

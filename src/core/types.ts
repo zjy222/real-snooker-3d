@@ -137,6 +137,8 @@ export interface ShotInput {
   chalkLevel: number;
   /** Optional stroke straightness error in radians */
   lateralErrorRad: number;
+  /** Peak forward travel commanded past impact (metres). Absent on legacy and simulated strokes. */
+  followThrough?: number;
 }
 
 export type PhysicsEventType =

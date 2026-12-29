@@ -7,6 +7,7 @@ import type {
 } from '../core/types';
 import { BaselinePhysicsEngine } from './baselineEngine';
 import { throwFriction } from './contactFriction';
+import { followEnd, MAX_TIP_TRAVEL, TIP_ELEVATION_LIMIT, TIP_RELEASE } from './tipTravel';
 
 const TIME_EPS = 1e-10;
 const CLUSTER_WINDOW = 1e-6;
@@ -1133,7 +1134,7 @@ function removeBall(hit: Extract<Hit, { kind: 'pocket' | 'off' }>, time: number)
 }
 
 function buildTipFollow(shot: ShotInput, start: Vec3, velocity: Vec3, table: TableGeometry, miscued: boolean): TipFollow | null {
-  if (miscued || shot.elevation >= 0.21 || shot.cueSpeed <= 0) return null;
+  if (miscued || shot.elevation >= TIP_ELEVATION_LIMIT || shot.cueSpeed <= 0) return null;
   const heading = shot.aimAngle + shot.lateralErrorRad;
   const elevation = Math.max(0, shot.elevation);
   const ux = Math.cos(heading);
@@ -1143,8 +1144,8 @@ function buildTipFollow(shot: ShotInput, start: Vec3, velocity: Vec3, table: Tab
   const followSpeed = Math.max(0, shot.cueSpeed - table.ballMass * axialSpeed / Math.max(0.2, shot.cueMass));
   if (followSpeed <= SPEED_EPS) return null;
   const trackingSpeed = Math.max(followSpeed, 0.96 * axialSpeed);
-  const releaseTime = 0.0016;
-  const endTime = Math.min(0.05, releaseTime + Math.max(0, 0.036 - trackingSpeed * releaseTime) / followSpeed);
+  const releaseTime = TIP_RELEASE;
+  const endTime = followEnd(shot, trackingSpeed, followSpeed);
   const depth = Math.sqrt(Math.max(0, table.ballRadius ** 2 - shot.tipOffsetX ** 2 - shot.tipOffsetY ** 2));
   return {
     origin: { x: start.x - ux * depth + uy * shot.tipOffsetX, y: start.y - uy * depth - ux * shot.tipOffsetX,
@@ -1195,7 +1196,7 @@ function recordFirstHit(cue: Body, contact: Contact, start: Vec3, telemetry: Sho
     const separation = (vel.x * other.vel.x + vel.y * other.vel.y) / (cueSpeed * objectSpeed);
     telemetry.firstHitSeparationAngleDeg = Math.acos(Math.max(-1, Math.min(1, separation))) * 180 / Math.PI;
   }
-  if (tip && time < tip.endTime && telemetry.distanceToFirstHit <= 0.036 && contact.initialClosing >= 0.035) {
+  if (tip && time < tip.endTime && telemetry.distanceToFirstHit <= MAX_TIP_TRAVEL && contact.initialClosing >= 0.035) {
     const alignment = (cueFirst ? 1 : -1) *
       (tip.direction.x * contact.nx + tip.direction.y * contact.ny + tip.direction.z * contact.nz);
     if (alignment >= 0.87) tip.objectId = other.id;

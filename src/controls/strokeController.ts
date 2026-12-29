@@ -1,8 +1,10 @@
 import { BALL_RADIUS, DEFAULT_CUE_MASS } from '../core/constants';
 import type { ShotInput } from '../core/types';
 import { NATURAL_ELEVATION } from './cueClearance';
+import { TIP_WINDOW } from '../physics/tipTravel';
 
 const DEG = Math.PI / 180;
+const METRES_PER_PIXEL = 0.0012;
 const MAX_ELEVATION = 75 * DEG;
 // A single slow report stays precise regardless of mouse polling rate.
 // A fast sweep retains the turn range of the original control.
@@ -148,6 +150,14 @@ export class MouseStrokeController {
   private maxBackswingInStroke = 0.025;
   private cueLateralOffset = 0;
   private samples: MotionSample[] = [];
+  private delivery: {
+    shot: ShotInput;
+    start: number;
+    struckAt: number;
+    travel: number;
+    peak: number;
+    timer: ReturnType<typeof setTimeout>;
+  } | null = null;
   private lastMouseX: number | null = null;
   private lastAimTime = 0;
   private recentYaw = 0;
@@ -159,19 +169,20 @@ export class MouseStrokeController {
   private enabled = true;
 
   private canvas: HTMLCanvasElement;
-  private onFireShot: (shot: ShotInput) => void;
+  private onFireShot: (shot: ShotInput, struckAt: number) => void;
   private onOrbitDrag?: (dx: number, dy: number) => void;
   private onOrbitZoom?: (delta: number) => void;
   private onUserGesture?: () => void;
 
   constructor(
     canvas: HTMLCanvasElement,
-    onFireShot: (shot: ShotInput) => void,
+    onFireShot: (shot: ShotInput, struckAt: number) => void,
     onOrbitDrag?: (dx: number, dy: number) => void,
     onOrbitZoom?: (delta: number) => void,
     onUserGesture?: () => void,
     private readonly radius = BALL_RADIUS,
     private readonly isPoolBreak: () => boolean = () => false,
+    private readonly needsFollowThrough: (shot: ShotInput) => boolean = () => false,
   ) {
     this.canvas = canvas;
     this.onFireShot = onFireShot;
@@ -214,6 +225,10 @@ export class MouseStrokeController {
 
   get cueSpeedLimit(): number {
     return (this.isPoolBreak() ? BREAK_SPEED_LIMIT : CUE_SPEED_LIMIT)[this.powerGear];
+  }
+
+  get measuringFollowThrough(): boolean {
+    return this.delivery !== null;
   }
 
   private adjustElevation(delta: number): void {
@@ -375,7 +390,9 @@ export class MouseStrokeController {
 
       if (!this.enabled) return;
 
-      if (this.isStroking) {
+      if (this.delivery) {
+        this.measureFollowThrough(dy, e.timeStamp);
+      } else if (this.isStroking) {
         this.handleStrokeMove(dx, dy, e.timeStamp);
       } else if (this.isSelectingTip) {
         this.handleTipSelectMove(dx, dy);
@@ -451,11 +468,13 @@ export class MouseStrokeController {
       const k = e.key.length === 1 ? e.key.toLowerCase() : e.key;
       this.keysHeld.delete(k);
       if (e.key === 'Control' && this.isStroking) {
-        this.cancelStroke();
+        if (this.delivery) this.finishDelivery();
+        else this.cancelStroke();
       }
     });
 
     window.addEventListener('blur', () => {
+      if (this.delivery) this.finishDelivery();
       if (this.isStroking) this.cancelStroke();
       this.isSelectingTip = false;
       this.isElevating = false;
@@ -488,6 +507,10 @@ export class MouseStrokeController {
   }
 
   private cancelStroke(): void {
+    if (this.delivery) {
+      clearTimeout(this.delivery.timer);
+      this.delivery = null;
+    }
     this.isStroking = false;
     this.cuePullback = 0.025;
     this.cueLateralOffset = 0;
@@ -518,9 +541,9 @@ export class MouseStrokeController {
   }
 
   private handleStrokeMove(dx: number, dy: number, now: number): void {
-    const metersPerPixel = 0.0012;
     const prevPullback = this.cuePullback;
-    this.cuePullback = Math.max(-0.04, Math.min(0.42, this.cuePullback + dy * metersPerPixel));
+    const pullback = prevPullback + dy * METRES_PER_PIXEL;
+    this.cuePullback = Math.max(-0.04, Math.min(0.42, pullback));
 
     if (this.cuePullback > this.maxBackswingInStroke) {
       this.maxBackswingInStroke = this.cuePullback;
@@ -569,13 +592,46 @@ export class MouseStrokeController {
         lateralErrorRad,
       };
 
-      // Pro auto-chalk between shots so spin shots never silently miscue mid-break
-      this.chalkLevel = 1.0;
-
-      this.cancelStroke();
-      this.resetTipCenter();
-      this.elevation = NATURAL_ELEVATION;
-      this.onFireShot(shot);
+      // Freeze the entire strike now. Only forward travel can change after
+      // this point, including the part of this mouse report past contact.
+      if (this.needsFollowThrough(shot)) {
+        if (-pullback >= cueSpeed * TIP_WINDOW) {
+          this.fire({ ...shot, followThrough: -pullback });
+          return;
+        }
+        this.cuePullback = 0;
+        this.delivery = {
+          shot, start: now, struckAt: Date.now(), travel: -pullback, peak: -pullback,
+          timer: setTimeout(() => this.finishDelivery(), TIP_WINDOW * 1000),
+        };
+      } else this.fire(shot);
     }
+  }
+
+  private measureFollowThrough(dy: number, now: number): void {
+    const d = this.delivery!;
+    if (now - d.start > TIP_WINDOW * 1000) {
+      this.finishDelivery();
+      return;
+    }
+    d.travel -= dy * METRES_PER_PIXEL;
+    d.peak = Math.max(d.peak, d.travel);
+    // Ignore single-count jitter. Once the player pulls back, later motion
+    // must neither extend the same shot nor start another one.
+    if (d.peak - d.travel >= 2 * METRES_PER_PIXEL - 1e-9 || d.peak >= d.shot.cueSpeed * TIP_WINDOW)
+      this.finishDelivery();
+  }
+
+  private finishDelivery(): void {
+    const d = this.delivery;
+    if (d) this.fire({ ...d.shot, followThrough: d.peak }, d.struckAt);
+  }
+
+  private fire(shot: ShotInput, struckAt = Date.now()): void {
+    this.chalkLevel = 1;
+    this.cancelStroke();
+    this.resetTipCenter();
+    this.elevation = NATURAL_ELEVATION;
+    this.onFireShot(shot, struckAt);
   }
 }

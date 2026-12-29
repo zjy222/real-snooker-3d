@@ -50,14 +50,16 @@ describe('Slow pots through to the referee', () => {
   const state = { ...createNewFrame(), phase: 'playing' as const, cueBallInHand: false };
 
   it.each([
-    { gap: 0.01, cueSpeed: 0.31058, foul: false },
-    { gap: 0.005, cueSpeed: 0.29257, foul: true },
-  ])('uses the same late drop for playback, sound and adjudication at gap $gap', ({ gap, cueSpeed, foul }) => {
+    { gap: 0.01, cueSpeed: 0.31058, followThrough: undefined, foul: false },
+    { gap: 0.005, cueSpeed: 0.29257, followThrough: undefined, foul: true },
+    { gap: 0.005, cueSpeed: 0.29257, followThrough: 0.004, foul: false },
+    { gap: 0.005, cueSpeed: 0.29257, followThrough: 0.008, foul: true },
+  ])('uses the same late drop for playback, sound and adjudication at gap $gap with travel $followThrough', ({ gap, cueSpeed, followThrough, foul }) => {
     const balls = [
       ball('cue', 'cue', 0, 0.67 - 2 * BALL_RADIUS - gap),
       ball('red_1', 'red', 0, 0.67), ball('black', 'black', 1.1, 0.25),
     ];
-    const result = engine.simulateShot(balls, makeShot({ cueSpeed, aimAngle: Math.PI / 2, elevation: 0.028 }));
+    const result = engine.simulateShot(balls, makeShot({ cueSpeed, followThrough, aimAngle: Math.PI / 2, elevation: 0.028 }));
     const drops = result.events.filter(e => e.type === 'ball_pocket');
     expect(drops).toHaveLength(1);
     expect(drops[0]).toMatchObject({ ballId: 'red_1', pocketId: 'middle_left' });
@@ -520,6 +522,9 @@ describe('Sprint 2 continuous physics', () => {
     expect(repeated[0].time).toBeLessThan(0.04);
     const touching = engine.simulateShot([rack[0], ball('red_1', 'red', 2 * BALL_RADIUS, 0)], level);
     expect(touching.events.find((e) => e.type === 'double_hit')?.time).toBe(0);
+    const early = engine.simulateShot([rack[0], ball('red_1', 'red', 2 * BALL_RADIUS + 0.001, 0)],
+      { ...level, followThrough: 0 });
+    expect(early.events.find(e => e.type === 'double_hit')!.time).toBeLessThan(0.0016);
 
     const elevated = engine.simulateShot(rack, { ...level, elevation: 0.32 });
     const thin = engine.simulateShot([rack[0], ball('red_1', 'red', 0.041, 0.9 * 2 * BALL_RADIUS)], level);

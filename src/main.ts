@@ -7,6 +7,7 @@ import { styles } from './ai/tacticalAI';
 import { Solver } from './simulation/solver';
 import { concede } from './simulation/jobs';
 import { previewSpeed, tableEngine, type Pace } from './physics/cloth';
+import { closeDelivery } from './physics/tipTravel';
 import { reaction, type Reaction } from './audio/audience';
 import { Studio, decode, encode, type Layout } from './practice/studio';
 import { Review } from './render/review';
@@ -271,7 +272,7 @@ class SnookerApp {
     this.sceneMgr = new SnookerSceneManager(viewport);
     this.strokeCtrl = new MouseStrokeController(
       this.sceneMgr.renderer.domElement,
-      (shot) => this.handlePlayerShotSubmit(shot),
+      (shot, struckAt) => this.handlePlayerShotSubmit(shot, struckAt),
       (dx, dy) => {
         if (this.sceneMgr.getCameraMode() === 'orbit') {
           this.sceneMgr.adjustOrbit(dx * 0.005, dy * 0.004);
@@ -288,6 +289,9 @@ class SnookerApp {
       },
       BALL_RADIUS,
       () => isEight && this.matchState.phase === 'break_off',
+      shot => closeDelivery(this.balls, {
+        ...shot, elevation: Math.max(shot.elevation, this.strokeCtrl.minElevation),
+      }, BALL_RADIUS),
     );
 
     this.onlineClient = new SnookerOnlineClient(
@@ -559,6 +563,7 @@ class SnookerApp {
     window.addEventListener('keydown', (e) => {
       if (
         e.defaultPrevented ||
+        this.strokeCtrl.measuringFollowThrough ||
         this.review.active ||
         this.studio.editing ||
         document.querySelector('dialog[open]') ||
@@ -1739,11 +1744,14 @@ class SnookerApp {
       this.aiAnimPhase = 'aiming';
     }
   }
-  private updateClock() {
+  private updateClock(at = Date.now()) {
     const s = this.matchState,
       t = s.tour;
     if (this.appMode === 'practice' || !t || t.format !== 0 || s.phase === 'frame_over') return;
-    const now = Date.now() + (this.appMode === 'online_1v1' ? this.onlineClient.clockOffset : 0);
+    // A local shot beat the clock at contact, even if we are still sampling
+    // its follow-through. Online deadlines remain server-authoritative.
+    if (this.strokeCtrl.measuringFollowThrough && this.appMode !== 'online_1v1') return;
+    const now = this.appMode === 'online_1v1' ? Date.now() + this.onlineClient.clockOffset : at;
     const next = this.localEvaluation?.nextState.tour ?? this.onlinePendingAuthoritative?.state.tour;
     this.desk.clock(this.isPlayingShot && next && !t.end ? next : t, now, this.isPlayingShot, (last) =>
       this.sound.tick(last),
@@ -2555,10 +2563,10 @@ class SnookerApp {
     this.showToast(`视角：${labels[next]}`);
   }
 
-  private handlePlayerShotSubmit(rawShot: ShotInput): void {
+  private handlePlayerShotSubmit(rawShot: ShotInput, struckAt: number): void {
     if (this.review.active || this.studio.editing || document.querySelector('dialog[open]')) return;
     const was = this.matchState;
-    this.updateClock();
+    this.updateClock(struckAt);
     if (was !== this.matchState || !this.canLocalPlayerAct() || this.isPlacingCueBall) return;
     if (this.appMode === 'online_1v1') {
       const clearance = computeCueClearance(this.balls, rawShot.aimAngle, rawShot.tipOffsetY, TABLE);
@@ -3145,6 +3153,10 @@ class SnookerApp {
       this.elFilamentText.textContent = `拉杆 ${(Math.max(0, readout.cuePullback) * 100).toFixed(1)} cm · ${readout.liveSpeedMs.toFixed(2)} m/s`;
       if (guide) {
         this.elFilamentText.dataset.goal = `目标 ${guide.pull} cm · ${guide.speed.toFixed(2)} m/s`;
+      } else if (closeDelivery(this.balls, {
+        aimAngle: activeAngle, elevation: effectiveElevation, lateralErrorRad: 0,
+      }, BALL_RADIUS)) {
+        this.elFilamentText.dataset.goal = '近球 · 触球即停或回拉';
       } else delete this.elFilamentText.dataset.goal;
       this.elMeterFill.style.width = `${Math.min(100, (readout.liveSpeedMs / this.strokeCtrl.cueSpeedLimit) * 100)}%`;
     }

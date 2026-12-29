@@ -6,20 +6,24 @@ import { createStandardRack, DEFAULT_CUE_MASS } from '../src/core/constants';
 import type { ShotInput } from '../src/core/types';
 import { poolPhysics } from '../src/eight/ai';
 import { defaultPhysicsEngine } from '../src/physics';
+import { closeDelivery } from '../src/physics/tipTravel';
 import { CueSightline, coversBall } from '../src/render/cueSightline';
 import { physToThree } from '../src/render/coord';
 
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
 
-function setup() {
+function setup(needsFollowThrough?: (shot: ShotInput) => boolean) {
   const canvas = new EventTarget() as HTMLCanvasElement;
   const win = new EventTarget();
   const doc = Object.assign(new EventTarget(), { pointerLockElement: null as HTMLCanvasElement | null });
   vi.stubGlobal('document', doc);
   vi.stubGlobal('window', win);
-  const fire = vi.fn<(shot: ShotInput) => void>();
+  const fire = vi.fn<(shot: ShotInput, struckAt: number) => void>();
   const orbit = vi.fn();
-  const ctrl = new MouseStrokeController(canvas, fire, orbit);
+  const ctrl = new MouseStrokeController(canvas, fire, orbit, undefined, undefined, undefined, undefined, needsFollowThrough);
   function lock(on: boolean) {
     doc.pointerLockElement = on ? canvas : null;
     doc.dispatchEvent(new Event('pointerlockchange'));
@@ -32,8 +36,10 @@ function setup() {
       }),
     );
   }
-  function move(movementX: number, movementY: number) {
-    win.dispatchEvent(Object.assign(new Event('mousemove'), { movementX, movementY }));
+  function move(movementX: number, movementY: number, timeStamp?: number) {
+    const event = Object.assign(new Event('mousemove'), { movementX, movementY });
+    if (timeStamp !== undefined) Object.defineProperty(event, 'timeStamp', { value: timeStamp });
+    win.dispatchEvent(event);
   }
   function left(down: boolean) {
     (down ? canvas : win).dispatchEvent(
@@ -43,6 +49,76 @@ function setup() {
   lock(true);
   return { ctrl, fire, orbit, win, canvas, lock, key, move, left };
 }
+
+describe('Close delivery', () => {
+  function strike(near = (_shot: ShotInput) => true) {
+    const input = setup(near);
+    input.ctrl.setAimAngleImmediate(0);
+    input.key('Control');
+    input.move(0, 60, 0);
+    // 97 mm backswing followed by 102 mm of forward motion.
+    for (let i = 1; i <= 5; i++) input.move(0, -17, i * 12);
+    return input;
+  }
+
+  it.each([
+    ['snooker', defaultPhysicsEngine],
+    ['eight-ball', poolPhysics],
+  ] as const)('keeps strike speed but distinguishes prompt and late retraction in %s', (_, engine) => {
+    vi.useFakeTimers();
+    const radius = engine.table.ballRadius;
+    const balls = createStandardRack().filter(b => b.id === 'cue' || b.id === 'red_1');
+    for (const b of balls) b.pos = { x: b.id === 'cue' ? 0 : 2 * radius + 0.02, y: 0, z: radius };
+    function play(extra: number) {
+      const { move, key, fire } = strike(shot => closeDelivery(balls, shot, radius));
+      expect(fire).not.toHaveBeenCalled();
+      move(0, -extra, 76);
+      move(0, 2, 80);
+      expect(fire).toHaveBeenCalledOnce();
+      key('Control', false);
+      vi.runAllTimers();
+      expect(fire).toHaveBeenCalledOnce();
+      const shot = fire.mock.calls[0][0];
+      expect(shot.followThrough).toBeCloseTo(0.005 + extra * 0.0012, 8);
+      return engine.simulateShot(balls, JSON.parse(JSON.stringify(shot)));
+    }
+    const short = play(0), long = play(35);
+    expect(short.telemetry.cueBallInitialSpeed).toBe(long.telemetry.cueBallInitialSpeed);
+    expect(short.events.find(e => e.type === 'ball_ball')).toEqual(long.events.find(e => e.type === 'ball_ball'));
+    expect(short.events.some(e => e.type === 'double_hit')).toBe(false);
+    expect(long.events.filter(e => e.type === 'double_hit')).toHaveLength(1);
+  });
+
+  it('fires once on stopping, releasing Ctrl or losing focus, and clears pending shots on reset', () => {
+    vi.useFakeTimers();
+    const struckAt = Date.now();
+    const stop = strike(), release = strike(), reset = strike(), blur = strike();
+    release.key('Control', false);
+    blur.win.dispatchEvent(new Event('blur'));
+    reset.ctrl.setEnabled(false);
+    expect(release.fire).toHaveBeenCalledOnce();
+    expect(blur.fire).toHaveBeenCalledOnce();
+    vi.advanceTimersByTime(49);
+    expect(stop.fire).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1);
+    expect(stop.fire.mock.calls[0][0].followThrough).toBeCloseTo(0.005, 8);
+    expect(stop.fire.mock.calls[0][1]).toBe(struckAt);
+    expect(release.fire).toHaveBeenCalledOnce();
+    expect(blur.fire).toHaveBeenCalledOnce();
+    expect(reset.fire).not.toHaveBeenCalled();
+  });
+
+  it('submits ordinary shots immediately and still allows cancelling before impact', () => {
+    const { fire, key, move } = strike(shot => closeDelivery(createStandardRack(), shot, 0.02625));
+    expect(fire).toHaveBeenCalledOnce();
+    expect(fire.mock.calls[0][0].followThrough).toBeUndefined();
+    key('Control', false);
+    key('Control');
+    move(0, 40);
+    key('Control', false);
+    expect(fire).toHaveBeenCalledOnce();
+  });
+});
 
 describe('Elevated cue delivery', () => {
   const shaft = new Mesh(new CylinderGeometry(0.00485, 0.0114, 1.02), new MeshBasicMaterial());

@@ -11,6 +11,7 @@ import {
 import type { BallState, Vec2, ShotSimulationResult, ShotInput } from '../core/types';
 import { computeCueClearance } from '../controls/cueClearance';
 import { defaultPhysicsEngine } from '../physics';
+import { closeDelivery } from '../physics/tipTravel';
 import type { SnookerSceneManager } from '../render/sceneManager';
 
 export type Layout = {
@@ -204,6 +205,7 @@ const error = (l: Layout, r: ShotSimulationResult) => {
   return l.zone ? Math.hypot(cue.pos.x - l.zone.x, cue.pos.y - l.zone.y) : 0;
 };
 export function grade(l: Layout, r: ShotSimulationResult) {
+  if (r.events.some((e) => e.type === 'double_hit')) return '连击 · 触球时停住鼠标或立刻回拉';
   const made = shotGoal(l, r),
     d = error(l, r);
   const cushions = r.events.filter(
@@ -321,7 +323,7 @@ export function recommend(l: Layout) {
       [1.95, -9],
     ]) {
       const tipOffsetY = mm / 1000;
-      const shot = {
+      const shot: ShotInput = {
         aimAngle: line,
         tipOffsetX: 0,
         tipOffsetY,
@@ -331,9 +333,11 @@ export function recommend(l: Layout) {
         chalkLevel: 1,
         lateralErrorRad: 0,
       };
+      if (closeDelivery(l.balls, shot, R)) shot.followThrough = 0.004;
       const r = defaultPhysicsEngine.simulateShot(l.balls, shot);
       if (
         !shotGoal(l, r) ||
+        r.events.some((e) => e.type === 'double_hit') ||
         r.telemetry.firstHitBallId !== ob.id ||
         r.finalBalls.find((b) => b.id === 'cue')?.status !== 'on_table'
       )
@@ -573,6 +577,7 @@ export class Studio {
         : null;
     this.score.textContent = shot
       ? 'AI 示范 · 击点高度 ' + Math.round(shot.tipOffsetY * 1000) + ' mm · ' + shot.cueSpeed + ' m/s'
+        + (shot.followThrough !== undefined ? ' · 短送后收杆' : '')
       : (n === 15
           ? '147 挑战 · 交替红黑，再清彩'
           : n === 14
@@ -581,11 +586,13 @@ export class Studio {
               ? '围球 · 红彩交替，彩球复位'
               : n && n >= 11 && n <= 13
                 ? '解球 · 先碰 ' + (n - 10) + ' 库再碰红球'
-                : '指定进球 + 母球入圈') + '　·　R 复位';
+                : this.layout.zone ? '指定进球 + 母球入圈' : '自由练习') + '　·　R 复位';
   }
   result(r: ShotSimulationResult) {
     if (!this.run) {
-      this.score.textContent = grade(this.layout, r) + '　·　R 复位';
+      const travel = r.shot.followThrough;
+      const detail = travel === undefined ? '' : ' · 送杆约 ' + Math.round(travel * 1000) + ' mm';
+      this.score.textContent = grade(this.layout, r) + detail + '　·　R 复位';
       return;
     }
     const state = this.run;

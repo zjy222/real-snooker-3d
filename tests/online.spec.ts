@@ -152,7 +152,7 @@ describe('Authoritative 1v1 Online Snooker RoomManager (Sprint 4)', () => {
     // Classic break-off shot aimed straight into red triangle
     mgr.handleMessage(p1, {
       type: 'submit_shot',
-      shot: makeShot({ aimAngle: 0.05, cueSpeed: 2.2 }),
+      shot: makeShot({ aimAngle: 0.05, cueSpeed: 2.2, followThrough: 0.009 }),
     });
 
     const commit1 = p1.lastOf('shot_committed');
@@ -160,6 +160,7 @@ describe('Authoritative 1v1 Online Snooker RoomManager (Sprint 4)', () => {
     expect(commit1).toBeDefined();
     expect(commit2).toEqual(commit1);
     expect(commit1!.shotSeq).toBe(1);
+    expect(commit1!.shot.followThrough).toBe(0.009);
     expect(commit1!.strikerSeat).toBe(0);
   });
 
