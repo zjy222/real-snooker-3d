@@ -21,6 +21,72 @@ function solo(eight: boolean, speed: number, options: Partial<ShotInput> = {}, p
   });
 }
 
+describe('Follow and draw preview', () => {
+  const engine = tableEngine(false);
+  const radius = engine.table.ballRadius;
+  const strike = (mm: number): ShotInput => ({
+    aimAngle: 0, elevation: 0.028, tipOffsetX: 0, tipOffsetY: mm / 1000,
+    cueSpeed: 1.8, cueMass: DEFAULT_CUE_MASS, chalkLevel: 1, lateralErrorRad: 0,
+  });
+  const setupCut = (angle: number) => {
+    const balls = createPracticeDrill('stun_straight').slice(0, 2);
+    Object.assign(balls[0].pos, { x: -0.45, y: 0 });
+    Object.assign(balls[1].pos, { x: 2 * radius * Math.cos(angle), y: 2 * radius * Math.sin(angle) });
+    return balls;
+  };
+
+  it.each([-1, 1])('does not kick the cue sideways crossing the slip limit (%i)', sign => {
+    const balls = setupCut(0);
+    for (const y of [12, 19.4, 19.5, 20, 21, 22]) {
+      const shot = strike(sign * y);
+      const preview = aim({ balls, shot, eight: false, pace: 'standard' });
+      const real = engine.simulateShot(balls, shot);
+      expect(real.telemetry.miscued).toBe(y > 19.425);
+      expect(real.telemetry.firstHitBallId).toBe('red_1');
+      expect(preview.event?.time).toBeCloseTo(real.events.find(e => e.type === 'ball_ball')!.time, 7);
+      expect(preview.incoming.at(-1)!.y).toBeCloseTo(0, 9);
+      expect(preview.object.at(-1)!.y).toBeCloseTo(0, 9);
+      expect(real.telemetry.cueBallInitialOmega.z).toBe(0);
+    }
+    const before = engine.computeCueImpact(strike(sign * 19.4));
+    const after = engine.computeCueImpact(strike(sign * 19.5));
+    expect(Math.abs(before.vel.x - after.vel.x)).toBeLessThan(0.02);
+    expect(engine.computeCueImpact(strike(sign * 22)).vel.x).toBeLessThan(0.5 * before.vel.x);
+  });
+
+  it('mirrors oblique miscues and loses grip progressively', () => {
+    const impact = (x: number) => engine.computeCueImpact({ ...strike(0), tipOffsetX: x * radius });
+    const speeds = [0.74, 0.75, 0.78, 0.82, 0.85].map(x => {
+      const a = impact(x), b = impact(-x);
+      expect(a.vel.y).toBeGreaterThan(0);
+      expect(a.vel.y).toBeCloseTo(-b.vel.y, 9);
+      expect(a.omega.z).toBeCloseTo(-b.omega.z, 9);
+      return a.vel.x;
+    });
+    expect(speeds.every((v, i) => !i || v < speeds[i - 1])).toBe(true);
+  });
+
+  it('keeps the same contact point and smooths throw through stun on a thick cut', () => {
+    const balls = setupCut(Math.PI / 18);
+    const angles = Array.from({ length: 25 }, (_, i) => {
+      const shot = strike(i - 12);
+      const preview = aim({ balls, shot, eight: false, pace: 'standard' });
+      const real = engine.simulateShot(balls, shot);
+      const hit = real.events.find(e => e.type === 'ball_ball')!;
+      expect(preview.incoming.at(-1)!.y).toBeCloseTo(0, 9);
+      const v = real.frames.find(f => f.time > hit.time)!.balls[1].vel;
+      const end = preview.object.at(-1)!;
+      const angle = Math.atan2(v.y, v.x);
+      expect(Math.atan2(end.y - balls[1].pos.y, end.x - balls[1].pos.x)).toBeCloseTo(angle, 6);
+      return angle * 180 / Math.PI;
+    });
+    const range = Math.max(...angles) - Math.min(...angles);
+    expect(range).toBeGreaterThan(0.5);
+    expect(range).toBeLessThan(1);
+    expect(angles.every((v, i) => !i || Math.abs(v - angles[i - 1]) < 0.28)).toBe(true);
+  });
+});
+
 describe('Stroke calibration', () => {
   it('retains both standard cue impulses across all three cloth speeds', () => {
     for (const eight of [true, false]) {
@@ -98,6 +164,7 @@ describe('Teaching and solver', () => {
       }
     }
     expect(previewSpeed(3, 1.7, 0.6)).toBeCloseTo(0.6);
+    expect(previewSpeed(3, 1.7, 0.6234)).toBe(0.6234);
   });
 
   it('replaces stale queued aim jobs and falls back if the worker fails', () => {

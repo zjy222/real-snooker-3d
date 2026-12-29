@@ -395,8 +395,8 @@ function potCandidate(route: PotRoute, physics: IPhysicsEngine, stroke: typeof C
   const spinRatio = (rollSpeed + 2.5 * change) / Math.max(0.01, slideExit);
   // Bias the seed slightly towards the stun limit to allow for delivery
   // variation. The full forward simulation always uses the actual spin.
-  const mu = throwFriction(config.muBallBall, normalSpeed, slip, 0.8 * normalSpeed * spinRatio);
   const impulse = normalSpeed * (1 + config.eBallBall) * 0.5;
+  const mu = throwFriction(config.muBallBall, normalSpeed, slip, 0.8 * normalSpeed * spinRatio, impulse);
   const throwAngle = Math.atan2(clamp(slip / 7, -mu * impulse, mu * impulse), impulse);
   const ghost = along(option.ball.pos, direction(angleOf(objectDirection) - correctionScale * throwAngle), -2 * table.ballRadius);
   const aimAngle = angleOf(delta(position.cue.pos, ghost));

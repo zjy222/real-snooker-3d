@@ -21,6 +21,7 @@ export function tableEngine(eight: boolean, pace: Pace = 'standard', preview = f
 }
 
 export function previewSpeed(gearLimit: number, lessonSpeed?: number, liveSpeed?: number): number {
-  if (!liveSpeed && lessonSpeed) return lessonSpeed;
-  return Math.max(0.055, Math.round((liveSpeed || gearLimit * 0.45) / 0.05) * 0.05);
+  // Rounding the delivery to 0.05 m/s used to move the predicted stun
+  // point, especially on a slow shot with backspin.
+  return Math.max(0.055, liveSpeed || lessonSpeed || gearLimit * 0.45);
 }

@@ -63,6 +63,8 @@ export interface AimVisualState {
   restType?: 'none' | 'cross' | 'spider';
   /** Representative cue speed for spin-aware trajectory preview (m/s) */
   previewCueSpeed?: number;
+  chalkLevel: number;
+  lateralErrorRad: number;
   visible: boolean;
 }
 
@@ -999,14 +1001,16 @@ export class SnookerSceneManager {
       this.lastPreviewKey = '';
       this.aimMainLine.visible = this.objectLine.visible = this.tangentLine.visible = this.ghostBallMesh.visible = false;
     }
-    const key = [aim.aimAngle, aim.elevation, aim.tipOffsetX, aim.tipOffsetY, speed].join(',');
+    const key = [aim.aimAngle, aim.elevation, aim.tipOffsetX, aim.tipOffsetY, speed,
+      aim.chalkLevel, aim.lateralErrorRad].join(',');
     if (key === this.lastPreviewKey) return;
     this.lastPreviewKey = key;
     const generation = this.previewGeneration;
     this.preview.submit('aim', {
       eight: isEight, pace: this.pace, balls,
       shot: { aimAngle: aim.aimAngle, elevation: aim.elevation, tipOffsetX: aim.tipOffsetX,
-        tipOffsetY: aim.tipOffsetY, cueSpeed: speed, cueMass: DEFAULT_CUE_MASS, chalkLevel: 1, lateralErrorRad: 0 },
+        tipOffsetY: aim.tipOffsetY, cueSpeed: speed, cueMass: DEFAULT_CUE_MASS,
+        chalkLevel: aim.chalkLevel, lateralErrorRad: aim.lateralErrorRad },
     }, path => {
       if (generation !== this.previewGeneration || this.getAimAidLevel() !== 'novice') return;
       const convert = (p: Vec3) => physXYToThree(p.x, p.y, p.z);

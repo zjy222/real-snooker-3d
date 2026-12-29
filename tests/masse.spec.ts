@@ -50,6 +50,63 @@ function setup(needsFollowThrough?: (shot: ShotInput) => boolean) {
   return { ctrl, fire, orbit, win, canvas, lock, key, move, left };
 }
 
+describe('Tip selection', () => {
+  it.each([-1, 1])('holds heading through a vertical drag with hand drift (%i)', sign => {
+    for (const steps of [1, 12]) {
+      const { ctrl, move, left, key, fire } = setup();
+      move(12, 0);
+      ctrl.update(0.005);
+      const heading = ctrl.aimAngle;
+      left(true);
+      for (let i = 0; i < steps; i++) move(12 / steps, -sign * 120 / steps);
+      ctrl.update(0.05);
+      left(false);
+      ctrl.update(0.05);
+      expect(ctrl.aimAngle).toBe(heading);
+      expect(ctrl.tipOffsetX).toBe(0);
+      expect(ctrl.getTipNormalized().ny).toBeCloseTo(sign * 0.54);
+      key('Control');
+      move(0, 60);
+      move(0, -100);
+      expect(fire.mock.calls[0][0]).toMatchObject({ aimAngle: heading, tipOffsetX: 0 });
+    }
+  });
+
+  it('allows deliberate side, exact Shift adjustment and vertical changes over existing side', () => {
+    const { ctrl, move, left, key } = setup();
+    left(true);
+    move(0, -100);
+    for (let i = 0; i < 80; i++) move(1, 0);
+    expect(ctrl.getTipNormalized().nx).toBeGreaterThan(0.14);
+    left(false);
+    ctrl.resetTipCenter();
+    key('Shift');
+    left(true);
+    move(-6, 80);
+    left(false);
+    const side = ctrl.tipOffsetX;
+    expect(side).toBeLessThan(0);
+    key('Shift', false);
+    left(true);
+    move(0, 70);
+    left(false);
+    expect(ctrl.tipOffsetX).toBeCloseTo(side, 10);
+  });
+
+  it('uses the current pro stroke error in both readout and submitted shot', () => {
+    const { ctrl, move, key, fire } = setup();
+    ctrl.proStraightness = true;
+    key('Control');
+    move(0, 60, 0);
+    move(4, -50, 16);
+    const { lateralErrorRad } = ctrl.getReadout();
+    expect(lateralErrorRad).toBeGreaterThan(0);
+    move(4, -50, 32);
+    expect(fire.mock.calls[0][0].lateralErrorRad).toBeCloseTo(lateralErrorRad, 10);
+    expect(ctrl.getReadout().lateralErrorRad).toBe(0);
+  });
+});
+
 describe('Close delivery', () => {
   function strike(near = (_shot: ShotInput) => true) {
     const input = setup(near);

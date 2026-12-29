@@ -607,7 +607,9 @@ function contactFor(hit: SolidHit, table: TableGeometry, config: PhysicsConfig):
     // setting: draw may already have turned into forward roll on the cloth.
     const vertical = horizontal * (a.vel.z - bv.z) - nz * (vx * nx + vy * ny) / (horizontal || 1)
       - radius * (tx * (a.omega.x + b.ball.omega.x) + ty * (a.omega.y + b.ball.omega.y));
-    mu = throwFriction(config.muBallBall, speed, slip, table === POOL_TABLE ? 0 : vertical);
+    mu = table === POOL_TABLE
+      ? throwFriction(config.muBallBall, speed, slip, 0, 0)
+      : throwFriction(config.muBallBall, speed, slip, vertical, (1 + e) * speed / 2);
   } else {
     const vSpin = radius * horizontal * a.omega.z;
     const spinSpeed = Math.abs(vSpin);
@@ -1233,7 +1235,7 @@ export class AdvancedPhysicsEngine implements IPhysicsEngine {
 
   computeCueImpact(shot: ShotInput): { vel: Vec3; omega: Vec3; miscued: boolean } {
     const res = this.baseline.computeCueImpact(shot);
-    if (res.miscued || shot.tipOffsetX === 0) return res;
+    if (shot.tipOffsetX === 0) return res;
     const normX = Math.abs(shot.tipOffsetX) / this.table.ballRadius;
     // Smoothly blend into full transfer. Identical offsets give the same
     // spin-to-speed ratio for a feather stroke and a firm stroke.

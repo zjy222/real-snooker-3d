@@ -84,8 +84,13 @@ export class BaselinePhysicsEngine implements IPhysicsEngine {
     const offsetDist = Math.hypot(a, b);
 
     // Miscue boundary scales with chalk level
-    const maxOffset = R * this.config.muTipMax * (0.45 + 0.55 * Math.max(0, Math.min(1, shot.chalkLevel)));
+    const maxOffset = R * Math.min(0.92,
+      this.config.muTipMax * (0.45 + 0.55 * Math.max(0, Math.min(1, shot.chalkLevel))));
     const miscued = offsetDist > maxOffset || offsetDist >= R * 0.92;
+    // Keep the event threshold, but lose grip progressively over the final
+    // 0.11 R of travel. Only the horizontal component can deflect sideways.
+    const excess = Math.min(1, Math.max(0, (offsetDist - maxOffset) / (0.11 * R)));
+    const slip = excess * excess * (3 - 2 * excess);
 
     const effectiveAngle = shot.aimAngle + shot.lateralErrorRad;
     const ux = Math.cos(effectiveAngle);
@@ -96,27 +101,14 @@ export class BaselinePhysicsEngine implements IPhysicsEngine {
     const cosA = Math.cos(alpha);
     const sinA = Math.sin(alpha);
 
-    if (miscued) {
-      // Glancing weak deflected impact on miscue
-      const deflect = (a >= 0 ? -1 : 1) * 0.24;
-      const ca = Math.cos(effectiveAngle + deflect);
-      const sa = Math.sin(effectiveAngle + deflect);
-      const vWeak = shot.cueSpeed * 0.32;
-      return {
-        vel: { x: ca * vWeak, y: sa * vWeak, z: 0 },
-        omega: { x: 0, y: 0, z: (a >= 0 ? 1 : -1) * 18 },
-        miscued: true,
-      };
-    }
-
     // Standard rigid-body cue impact impulse with tip offset (Alciatore / Marlow formulation)
     const eTip = 0.72;
     // Effective inertia factor from offset lever arms
     const leverFactor = (2.5 * (a * a + b * b)) / (R * R);
-    const J = ((1 + eTip) * m * M * shot.cueSpeed) / (M + m * (1 + leverFactor));
+    const J = ((1 + eTip) * m * M * shot.cueSpeed * (1 - 0.64 * slip)) / (M + m * (1 + leverFactor));
 
     // Squirt pushes the cue ball away from the side struck (+a Right English -> +Y Left)
-    const squirtAngle = (a / R) * this.config.squirtFactor;
+    const squirtAngle = (a / R) * this.config.squirtFactor + (offsetDist ? 0.18 * slip * a / offsetDist : 0);
     const cosSq = Math.cos(squirtAngle);
     const sinSq = Math.sin(squirtAngle);
 
@@ -137,9 +129,10 @@ export class BaselinePhysicsEngine implements IPhysicsEngine {
         ? 0.18 * (alpha / 0.12)
         : Math.min(1, 0.18 + 0.82 * ((alpha - 0.12) / 0.16));
 
-    const Lx = a * swerveScale * ux * J * sinA - b * uy * J;
-    const Ly = a * swerveScale * uy * J * sinA + b * ux * J;
-    const Lz = a * J * cosA;
+    const gripImpulse = J * (1 - 0.82 * slip);
+    const Lx = a * swerveScale * ux * gripImpulse * sinA - b * uy * gripImpulse;
+    const Ly = a * swerveScale * uy * gripImpulse * sinA + b * ux * gripImpulse;
+    const Lz = a * gripImpulse * cosA;
 
     // Slight vertical hop only on deliberate steep jump strokes (> ~30 deg, hard center-ish strike)
     let vz = 0;
@@ -156,7 +149,7 @@ export class BaselinePhysicsEngine implements IPhysicsEngine {
     return {
       vel: { x: vx, y: vy, z: vz },
       omega: { x: Lx / I, y: Ly / I, z: Lz / I },
-      miscued: false,
+      miscued,
     };
   }
 

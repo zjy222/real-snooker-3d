@@ -24,6 +24,7 @@ export interface StrokeReadout {
   cuePullback: number;
   cueLateralOffset: number;
   liveSpeedMs: number;
+  lateralErrorRad: number;
   lastStrokeSpeedMs: number;
   lastLateralErrorDeg: number;
   powerGear: PowerGear;
@@ -146,6 +147,7 @@ export class MouseStrokeController {
   private keysHeld = new Set<string>();
   private rawTipNx = 0;
   private rawTipNy = 0;
+  private guideVertical = false;
   private cuePullback = 0.025;
   private maxBackswingInStroke = 0.025;
   private cueLateralOffset = 0;
@@ -164,6 +166,7 @@ export class MouseStrokeController {
   private lastMouseY: number | null = null;
 
   private liveSpeedMs = 0;
+  private lateralErrorRad = 0;
   private lastStrokeSpeedMs = 0;
   private lastLateralErrorDeg = 0;
   private enabled = true;
@@ -203,8 +206,9 @@ export class MouseStrokeController {
    * - Smoothly interpolates discrete 1px mouse ticks into sub-millimeter liquid aim motion
    */
   update(dt: number): void {
-    if (this.isStroking && this.samples.length && performance.now() - this.samples[this.samples.length - 1].t > 48) {
+    if (!this.delivery && this.isStroking && this.samples.length && performance.now() - this.samples[this.samples.length - 1].t > 48) {
       this.liveSpeedMs = 0;
+      this.lateralErrorRad = 0;
     }
     if (this.enabled && !this.isStroking && !this.isSelectingTip && !this.isElevating) {
       const keyRate = this.isShiftDown ? DEG * 0.06 : 0.06;
@@ -263,6 +267,7 @@ export class MouseStrokeController {
       cuePullback: this.cuePullback,
       cueLateralOffset: this.cueLateralOffset,
       liveSpeedMs: this.liveSpeedMs,
+      lateralErrorRad: this.lateralErrorRad,
       lastStrokeSpeedMs: this.lastStrokeSpeedMs,
       lastLateralErrorDeg: this.lastLateralErrorDeg,
       powerGear: this.powerGear,
@@ -343,6 +348,12 @@ export class MouseStrokeController {
           this.elevation = NATURAL_ELEVATION;
         } else {
           // Already aiming: Hold Left Mouse Button to zoom to Cue Ball & pick tip point
+          // Stop any remaining interpolation from the preceding turn.
+          this.targetAimAngle = this.aimAngle;
+          this.targetAimPitch = this.aimPitch;
+          this.recentYaw = 0;
+          this.rawTipNx = this.invertCurveHorizontal(this.tipOffsetX / this.radius);
+          this.guideVertical = this.tipOffsetX === 0 && !this.isShiftDown;
           this.isSelectingTip = true;
           this.lastMouseX = e.clientX;
           this.lastMouseY = e.clientY;
@@ -486,11 +497,17 @@ export class MouseStrokeController {
   private handleTipSelectMove(dx: number, dy: number): void {
     const sensX = this.isShiftDown ? 0.0010 : 0.0035;
     const sensY = this.isShiftDown ? 0.0014 : 0.0045;
-    const nx = this.curveHorizontal(this.rawTipNx + dx * sensX);
     const ny = this.rawTipNy - dy * sensY;
-    // Clamp in actual tip coordinates, so applying side does not prematurely
-    // pull a high or low hit back toward centre.
+    const raw = Math.max(-0.85, Math.min(0.85, this.rawTipNx + dx * sensX));
+    // Filter the accumulated gesture, not individual mouse reports. A vertical
+    // stroke absorbs hand drift, then blends back into the normal side scale.
+    // Shift held at pickup or an existing side setting retains exact control.
+    const slack = this.guideVertical ? Math.min(0.056, Math.abs(ny) * 0.14) : 0;
+    const blend = smoothRamp((Math.abs(raw) - slack) / 0.15);
+    const x = Math.sign(raw) * Math.max(0, Math.abs(raw) - slack * (1 - blend));
+    const nx = this.curveHorizontal(x);
     this.setTipNormalized(nx, ny);
+    if (Math.hypot(nx, ny) <= 0.85 || x === 0) this.rawTipNx = raw;
   }
 
   private beginStroke(): void {
@@ -501,6 +518,7 @@ export class MouseStrokeController {
     this.cueLateralOffset = 0;
     this.samples = [];
     this.liveSpeedMs = 0;
+    this.lateralErrorRad = 0;
     if (!this.isPointerLocked) {
       this.requestRawLock();
     }
@@ -515,6 +533,7 @@ export class MouseStrokeController {
     this.cuePullback = 0.025;
     this.cueLateralOffset = 0;
     this.liveSpeedMs = 0;
+    this.lateralErrorRad = 0;
     this.samples = [];
   }
 
@@ -572,11 +591,12 @@ export class MouseStrokeController {
       this.isPoolBreak(),
     );
 
+    this.lateralErrorRad = this.proStraightness
+      ? Math.max(-0.045, Math.min(0.045, lateralRatio * 0.045))
+      : 0;
     if (prevPullback > 0 && this.cuePullback <= 0 && this.maxBackswingInStroke >= 0.032) {
       const cueSpeed = Math.max(0.055, this.liveSpeedMs);
-      const lateralErrorRad = this.proStraightness
-        ? Math.max(-0.045, Math.min(0.045, lateralRatio * 0.045))
-        : 0;
+      const lateralErrorRad = this.lateralErrorRad;
 
       this.lastStrokeSpeedMs = cueSpeed;
       this.lastLateralErrorDeg = (lateralErrorRad * 180) / Math.PI;

@@ -862,7 +862,7 @@ class SnookerApp {
           </div>
           <div class="tip-data">
             <div id="overlayLabel"></div>
-            <small>松开左键确认　·　X 归中</small>
+            <small>松开左键确认　·　X 归中　·　Shift + 左键微调</small>
           </div>
         </div>
 
@@ -2466,6 +2466,7 @@ class SnookerApp {
     else if (ny < -0.1) parts.push('中低/蹬杆');
     if (nx > 0.14) parts.push('右塞');
     else if (nx < -0.14) parts.push('左塞');
+    else if (Math.abs(nx) >= 0.002) parts.push(nx > 0 ? '微右塞' : '微左塞');
     return parts.length > 0 ? parts.join('+') : '中杆';
   }
 
@@ -3064,6 +3065,8 @@ class SnookerApp {
       cueLateralOffset: aiActive || onlineRemoteActive ? 0 : readout.cueLateralOffset,
       restType: clearance.restType,
       previewCueSpeed: aiActive ? this.aiPendingAction!.shot.cueSpeed : previewCueSpeed,
+      chalkLevel: aiActive ? this.aiPendingAction!.shot.chalkLevel : this.strokeCtrl.chalkLevel,
+      lateralErrorRad: aiActive ? this.aiPendingAction!.shot.lateralErrorRad : readout.lateralErrorRad,
       visible: !this.isPlayingShot && !this.isPlacingCueBall && !this.studio.editing,
     });
     this.sceneMgr.updateCamera(
