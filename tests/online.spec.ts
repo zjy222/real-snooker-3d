@@ -48,6 +48,41 @@ function makeShot(overrides: Partial<ShotInput> = {}): ShotInput {
 }
 
 describe('Authoritative 1v1 Online Snooker RoomManager (Sprint 4)', () => {
+  it('shares one toss, rejects early shots, and accepts only one decision from its winner', () => {
+    const mgr = new SnookerRoomManager();
+    const players = [new MockClient('a'), new MockClient('b')];
+    mgr.handleMessage(players[0], { type: 'create_room', playerName: 'A' });
+    const { roomCode, matchState: s } = players[0].lastOf('room_joined')!;
+    mgr.handleMessage(players[1], { type: 'join_room', roomCode, playerName: 'B' });
+    // Mock transports receive the live room state, so set up the last pot here.
+    s.phase = 'playing';
+    s.targetMode = 'clearance';
+    s.scores = [50, 57];
+    s.cueBallInHand = false;
+    s.remainingPointsOnTable = 7;
+    for (const b of s.balls) {
+      if (b.id === 'cue' || b.id === 'black') Object.assign(b.pos, { x: 0, y: b.id === 'cue' ? -0.4725 : 0.28 });
+      else b.status = 'potted';
+    }
+    const shot = makeShot({ aimAngle: Math.PI / 2, elevation: 0.028, tipOffsetY: -0.006, cueSpeed: 2 });
+    mgr.handleMessage(players[0], { type: 'submit_shot', shot });
+    const tied = players[0].lastOf('shot_committed')!.authoritativeState;
+    expect(tied).toMatchObject({ phase: 'awaiting_black_choice', scores: [57, 57] });
+    expect(players[1].lastOf('shot_committed')!.authoritativeState).toEqual(tied);
+    const owner = players[tied.activePlayer], other = players[1 - tied.activePlayer];
+    mgr.handleMessage(owner, { type: 'submit_shot', shot });
+    mgr.handleMessage(owner, { type: 'place_cue_ball', pos: { x: -1.2, y: 0 } });
+    expect(owner.inbox.filter(m => m.type === 'error')).toHaveLength(2);
+    mgr.handleMessage(other, { type: 'black_choice', choice: 'play' });
+    expect(other.lastOf('error')?.code).toBe('INVALID_ACTION');
+    mgr.handleMessage(owner, { type: 'black_choice', choice: 'pass' });
+    const next = other.lastOf('room_updated')!.matchState;
+    expect(next).toMatchObject({ phase: 'respot_black', cueBallInHand: true, activePlayer: 1 - tied.activePlayer });
+    expect(owner.lastOf('room_updated')!.matchState).toEqual(next);
+    mgr.handleMessage(owner, { type: 'black_choice', choice: 'play' });
+    expect(owner.inbox.filter(m => m.type === 'error')).toHaveLength(3);
+  });
+
   it('shares format, individual tracks, gestures and alternate breaks across the series', () => {
     const mgr = new SnookerRoomManager();
     const a = new MockClient('a'), b = new MockClient('b');

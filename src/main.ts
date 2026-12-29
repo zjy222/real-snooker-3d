@@ -4,6 +4,7 @@ import * as cup from './match/competition';
 import { checkpoint, type Recovery } from './match/recovery';
 import { deskMarkup, MatchDesk, stats, board, formatsHtml, options } from './match/desk';
 import { styles } from './ai/tacticalAI';
+import { aiBlackChoice, showBlackToss } from './match/blackToss';
 import { Solver } from './simulation/solver';
 import { concede } from './simulation/jobs';
 import { previewSpeed, tableEngine, type Pace } from './physics/cloth';
@@ -50,6 +51,7 @@ import { defaultPhysicsEngine as snookerPhysics } from './physics';
 import { SnookerSceneManager, type AimAidLevel, type CameraMode } from './render/sceneManager';
 import {
   applyFoulDecision as snookerApplyFoulDecision,
+  chooseBlackOrder,
   concedeFrame,
   createNewFrame as snookerCreateNewFrame,
   declareFreeBall,
@@ -322,6 +324,10 @@ class SnookerApp {
           const bothReady = Boolean(msg.players[0] && msg.players[1]);
           if (bothReady) {
             this.elModalBackdrop.classList.add('hidden');
+            if (this.matchState.phase === 'awaiting_black_choice') {
+              this.syncMatchHud();
+              return;
+            }
             if (this.canLocalPlayerAct() && this.matchState.cueBallInHand) {
               this.enterCueBallPlacement(false);
             } else {
@@ -386,7 +392,8 @@ class SnookerApp {
             this.showTurnBanner('好友已加入，开局！', `房间 ${msg.roomCode}`);
           } else if (
             nowBoth &&
-            (prevPhase === 'awaiting_foul_decision' ||
+            (prevPhase === 'awaiting_black_choice' ||
+              prevPhase === 'awaiting_foul_decision' ||
               prevPhase === 'frame_over' ||
               (msg.matchState.tour?.format === 0 && !!msg.announcement)) &&
             this.matchState.phase !== 'awaiting_foul_decision' &&
@@ -563,6 +570,7 @@ class SnookerApp {
     window.addEventListener('keydown', (e) => {
       if (
         e.defaultPrevented ||
+        (this.isMatchMode() && this.matchState.phase === 'awaiting_black_choice') ||
         this.strokeCtrl.measuringFollowThrough ||
         this.review.active ||
         this.studio.editing ||
@@ -685,7 +693,8 @@ class SnookerApp {
   private canLocalPlayerAct(): boolean {
     if (this.isPlayingShot || this.onlineWaitingShotAck) return false;
     if (this.appMode === 'practice') return !this.coach.demonstrating;
-    if (this.matchState.phase === 'awaiting_foul_decision' || this.matchState.phase === 'frame_over') {
+    if (this.matchState.phase === 'awaiting_black_choice' ||
+        this.matchState.phase === 'awaiting_foul_decision' || this.matchState.phase === 'frame_over') {
       return false;
     }
     if (this.appMode === 'ai') return this.matchState.activePlayer === 0;
@@ -1605,7 +1614,7 @@ class SnookerApp {
     this.strokeCtrl.setEnabled(false);
     this.balls = cloneBalls(this.matchState.balls);
     this.sceneMgr.applyBallStates(this.balls);
-    if (plannedShot && this.isAITurn()) {
+    if (plannedShot && this.isAITurn() && this.matchState.phase !== 'awaiting_black_choice') {
       this.beginAIShot(plannedShot);
       return;
     }
@@ -1792,6 +1801,7 @@ class SnookerApp {
       if (!t.attempts) this.sound.referee('blue');
       return;
     }
+    if (s.phase === 'awaiting_black_choice') return;
     const points =
       foul?.penaltyPoints ??
       (s.preShotSnapshot ? s.scores[1 - prev] - s.preShotSnapshot.scores[1 - prev] : 0);
@@ -1870,7 +1880,8 @@ class SnookerApp {
   }
 
   private scheduleAITurnIfNeeded(): void {
-    if (this.appMode !== 'ai' || this.isPlayingShot || this.matchState.phase === 'frame_over') {
+    if (this.appMode !== 'ai' || this.isPlayingShot || this.matchState.phase === 'frame_over' ||
+        this.matchState.phase === 'awaiting_black_choice') {
       return;
     }
 
@@ -2160,6 +2171,8 @@ class SnookerApp {
   }
 
   private getCurrentTargetDisplay(): { label: string; colorHex: number } {
+    if (this.matchState.phase === 'awaiting_black_choice' || this.matchState.phase === 'respot_black')
+      return { label: '争黑决胜', colorHex: BALL_HEX_COLORS.black };
     if (isEight) return { label: objective(this.matchState), colorHex: 0xf4c26e };
     if (this.matchState.freeBallId) {
       const fb = this.matchState.balls.find((b) => b.id === this.matchState.freeBallId);
@@ -2188,6 +2201,37 @@ class SnookerApp {
     return { label: '单局结束', colorHex: BALL_HEX_COLORS.black };
   }
 
+  private presentBlackToss(): void {
+    const state = this.matchState;
+    const winner = state.activePlayer;
+    this.strokeCtrl.setEnabled(false);
+    this.strokeCtrl.releaseCursor();
+    this.elSubStrip.classList.add('hidden');
+    if (!this.elModalBackdrop.classList.contains('hidden') && this.elModalCard.querySelector('.black-toss')) return;
+    const owner = this.isAITurn() ? 'ai' : this.isOpponentTurn() ? 'remote' : 'local';
+    const decide = (choice: 'play' | 'pass') => {
+      if (!this.isMatchMode() || this.matchState.phase !== 'awaiting_black_choice' ||
+          this.matchState.activePlayer !== winner) return;
+      if (this.appMode === 'online_1v1') {
+        this.onlineClient.sendBlackChoice(choice);
+        return;
+      }
+      if (state !== this.matchState) return;
+      this.matchState = chooseBlackOrder(state, winner, choice);
+      this.resumeTurn();
+      this.showTurnBanner('争黑 · ' + this.getPlayerLabel(this.matchState.activePlayer) + ' 先打',
+        '母球在 D 区内自由摆放');
+    };
+    this.elModalBackdrop.classList.remove('hidden');
+    showBlackToss(this.elModalCard, winner, state.scores[0],
+      [this.getPlayerLabel(0), this.getPlayerLabel(1)], owner, decide);
+    this.sound.referee('respot');
+    if (owner === 'ai') {
+      const choice = aiBlackChoice(this.desk.style, this.aiDifficulty);
+      window.setTimeout(() => decide(choice), 3000);
+    }
+  }
+
   private syncMatchHud(): void {
     document.getElementById('btnNewFrame')!.textContent =
       (this.matchState.tour?.format ?? 1) > 1 ? '重开比赛' : '新开一局';
@@ -2205,8 +2249,9 @@ class SnookerApp {
     this.elP1Name.title = this.elP1Name.textContent = this.getPlayerLabel(1);
     this.elP0Score.textContent = String(st.scores[0]);
     this.elP1Score.textContent = String(st.scores[1]);
-    this.elP0Box.classList.toggle('active', st.activePlayer === 0 && st.phase !== 'frame_over');
-    this.elP1Box.classList.toggle('active', st.activePlayer === 1 && st.phase !== 'frame_over');
+    const showTurn = st.phase !== 'frame_over' && st.phase !== 'awaiting_black_choice';
+    this.elP0Box.classList.toggle('active', st.activePlayer === 0 && showTurn);
+    this.elP1Box.classList.toggle('active', st.activePlayer === 1 && showTurn);
 
     if (st.pool) {
       for (const seat of [0, 1] as const) {
@@ -2238,6 +2283,10 @@ class SnookerApp {
         ` ${st.scores[0]}　 ${w[0]}　 ${cup.labelOf(st.tour.format)}　 ${w[1]}　 ${st.scores[1]}`,
       );
       if (st.phase === 'frame_over') this.desk.clear();
+    }
+    if (st.phase === 'awaiting_black_choice') {
+      this.presentBlackToss();
+      return;
     }
     const touching = defaultPhysicsEngine.detectTouchingBalls(this.balls);
     const subParts: string[] = [];
@@ -2914,7 +2963,7 @@ class SnookerApp {
               }
               this.strokeCtrl.setEnabled(true);
             }
-          } else if (turnChanged && this.isOpponentTurn()) {
+          } else if (turnChanged && this.isOpponentTurn() && this.matchState.phase !== 'awaiting_black_choice') {
             this.sceneMgr.triggerCameraTransition(0.75);
             this.showTurnBanner(
               `轮到 ${this.getPlayerLabel(this.matchState.activePlayer)}`,

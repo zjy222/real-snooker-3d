@@ -9,11 +9,13 @@ export type FramePhase =
   | 'playing'
   | 'ball_in_hand_d'
   | 'awaiting_foul_decision'
+  | 'awaiting_black_choice'
   | 'respot_black'
   | 'frame_over';
 
 export type FrameEndReason = 'final_black_potted' | 'final_black_foul' | 'concession' | 'shootout';
 export type FoulDecision = 'play_on' | 'force_opponent_play' | 'reset_and_replay';
+export type BlackChoice = 'play' | 'pass';
 export type FoulReason =
   | 'uncalled_combination'
   | 'short_break'

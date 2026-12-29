@@ -6,11 +6,12 @@ import { computeCueClearance } from '../src/controls/cueClearance';
 import { BALL_DIAMETER, BALL_POINTS, BALL_RADIUS, BAULK_LINE_X, DEFAULT_CUE_MASS } from '../src/core/constants';
 import type { BallColor, BallState } from '../src/core/types';
 import { newRack } from '../src/eight/rules';
-import { startTour, wins } from '../src/match/competition';
+import { judge, startTour, wins } from '../src/match/competition';
+import { aiBlackChoice } from '../src/match/blackToss';
 import { AdvancedPhysicsEngine, defaultPhysicsEngine } from '../src/physics';
 import {
   concedeFrame, createNewFrame, declareFreeBall, evaluateShot, getRemainingPoints, isSnookeredOnAllTargets,
-  nominateColor, placeCueBallInD,
+  nominateColor, placeCueBallInD, chooseBlackOrder,
 } from '../src/rules/snookerRules';
 import type { SnookerMatchState } from '../src/rules/types';
 
@@ -176,8 +177,25 @@ describe('AI concession decisions', () => {
     ], { targetMode: 'clearance', scores: [57, 50] });
     expect(shouldAIConcede(before)).toBe(false);
     const after = evaluateShot(before, physics.simulateShot(before.balls, straightPot)).nextState;
-    expect(after).toMatchObject({ scores: [57, 57], phase: 'respot_black', winner: null });
+    expect(after).toMatchObject({ scores: [57, 57], phase: 'awaiting_black_choice', winner: null });
     expect(shouldAIConcede(after)).toBe(false);
+    const play = chooseBlackOrder(after, after.activePlayer, after.activePlayer === 1 ? 'play' : 'pass');
+    expect(play).toMatchObject({ activePlayer: 1, phase: 'respot_black', cueBallInHand: true });
+    const action = ai.chooseShot(play, physics, 'master', 42);
+    expect(physics.isValidDPosition(action.cueBallPlacement!, play.balls)).toBe(true);
+  });
+
+  it('favours taking the long opener with an attacking style and passing with a defensive style', () => {
+    expect(aiBlackChoice('marksman', 'pro', 0.5)).toBe('play');
+    expect(aiBlackChoice('guardian', 'pro', 0.5)).toBe('pass');
+  });
+
+  it('uses blue rather than a black toss after a tied final black in Shoot Out', () => {
+    const before = position([
+      makeBall('cue', 0, 0.28 - BALL_DIAMETER - 0.7), makeBall('black', 0, 0.28),
+    ], { targetMode: 'clearance', scores: [57, 50], tour: startTour(0, 1).tour });
+    const after = judge(before, physics.simulateShot(before.balls, straightPot)).nextState;
+    expect(after).toMatchObject({ phase: 'playing', tour: { blue: [0, 0] }, cueBallInHand: true });
   });
 
   it('uses the deficit after a full clearance and preserves scores on concession', () => {

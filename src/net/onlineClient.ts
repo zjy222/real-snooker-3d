@@ -1,7 +1,7 @@
 import Peer, { type DataConnection } from 'peerjs';
 import { SnookerRoomManager, type ClientTransport } from '../../server/roomManager';
 import type { ShotInput, Vec2 } from '../core/types';
-import type { ColorBall, FoulDecision, PlayerIndex, SnookerMatchState } from '../rules/types';
+import type { BlackChoice, ColorBall, FoulDecision, PlayerIndex, SnookerMatchState } from '../rules/types';
 import { MqttWssClient } from './mqttRelay';
 import type {
   ClientMessage,
@@ -264,6 +264,10 @@ export class SnookerOnlineClient {
 
   sendShot(shot: ShotInput): void {
     this.send({ type: 'submit_shot', shot });
+  }
+
+  sendBlackChoice(choice: BlackChoice): void {
+    this.send({ type: 'black_choice', choice });
   }
 
   sendFoulDecision(decision: FoulDecision): void {

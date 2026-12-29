@@ -19,6 +19,8 @@ CC0 covers rights held by the contributor. No endorsement by a referee, player o
 
 ## Optional full synthetic calls
 
+The standalone call in `respot.mp3` says “Scores level. Re-spotted black.” It uses the same offline Kokoro model and British voice mix described below. This cue plays in both enabled referee modes because the recorded number pack has no black-ball announcement.
+
 The referee bank was rendered offline for Fangcun with [Kokoro 82M v1.0](https://huggingface.co/hexgrad/Kokoro-82M) (Apache 2.0 model) via [Kokoro ONNX](https://github.com/thewh1teagle/kokoro-onnx/releases/tag/model-files-v1.0). The British voice uses a mixture of bm_george (75%), bm_daniel (17%) and bm_fable (8%). No match commentary, player recording or model weights are bundled.
 
 The 24 kHz mono MP3 contains complete break calls from 1 through 155, alternate takes of common breaks, four to seven point foul and miss announcements, and match cues. The ranges in `englishCues.ts` give offset and length in seconds including the guard silences. Keep the audio file and index together.

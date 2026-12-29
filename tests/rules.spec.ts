@@ -8,6 +8,7 @@ import {
 import type { BallColor, BallState, PhysicsEvent, ShotSimulationResult } from '../src/core/types';
 import {
   applyFoulDecision,
+  chooseBlackOrder,
   createNewFrame,
   declareFreeBall,
   evaluateShot,
@@ -64,6 +65,54 @@ function fakeResult(
     },
   };
 }
+
+describe('Re-spotted black', () => {
+  const balls = [makeBall('cue', 'cue', 0, 0), makeBall('black', 'black', 0.45, 0)];
+  const before = {
+    ...createNewFrame(0), phase: 'playing' as const, targetMode: 'clearance' as const,
+    balls, cueBallInHand: false, scores: [60, 53] as [number, number], remainingPointsOnTable: 7,
+  };
+  const miss = fakeResult(balls, balls, []);
+
+  it.each([0, 1] as const)('draws once on a tying foul, letting seat %i play or pass', winner => {
+    let draws = 0;
+    const tied = evaluateShot(before, miss, () => { draws++; return winner; }).nextState;
+    expect(draws).toBe(1);
+    expect(tied).toMatchObject({
+      phase: 'awaiting_black_choice', activePlayer: winner, cueBallInHand: false,
+      scores: [60, 60], currentBreak: 0, pendingFoul: null, remainingPointsOnTable: 7,
+    });
+    expect(tied.balls[1].pos).toMatchObject(SPOTS.black);
+    expect(placeCueBallInD(tied, { x: -1.2, y: 0 })).toBe(tied);
+    expect(() => evaluateShot(tied, miss)).toThrow();
+    expect(chooseBlackOrder(tied, winner === 0 ? 1 : 0, 'play')).toBe(tied);
+    for (const choice of ['play', 'pass'] as const) {
+      const s = chooseBlackOrder(tied, winner, choice);
+      const first = choice === 'play' ? winner : 1 - winner;
+      expect(s).toMatchObject({ phase: 'respot_black', activePlayer: first, cueBallInHand: true });
+      expect(chooseBlackOrder(s, winner, choice)).toBe(s);
+      expect(placeCueBallInD(s, { x: 0, y: 0 })).toBe(s);
+      const placed = placeCueBallInD(s, { x: -1.2, y: 0 });
+      expect(placed).not.toBe(s);
+      const foul = evaluateShot(placed, fakeResult(placed.balls, placed.balls, []));
+      expect(foul.nextState).toMatchObject({ phase: 'frame_over', winner: 1 - first, endReason: 'final_black_foul' });
+      const hit: PhysicsEvent = { type: 'ball_ball', time: 0.5, ballId: 'cue', otherBallId: 'black',
+        impactSpeed: 1, position: placed.balls[1].pos };
+      const safety = evaluateShot(placed, fakeResult(placed.balls, placed.balls, [hit], 'black')).nextState;
+      expect(safety).toMatchObject({ phase: 'respot_black', activePlayer: 1 - first, cueBallInHand: false });
+      const pot = evaluateShot(safety, fakeResult(safety.balls,
+        [safety.balls[0], { ...safety.balls[1], status: 'potted' }],
+        [hit, { type: 'ball_pocket', time: 0.7, ballId: 'black', pocketId: 'top_right',
+          impactSpeed: 0.9, position: hit.position }], 'black'));
+      expect(pot.nextState).toMatchObject({ phase: 'frame_over', winner: 1 - first, endReason: 'final_black_potted' });
+    }
+  });
+
+  it('does not draw if the final penalty leaves the scores unequal', () => {
+    const result = evaluateShot({ ...before, scores: [61, 53] }, miss, () => { throw Error('unexpected draw'); });
+    expect(result.nextState).toMatchObject({ phase: 'frame_over', scores: [61, 60], winner: 0 });
+  });
+});
 
 describe('WPBSA Snooker Rules Integration (Sprint 1)', () => {
   it('initializes a valid 147-point standard frame with cue ball in D', () => {

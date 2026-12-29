@@ -1,5 +1,5 @@
 import type { ShotInput, Vec2 } from '../core/types';
-import type { ColorBall, FoulDecision, PlayerIndex, SnookerMatchState } from '../rules/types';
+import type { BlackChoice, ColorBall, FoulDecision, PlayerIndex, SnookerMatchState } from '../rules/types';
 
 export interface OnlinePlayerSummary {
   seat: PlayerIndex;
@@ -32,6 +32,7 @@ export type ClientMessage =
   | { type: 'declare_free_ball'; ballId: string }
   | { type: 'submit_shot'; shot: ShotInput }
   | { type: 'foul_decision'; decision: FoulDecision }
+  | { type: 'black_choice'; choice: BlackChoice }
   | { type: 'salute'; kind: 'tap' | 'sorry' }
   | { type: 'clock' }
   | { type: 'concede' }

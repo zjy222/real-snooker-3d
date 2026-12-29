@@ -11,6 +11,7 @@ import type {
 import { defaultPhysicsEngine } from '../src/physics';
 import {
   applyFoulDecision,
+  chooseBlackOrder,
   concedeFrame,
   declareFreeBall,
   nominateColor,
@@ -136,7 +137,29 @@ export class SnookerRoomManager {
         }
       }
     }
+    const binding = this.clientToSeat.get(client.id);
+    if (binding && this.rooms.get(binding.roomCode)?.matchState.phase === 'awaiting_black_choice') {
+      if (msg.type === 'aim_update') return;
+      if (['submit_shot', 'place_cue_ball', 'nominate_color', 'declare_free_ball', 'call_ball'].includes(msg.type)) {
+        client.send({ type: 'error', code: 'INVALID_ACTION', message: '请等待争黑出杆顺序确定' });
+        return;
+      }
+    }
     switch (msg.type) {
+      case 'black_choice': {
+        const ctx = this.getRoomAndSeat(client);
+        if (!ctx) return;
+        const { room, seat } = ctx;
+        const state = room.matchState;
+        const next = chooseBlackOrder(state, seat, msg.choice);
+        if (state === next) {
+          client.send({ type: 'error', code: 'INVALID_ACTION', message: '当前不能选择争黑顺序' });
+          return;
+        }
+        room.matchState = next;
+        this.broadcastRoomUpdated(room, '争黑 · ' + room.players[next.activePlayer]!.name + ' 先打');
+        return;
+      }
       case 'clock':
         return;
       case 'salute': {

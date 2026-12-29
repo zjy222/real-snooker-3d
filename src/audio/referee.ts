@@ -27,17 +27,18 @@ export function spoken(key: string): string[] {
 }
 
 export class Referee {
-  private buffers = new Map<boolean, AudioBuffer>();
-  private loading = new Map<boolean, Promise<void>>();
-  private retry = new Map<boolean, number>();
+  private buffers = new Map<boolean | 'respot', AudioBuffer>();
+  private loading = new Map<boolean | 'respot', Promise<void>>();
+  private retry = new Map<boolean | 'respot', number>();
   private active = new Set<AudioBufferSourceNode>();
   private serial = 0;
   volume = 1;
   voice = 'en-GB';
-  async prepare(ctx: AudioContext, full = this.voice === 'full') {
+  async prepare(ctx: AudioContext, full: boolean | 'respot' = this.voice === 'full') {
     if (this.buffers.has(full) || Date.now() < (this.retry.get(full) ?? 0)) return;
     if (!this.loading.has(full)) {
-      const url = full ? new URL('./referee.mp3', import.meta.url) : new URL('./score.mp3', import.meta.url);
+      const url = full === 'respot' ? new URL('./respot.mp3', import.meta.url)
+        : full ? new URL('./referee.mp3', import.meta.url) : new URL('./score.mp3', import.meta.url);
       this.loading.set(
         full,
         fetch(url)
@@ -45,7 +46,7 @@ export class Referee {
             if (!res.ok) throw Error();
             const buffer = await ctx.decodeAudioData(await res.arrayBuffer());
             if (
-              !Object.values(full ? calls : liveCalls).every(
+              full !== 'respot' && !Object.values(full ? calls : liveCalls).every(
                 ([start, len]) => start + len < buffer.duration + 0.025,
               )
             )
@@ -77,10 +78,11 @@ export class Referee {
     const ticket = this.serial,
       requested = ctx.currentTime;
     const full = voice === 'full';
-    const parts = full && calls[key] ? [key] : full ? [] : spoken(key);
+    const bank = key === 'respot' ? 'respot' : full;
+    const parts = bank === 'respot' || (full && calls[key]) ? [key] : full ? [] : spoken(key);
     if (!parts.length || !voice || !this.volume) return;
-    await this.prepare(ctx, full);
-    const buffer = this.buffers.get(full);
+    await this.prepare(ctx, bank);
+    const buffer = this.buffers.get(bank);
     if (ticket !== this.serial || !buffer || (!preview && ctx.currentTime - requested > 2.5)) return;
     const dry = ctx.createGain(),
       low = ctx.createBiquadFilter();
@@ -108,14 +110,14 @@ export class Referee {
     let start = Math.max(ctx.currentTime, requested + 0.09 + Math.random() * 0.115);
     const rate = full ? 0.985 + Math.random() * 0.03 : 1;
     for (const part of parts) {
-      const [from, len] = (full ? calls : liveCalls)[part];
+      const [from, len] = bank === 'respot' ? [0, buffer.duration] : (full ? calls : liveCalls)[part];
       const src = ctx.createBufferSource();
       this.active.add(src);
       src.onended = () => this.active.delete(src);
       src.buffer = buffer;
       src.playbackRate.value = rate;
       src.connect(low);
-      if (full) {
+      if (full && bank !== 'respot') {
         const end = start + (len - (/[68]$/.test(key) ? 0.34 : 0.27)) / rate;
         dry.gain.setValueAtTime(gain, end - 0.17);
         dry.gain.linearRampToValueAtTime(0, end);

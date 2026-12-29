@@ -18,6 +18,7 @@ import type {
 } from '../core/types';
 import type {
   ColorBall,
+  BlackChoice,
   FoulDecision,
   FoulDetail,
   FoulReason,
@@ -407,13 +408,28 @@ function finishFrame(state: SnookerMatchState, winner: PlayerIndex, endReason: F
   };
 }
 
-function closeOnBlack(state: SnookerMatchState, offenderOrStriker: PlayerIndex, foul: boolean): SnookerMatchState {
+function drawBlackLot(): PlayerIndex {
+  return (globalThis.crypto.getRandomValues(new Uint8Array(1))[0] & 1) as PlayerIndex;
+}
+
+// WPBSA 3.4(b). While the choice is pending activePlayer owns the choice only.
+export function chooseBlackOrder(state: SnookerMatchState, seat: PlayerIndex, choice: BlackChoice): SnookerMatchState {
+  if (state.phase !== 'awaiting_black_choice' || seat !== state.activePlayer ||
+      (choice !== 'play' && choice !== 'pass')) return state;
+  return {
+    ...state, phase: 'respot_black', cueBallInHand: true,
+    activePlayer: choice === 'play' ? seat : otherPlayer(seat),
+  };
+}
+
+function closeOnBlack(state: SnookerMatchState, foul: boolean, draw: () => PlayerIndex): SnookerMatchState {
   if (state.scores[0] !== state.scores[1]) {
     const winner = state.scores[0] > state.scores[1] ? 0 : 1;
     return finishFrame(state, winner, foul ? 'final_black_foul' : 'final_black_potted');
   }
 
-  // No lot-drawing input in Sprint 1. The other player opens the tie-break deterministically.
+  // Shoot Out uses a blue-ball shootout, handled in competition.judge.
+  const timed = state.tour?.format === 0;
   const balls = state.balls.map((ball) => {
     if (ball.color === 'black') return putOnTable(ball, SPOTS.black);
     if (ball.color === 'cue') return putOnTable(ball, DEFAULT_D_POSITION);
@@ -422,21 +438,22 @@ function closeOnBlack(state: SnookerMatchState, offenderOrStriker: PlayerIndex, 
   return {
     ...state,
     balls,
-    phase: 'respot_black',
-    activePlayer: otherPlayer(offenderOrStriker),
+    phase: timed ? 'respot_black' : 'awaiting_black_choice',
+    activePlayer: timed ? state.activePlayer : draw(),
     targetMode: 'clearance',
     currentBreak: 0,
-    cueBallInHand: true,
+    cueBallInHand: false,
     remainingPointsOnTable: BALL_POINTS.black,
   };
 }
 
 function endAnnouncement(state: SnookerMatchState): string | null {
+  if (state.phase === 'awaiting_black_choice') return 'Scores level. Re-spotted black.';
   if (state.winner !== null) return `Frame to Player ${state.winner + 1}`;
   return state.phase === 'respot_black' && state.cueBallInHand ? 'Re-spotted black. Cue ball in hand.' : null;
 }
 
-export function evaluateShot(state: SnookerMatchState, result: ShotSimulationResult): ShotEvaluation {
+export function evaluateShot(state: SnookerMatchState, result: ShotSimulationResult, draw = drawBlackLot): ShotEvaluation {
   const { phase } = state;
   if (phase !== 'break_off' && phase !== 'playing' && phase !== 'respot_black') {
     throw new Error(`Cannot evaluate a shot in phase ${phase}`);
@@ -547,7 +564,7 @@ export function evaluateShot(state: SnookerMatchState, result: ShotSimulationRes
       isMiss,
     };
     const nextTargets = targetsFor(balls, targetMode, null).map((ball) => ball.id);
-    const nextState = ballOnWasBlack ? closeOnBlack(next, striker, true) : {
+    const nextState = ballOnWasBlack ? closeOnBlack(next, true, draw) : {
       ...next,
       phase: 'awaiting_foul_decision' as const,
       pendingFoul: foul,
@@ -566,7 +583,7 @@ export function evaluateShot(state: SnookerMatchState, result: ShotSimulationRes
 
   next.scores[striker] += points;
   next.highestBreak[striker] = Math.max(next.highestBreak[striker], next.currentBreak);
-  const nextState = ballOnWasBlack && points > 0 ? closeOnBlack(next, striker, false) : next;
+  const nextState = ballOnWasBlack && points > 0 ? closeOnBlack(next, false, draw) : next;
   return {
     nextState,
     pointsAwarded: points,
