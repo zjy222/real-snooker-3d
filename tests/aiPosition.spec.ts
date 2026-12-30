@@ -1,6 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import { OpeningRotation, openingOrder } from '../src/ai/openings';
 import { defaultSnookerAI as ai } from '../src/ai';
+import { TacticalSnookerAI } from '../src/ai/tacticalAI';
+import { BALL_DIAMETER, SPOTS } from '../src/core/constants';
+import type { PocketId } from '../src/core/types';
+import { TIP_ELEVATION_LIMIT } from '../src/physics/tipTravel';
 import { poolAI, poolPhysics } from '../src/eight/ai';
 import * as pool from '../src/eight/rules';
 import { defaultPhysicsEngine as physics } from '../src/physics';
@@ -64,6 +68,108 @@ describe('Opening variety', () => {
       expect(r.telemetry.firstHitBallId).toBe('p1');
     }
     expect(spots.size).toBe(10);
+  });
+});
+
+describe('Master deliveries close to the spotted black', () => {
+  function layout(gapMm: number, degrees: number, side = 1) {
+    const state = createNewFrame(1);
+    state.phase = 'playing';
+    state.cueBallInHand = false;
+    state.scores = [48, 46];
+    state.remainingPointsOnTable = 7;
+    state.targetMode = 'clearance';
+    state.balls = state.balls.filter(b => b.id === 'cue' || b.id === 'black');
+    const pocket = physics.table.pockets.find(p => p.id === 'top_left')!.dropCenter;
+    const line = Math.atan2(pocket.y - SPOTS.black.y, pocket.x - SPOTS.black.x);
+    // Work backwards from the ghost ball while keeping the requested surface gap.
+    const cut = degrees * Math.PI / 180, d = BALL_DIAMETER, gap = gapMm / 1000;
+    const along = d * Math.cos(cut);
+    const travel = Math.sqrt(along ** 2 + gap * (2 * d + gap)) - along;
+    const cue = state.balls.find(b => b.id === 'cue')!;
+    cue.pos.x = SPOTS.black.x - d * Math.cos(line) - travel * Math.cos(line + cut);
+    cue.pos.y = side * (SPOTS.black.y - d * Math.sin(line) - travel * Math.sin(line + cut));
+    return state;
+  }
+
+  it.each([1, -1])('compares a fragile 65-degree cut to a legal safety on side %i', side => {
+    const state = layout(8, 65, side);
+    const action = ai.chooseShot(state, physics, 'master', 42);
+    expect(action.intent).toBe('safety');
+    expect(action.shot.elevation).toBeLessThan(TIP_ELEVATION_LIMIT);
+    expect(action.shot.followThrough).toBeGreaterThan(0);
+    const result = physics.simulateShot(state.balls, action.shot);
+    expect(result.telemetry.firstHitBallId).toBe('black');
+    expect(evaluateShot(state, result)).toMatchObject({ pointsAwarded: 0, nextState: { activePlayer: 0 } });
+  });
+
+  it('does not farm a lucky safety pot from a two-millimetre gap', () => {
+    const state = layout(2, 55);
+    const action = ai.chooseShot(state, physics, 'master', 1);
+    const result = physics.simulateShot(state.balls, action.shot);
+    expect(evaluateShot(state, result).pointsAwarded).toBe(0);
+    expect(action.shot.cueSpeed).toBeLessThan(2);
+  });
+
+  it('retains the straightforward close pot and plays it with a short delivery', () => {
+    const state = layout(10, 0);
+    const action = ai.chooseShot(state, physics, 'master', 42);
+    expect(action.targetPocketId).toBe('top_left');
+    expect(action.shot.followThrough).toBeLessThan(0.01);
+    const result = physics.simulateShot(state.balls, action.shot);
+    expect(evaluateShot(state, result).nextState.winner).toBe(1);
+  });
+
+  it('does not guarantee an extreme cut even when the ideal line pots', () => {
+    const state = layout(5, 65);
+    const outcomes = [1, 2, 3, 4].map(seed => {
+      const action = ai.chooseShot(state, physics, 'master', seed);
+      const result = physics.simulateShot(state.balls, action.shot);
+      return evaluateShot(state, result).nextState.winner;
+    });
+    expect(outcomes).toContain(1);
+    expect(outcomes).toContain(null);
+  });
+});
+
+describe('Snooker pocket selection', () => {
+  function pinkOnCentre(line: PocketId, blocked = false) {
+    const state = createNewFrame(1);
+    state.phase = 'playing';
+    state.cueBallInHand = false;
+    state.targetMode = 'clearance';
+    state.remainingPointsOnTable = 13;
+    state.balls = state.balls.filter(b => ['cue', 'pink', 'black'].includes(b.id));
+    const { x, y } = physics.table.pockets.find(p => p.id === line)!.dropCenter;
+    const scale = -(0.55 + BALL_DIAMETER) / Math.hypot(x, y);
+    Object.assign(state.balls.find(b => b.id === 'pink')!.pos, { x: 0, y: 0 });
+    Object.assign(state.balls.find(b => b.id === 'cue')!.pos, { x: scale * x, y: scale * y });
+    if (blocked) Object.assign(state.balls.find(b => b.id === 'black')!.pos, { x: x / 2, y: y / 2 });
+    return state;
+  }
+
+  function verifyPot(state: SnookerMatchState, pocket: PocketId, player = ai) {
+    const action = player.chooseShot(state, physics, 'master', 42);
+    expect(action.targetPocketId).toBe(pocket);
+    const result = physics.simulateShot(state.balls, action.shot);
+    expect(result.finalBalls.find(b => b.id === 'pink')!.pocketedIn).toBe(pocket);
+    expect(evaluateShot(state, result).pointsAwarded).toBe(6);
+  }
+
+  it.each(['baulk_left', 'baulk_right'] as const)('prefers a straight %s over a 68-degree middle cut', pocket => {
+    verifyPot(pinkOnCentre(pocket), pocket);
+  });
+
+  it('does not trade the straight pot for a speculative leave even for the positional player', () => {
+    verifyPot(pinkOnCentre('baulk_left'), 'baulk_left', new TacticalSnookerAI('builder'));
+  });
+
+  it('takes the middle when that is the straight shot', () => {
+    verifyPot(pinkOnCentre('middle_left'), 'middle_left');
+  });
+
+  it('keeps the thin middle cut available when black blocks the straight corner', () => {
+    verifyPot(pinkOnCentre('baulk_left', true), 'middle_left');
   });
 });
 

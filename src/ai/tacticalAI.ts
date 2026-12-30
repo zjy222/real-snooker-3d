@@ -9,6 +9,7 @@ import type {
 } from '../core/types';
 import { AdvancedPhysicsEngine } from '../physics/advancedEngine';
 import { throwFriction } from '../physics/contactFriction';
+import { MAX_TIP_TRAVEL } from '../physics/tipTravel';
 import {
   applyFoulDecision, declareFreeBall, evaluateShot, isSnookeredOnAllTargets, nominateColor, placeCueBallInD,
 } from '../rules/snookerRules';
@@ -62,6 +63,7 @@ interface PotRoute {
   objectDistance: number;
   cut: number;
   quality: number;
+  openFraction?: number;
 }
 
 interface Rail {
@@ -87,6 +89,7 @@ interface Candidate {
   quality: number;
   pot?: PotRoute;
   bank?: BankRoute;
+  closeAimError?: number;
 }
 
 interface Trial {
@@ -343,8 +346,31 @@ function aimWindow(route: PotRoute, radius: number): number {
   // At contact, angular error is magnified by cue travel, then again by the
   // object ball's distance to the pocket. A thin cut further narrows the window.
   const contact = 2 * radius * route.cut;
-  const mouth = Math.min(route.pocket.dropRadius, 1.15 * radius);
+  const mouth = Math.min(route.pocket.dropRadius, 1.15 * radius) * (route.openFraction ?? 1);
   return (mouth / Math.max(0.10, route.objectDistance)) * contact / (contact + route.cueDistance);
+}
+
+// Sample the actual drop circle across the chosen line. A jaw or intervening
+// ball can take away one side of the pocket even when the centre ray drops.
+function openMouth(route: PotRoute, table: TableGeometry): number {
+  const { pocket, objectDirection: line, option: { ball }, position } = route;
+  const across = { x: -line.y, y: line.x };
+  const lateral = dot(delta(ball.pos, pocket.dropCenter), across);
+  const width = Math.min(pocket.dropRadius, 1.15 * table.ballRadius);
+  let open = 0;
+  for (const side of [-1, 1]) {
+    for (const fraction of [0.125, 0.375, 0.625, 0.875]) {
+      const offset = side * fraction * width - lateral;
+      if (Math.abs(offset) >= pocket.dropRadius) break;
+      const depth = Math.sqrt(pocket.dropRadius ** 2 - offset ** 2);
+      const entry = along(along(pocket.dropCenter, across, offset), line, -depth + 0.0005);
+      if (!mouthClear(ball.pos, entry, table) ||
+          !pathClear(ball.pos, entry, position.objects, ball.id, 2 * table.ballRadius)) break;
+      open++;
+    }
+  }
+  // Keep a little credit for a physics-verified jaw-assisted pot.
+  return (1 + open) / 9;
 }
 
 function makeCandidate(position: Position, option: Option, physics: IPhysicsEngine, intent: AIShotIntent,
@@ -368,7 +394,31 @@ function makeCandidate(position: Position, option: Option, physics: IPhysicsEngi
     action.shot.elevation = Math.max(action.shot.elevation,
       computeCueClearance(position.state.balls, action.shot.aimAngle, shot.tipOffsetY).minElevation);
   }
-  return { position, option, action, quality };
+  const candidate: Candidate = { position, option, action, quality };
+  if (intent === 'pot' || intent === 'safety') prepareCloseStroke(candidate, physics.table);
+  return candidate;
+}
+
+// On a very short approach a small error reading the gap and contact point
+// matters more than the player's normal angular delivery error.
+function prepareCloseStroke(candidate: Candidate, table: TableGeometry): void {
+  const { position, option, action: { shot } } = candidate;
+  const cue = position.cue.pos, target = option.ball.pos;
+  const diameter = 2 * table.ballRadius;
+  const gap = length(delta(cue, target)) - diameter;
+  if (gap <= 0 || gap >= MAX_TIP_TRAVEL || position.touching.some(t => t.ballId === option.ball.id)) return;
+  const contact = contactPoint(cue, target, shot.aimAngle, diameter);
+  if (!contact) return;
+  const travel = length(delta(cue, contact));
+  const thin = Math.abs(cross(direction(shot.aimAngle), unit(delta(contact, target))));
+  const proximity = 1 - gap / MAX_TIP_TRAVEL;
+  // Tunable sighting scatter in metres, not a forced miss. A delicate
+  // straight shot remains much simpler than cutting across a narrow gap.
+  const scatter = proximity * (0.00020 + 0.00135 * thin ** 2);
+  candidate.closeAimError = Math.min(0.09, Math.atan2(scatter, Math.max(0.006, travel)));
+  // Check the delivery instead of automatically lifting past tip detection.
+  // A power stroke takes more room to stop than a gentle tap.
+  shot.followThrough = 0.002 + 0.0025 * shot.cueSpeed + 0.0009 * shot.cueSpeed ** 2;
 }
 
 function potCandidate(route: PotRoute, physics: IPhysicsEngine, stroke: typeof COLOR_STROKES[number], correctionScale = 1): Candidate {
@@ -403,7 +453,7 @@ function potCandidate(route: PotRoute, physics: IPhysicsEngine, stroke: typeof C
   const color = COLOR_NAMES[option.ball.color];
   const result = makeCandidate(position, option, physics, 'pot', {
     aimAngle, cueSpeed: speed, tipOffsetX: 0, tipOffsetY: stroke.tip * table.ballRadius,
-    elevation: cueDistance < 0.041 ? 0.25 : NORMAL_ELEVATION,
+    elevation: NORMAL_ELEVATION,
   }, route.quality, option.free ? `指定${color}为自由球，${stroke.name}走位` : `${stroke.name}进攻${color}，兼顾下一杆走位`);
   result.pot = route;
   result.action.targetPocketId = route.pocket.id;
@@ -450,7 +500,7 @@ function safetyCandidates(position: Position, options: readonly Option[], physic
     const cue = position.cue.pos;
     const relative = delta(cue, option.ball.pos);
     const distance = length(relative);
-    if (distance <= diameter + 0.001) continue;
+    if (distance <= diameter || position.touching.some(t => t.ballId === option.ball.id)) continue;
     const center = angleOf(relative);
     const edge = Math.asin(diameter / distance);
     for (const fraction of [0.87, -0.87, 0.70, -0.70, 0.43, -0.43, 0]) {
@@ -463,7 +513,10 @@ function safetyCandidates(position: Position, options: readonly Option[], physic
       const transfer = (1 + config.eBallBall) * 0.5 * dot(ray, normal);
       const residual = along(ray, normal, -transfer);
       const incoming = length(delta(cue, contact));
-      for (const speed of [clamp(0.54 + 0.43 * incoming, 0.55, 1.72), 2.35, 3.30, 4.15]) {
+      const speeds = distance - diameter < MAX_TIP_TRAVEL
+        ? [0.55, 1.05, 1.55, 2.1]
+        : [clamp(0.54 + 0.43 * incoming, 0.55, 1.72), 2.35, 3.30, 4.15];
+      for (const speed of speeds) {
         const impact = Math.sqrt(Math.max(0, (1.16 * speed) ** 2 - 1.1 * incoming));
         if (impact < 0.1) continue;
         const leave = predictLeave(contact, unit(residual), 0.77 * impact * length(residual), physics);
@@ -475,7 +528,7 @@ function safetyCandidates(position: Position, options: readonly Option[], physic
         const tipOffsetY = (Math.abs(fraction) >= 0.7 ? 0.05 : -0.20) * table.ballRadius;
         candidates.push(makeCandidate(position, option, physics, 'safety', {
           aimAngle, cueSpeed: speed, tipOffsetX: 0, tipOffsetY,
-          elevation: incoming < 0.041 && Math.abs(fraction) < 0.7 ? 0.25 : NORMAL_ELEVATION,
+          elevation: NORMAL_ELEVATION,
         }, quality, `薄碰${COLOR_NAMES[option.ball.color]}，争取把白球藏回开球区`));
       }
     }
@@ -702,17 +755,24 @@ function planContinuation(trials: Trial[], physics: IPhysicsEngine, weight: numb
   const contenders = trials
     .filter(
       (t) =>
-        t.intendedPot &&
+        t.intendedPot && (!t.candidate.closeAimError || t.score > 0) &&
         t.nextState.phase === 'playing' &&
         t.nextState.activePlayer === t.candidate.position.state.activePlayer,
     )
     .sort((a, b) => b.score - a.score);
-  // Reserve one slot for another target so similar strokes on a single
-  // ball cannot monopolise the verification budget.
-  if (!contenders.length) return;
-  const shortlist = contenders.slice(0, 4);
-  const other = contenders.find((t) => t.candidate.option.ball.id !== contenders[0].candidate.option.ball.id);
-  if (other && !shortlist.includes(other)) shortlist[shortlist.length - 1] = other;
+  // Check the best leave for each ball/pocket before spending the remaining
+  // budget on different strokes along the same line.
+  const routes = new Set<PotRoute>();
+  const shortlist = contenders.filter(t => {
+    const route = t.candidate.pot!;
+    if (routes.has(route)) return false;
+    routes.add(route);
+    return true;
+  }).slice(0, 4);
+  for (const trial of contenders) {
+    if (shortlist.length === 4) break;
+    if (!shortlist.includes(trial)) shortlist.push(trial);
+  }
   for (const trial of shortlist) {
     const position = makePosition(trial.nextState, physics);
     if (!position) continue;
@@ -777,6 +837,77 @@ function bestPotQuality(state: SnookerMatchState, physics: IPhysicsEngine, maste
 
 function forward(physics: IPhysicsEngine, balls: readonly BallState[], shot: ShotInput): ShotSimulationResult {
   return physics instanceof AdvancedPhysicsEngine ? physics.simulateShot(balls, shot, false) : physics.simulateShot(balls, shot);
+}
+
+// Cut matters even on a short shot with a wide aiming window. A thin
+// contact transfers less pace to the object ball and sends the white further.
+function lineControl(route: PotRoute, radius: number, aim: number): number {
+  const window = aimWindow(route, radius);
+  const tolerance = window / (window + Math.max(0.002, aim));
+  return 0.55 * route.cut ** 2 + 0.45 * tolerance;
+}
+
+// Compare only pots the physics and referee have accepted. Discount the
+// entire return (including positional play) relative to the simplest option.
+function comparePotLines(trials: Trial[], radius: number, aim: number): void {
+  const options = trials.filter(t => t.intendedPot && t.score > 0);
+  if (options.length < 2) return;
+  const controls = options.map(({ candidate }) => {
+    const route = candidate.pot!;
+    const shot = candidate.action.shot;
+    const pace = clamp((shot.cueSpeed - 2) / 2, 0, 1);
+    const elevation = clamp((shot.elevation - NORMAL_ELEVATION) / 0.4, 0, 1);
+    return lineControl(route, radius, aim) - 0.12 * pace - 0.15 * elevation;
+  });
+  const easiest = Math.max(...controls);
+  for (const [i, trial] of options.entries()) {
+    // Leave comparable choices to position and playing style. The downside
+    // of missing a harder shot includes handing the opponent a visit.
+    const risk = clamp(easiest - controls[i] - 0.06, 0, 0.75);
+    trial.score -= risk * (trial.score + 45);
+  }
+}
+
+// Probe both sides of the planned contact. Never select a successful probe
+// as the actual shot: the final delivery still has its own seeded error.
+function weighCloseStroke(trial: Trial, physics: IPhysicsEngine): void {
+  const { candidate, intendedPot, scored } = trial;
+  const error = candidate.closeAimError;
+  if (!error || !trial.legal) return;
+  if (scored && !intendedPot) {
+    // Don't maximise a fluke discovered while searching safety angles.
+    trial.score = -25;
+    return;
+  }
+  if (candidate.pot && !intendedPot) {
+    // A near miss on an attacking line is not a planned safety.
+    trial.score -= 36;
+    return;
+  }
+  let misses = 0;
+  const state = shotState(candidate);
+  const shot = candidate.action.shot;
+  for (const sign of [-1, 1]) {
+    const probe = alterAim(candidate, shot.aimAngle + sign * error * (intendedPot ? 1 : 1.6), shot.cueSpeed);
+    const r = forward(physics, state.balls, probe.action.shot);
+    const ruling = state.tour?.format === 0 ? matchJudge(state, r) : evaluateShot(state, r);
+    if (ruling.foul) {
+      trial.score = Math.min(trial.score, 0) - 75;
+      return;
+    }
+    if (!intendedPot && !ruling.pointsAwarded) {
+      // A safety resting in a pocket jaw on a slightly different cut can
+      // sell the frame even if the ideal shot leaves a long distance.
+      trial.score -= 18 * bestPotQuality(ruling.nextState, physics, true);
+    }
+    if (candidate.pot && !r.finalBalls.some(b =>
+      b.id === candidate.option.ball.id && b.pocketedIn === candidate.pot?.pocket.id)) misses++;
+  }
+  if (!intendedPot) return;
+  // Compare the uncertain frame ball with the value of leaving a safety,
+  // rather than awarding the full 500-point terminal bonus on the ideal ray.
+  const risk = 0.32 * misses;
+  trial.score = (1 - risk) * Math.min(125, trial.score) - risk * 90;
 }
 
 function rateTrial(candidate: Candidate, physics: IPhysicsEngine, skill: typeof SKILL[AIDifficulty], needsSnookers: boolean, master: boolean): Trial {
@@ -1035,6 +1166,7 @@ export class TacticalSnookerAI implements ISnookerAI {
           if (long && this.style === 'marksman') trial.score += 27;
         }
       }
+      if (master) weighCloseStroke(trial, physics);
       trials.push(trial);
       return trial;
     };
@@ -1082,16 +1214,16 @@ export class TacticalSnookerAI implements ISnookerAI {
     // Some deep cuts brush the jaw on entry. Let the simulator decide whether
     // they drop for the aggressive profiles instead of vetoing them geometrically.
     const brave = !!state.tour?.blue || (!protect && (this.style === 'marksman' || this.style === 'flow'));
-    const rankedPots = routeRank(
-      positionOptions.flatMap(({ position, options }) =>
-        potRoutes(position, options, physics.table, brave || master, master),
-      ),
+    const rankedPots = positionOptions.flatMap(({ position, options }) =>
+      potRoutes(position, options, physics.table, brave || master, master),
     );
-    if (this.style === 'marksman')
-      rankedPots.sort(
-        (a, b) =>
-          b.quality + (b.cueDistance > 1.5 ? 0.19 : 0) - (a.quality + (a.cueDistance > 1.5 ? 0.19 : 0)),
-      );
+    // Include ease before the four-route cut-off, not just after simulation.
+    // In particular a short path to a pocket can be very thin or partly closed.
+    for (const route of rankedPots) route.openFraction = openMouth(route, physics.table);
+    const priority = (route: PotRoute) =>
+      0.65 * route.quality + 0.35 * lineControl(route, physics.table.ballRadius, skill.aim) +
+      (this.style === 'marksman' && route.cueDistance > 1.5 ? 0.12 : 0);
+    rankedPots.sort((a, b) => priority(b) - priority(a));
     const geometryKeys = new Set<string>();
     const shortlist = rankedPots
       .filter((route) => {
@@ -1139,9 +1271,11 @@ export class TacticalSnookerAI implements ISnookerAI {
         return this.executeWithError(best()!, skill, aimNoise, paceNoise);
       }
       if (master) planContinuation(trials, physics, skill.next);
+      comparePotLines(trials, physics.table.ballRadius, skill.aim);
       const scoring = best();
       if (
         scoring?.intendedPot &&
+        !(master && scoring.candidate.closeAimError) &&
         !(
           cautious &&
           scoring.candidate.pot &&
@@ -1193,7 +1327,9 @@ export class TacticalSnookerAI implements ISnookerAI {
       for (const candidate of rankedSafety) {
         if (trials.length >= limit) break;
         const angle = Math.round(candidate.action.shot.aimAngle * 30);
-        const key = `${candidate.option.ball.id}:${angle}`;
+        // A softer check stroke on the same line can avoid a double hit.
+        const gentle = master && candidate.closeAimError && candidate.action.shot.cueSpeed <= 1.05;
+        const key = `${candidate.option.ball.id}:${angle}:${gentle ? 1 : 0}`;
         if (usedTargets.has(key)) continue;
         usedTargets.add(key);
         test(candidate, limit);
@@ -1311,7 +1447,7 @@ export class TacticalSnookerAI implements ISnookerAI {
     const { candidate } = trial;
     const ideal = candidate.action.shot;
     const { touching } = candidate.position;
-    let perturbation = clamp(aimNoise, -2.5, 2.5) * skill.aim;
+    let perturbation = clamp(aimNoise, -2.5, 2.5) * Math.hypot(skill.aim, candidate.closeAimError ?? 0);
     if (candidate.pot && (candidate.pot.cueDistance > 1.5 || this.style === 'flow'))
       perturbation *= styles[this.style].accuracy;
     if (candidate.bank && trial.legal) {

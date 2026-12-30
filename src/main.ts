@@ -2769,12 +2769,15 @@ class SnookerApp {
     const teaching = this.coach.demonstrating;
     if (!teaching && !isEight && this.appMode === 'ai')
       this.aiAnimTimer += dt * (1 / styles[this.desk.style].tempo - 1);
-    const flowing = !teaching && !isEight && this.appMode === 'ai' && this.desk.style === 'flow';
+    const checked = !teaching && !isEight && this.appMode === 'ai' && target.followThrough !== undefined;
+    const flowing = !checked && !teaching && !isEight && this.appMode === 'ai' && this.desk.style === 'flow';
     const peak = teaching
       ? this.coach.lesson.pull / 100
-      : flowing
-        ? Math.min(0.28, 0.095 + 0.049 * target.cueSpeed)
-        : 0.268;
+      : checked
+        ? Math.min(0.15, 0.045 + target.cueSpeed * 0.031)
+        : flowing
+          ? Math.min(0.28, 0.095 + 0.049 * target.cueSpeed)
+          : 0.268;
 
     if (this.aiAnimPhase === 'aiming') {
       const dur = teaching ? this.coach.aimDuration : 0.72;
