@@ -38,6 +38,7 @@ export interface Tour {
   format: Format;
   starter: Seat;
   frames: Pair;
+  simulatedFrames?: number;
   stats: [Totals, Totals];
   entries: Pair;
   started: number;
@@ -84,6 +85,7 @@ export function nextFrame(s: State, now = Date.now()) {
   if (!complete(s)) {
     next.tour!.frames = wins(s);
     next.tour!.stats = t.stats;
+    if (t.simulatedFrames) next.tour!.simulatedFrames = t.simulatedFrames;
   }
   return next;
 }

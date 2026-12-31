@@ -129,24 +129,29 @@ export function forfeit(c: Career, snapshot: Snapshot) {
     m = playerMatch(c);
   if (!m || complete(snapshot.saved) || t.format !== currentRound(c)?.format) throw Error('无法放弃本场比赛');
   m.forfeit = true;
+  if (t.simulatedFrames) m.simulatedFrames = t.simulatedFrames;
   playResult(c, [wins(snapshot.saved)[0], Math.floor(t.format / 2) + 1], t.stats[0].high, t.stats[0].hundred);
 }
 export function settle(c: Career, snapshot: Snapshot) {
   const s = snapshot.saved;
   if (!complete(s) || s.tour?.format !== currentRound(c)?.format) throw Error('比赛尚未结束或存档不符');
-  const stats = s.tour!.stats[0];
-  playResult(c, wins(s), Math.max(stats.high, s.highestBreak[0]), stats.hundred);
+  const t = s.tour!, stats = t.stats[0], score = wins(s);
+  if (t.simulatedFrames) playerMatch(c)!.simulatedFrames = t.simulatedFrames;
+  const auto = t.simulatedFrames === score[0] + score[1] && !stats.shots;
+  playResult(c, score, Math.max(stats.high, s.highestBreak[0]), stats.hundred, auto);
 }
 export function backup(s: Save): Backup {
   return { career: s.career, table: table(s) };
 }
 const integer = (x: number) => Number.isSafeInteger(x) && x >= 0;
-const pid = (x: number) => integer(x) && x < 128;
 const name = (x: string) =>
   typeof x === 'string' && /^[\p{L}\p{M}\p{N} .·'’_-]{1,32}$/u.test(x) && x.trim().length > 0;
 export function decodeBackup(text: string): Backup {
   try {
     const { career: c, table: s } = JSON.parse(text) as Backup;
+    const real = c.profile.field === 'tour26';
+    const size = real ? 129 : 128;
+    const pid = (x: number) => integer(x) && x < size;
     const cash = [...c.previous, ...c.expiring, ...c.current];
     if (
       c.version !== 1 ||
@@ -164,10 +169,15 @@ export function decodeBackup(text: string): Backup {
       !['easy', 'standard', 'elite'].includes(c.profile.level) ||
       typeof c.profile.short !== 'boolean' ||
       c.profile.name !== c.roster[0].name ||
-      c.roster.length !== 128 ||
+      (c.profile.field !== undefined && !real && c.profile.field !== 'fictional') ||
+      c.roster.length !== size ||
       !c.roster.every(
-        (p) =>
+        (p, i) =>
           name(p.name) &&
+          (real && i > 0
+            ? !!p.english && name(p.english) && !!p.traits &&
+              [p.traits.long, p.traits.position, p.traits.safety, p.traits.speed].every(v => integer(v) && v >= 1 && v <= 9)
+            : p.english === undefined && p.traits === undefined) &&
           countries.includes(p.country) &&
           Number.isFinite(p.skill) &&
           Object.hasOwn(styles, p.style),
@@ -177,13 +187,13 @@ export function decodeBackup(text: string): Backup {
       c.previous.length !== calendar.length ||
       c.expiring.length !== calendar.length ||
       c.current.length !== c.index ||
-      !cash.every((row) => row.length === 128 && row.every(integer))
+      !cash.every((row) => row.length === size && row.every(integer))
     )
       throw Error();
     for (const a of [...c.history, ...(c.active ? [c.active] : [])]) {
       if (
         ![school, ...calendar].some((e) => e.id === a.id) ||
-        !name(a.placing) ||
+        !(a.placing === '1/4 决赛' || name(a.placing)) ||
         ![a.year, a.cash, a.points, a.bonus, a.before, a.after].every(integer) ||
         (a === c.active ? a.id !== title(c).id : !pid(a.champion)) ||
         !a.rounds.length
@@ -205,6 +215,8 @@ export function decodeBackup(text: string): Backup {
             !pid(m.a) ||
             !pid(m.b) ||
             m.a === m.b ||
+            (m.simulatedFrames !== undefined &&
+              (!integer(m.simulatedFrames) || !m.score || m.simulatedFrames > m.score[0] + m.score[1])) ||
             (m.score ? m.score.length !== 2 || !m.score.every(integer) : r !== currentRound(c))
           )
             throw Error();
@@ -225,6 +237,8 @@ export function decodeBackup(text: string): Backup {
         ) ||
         s.saved.tour.frames.length !== 2 ||
         !s.saved.tour.frames.every(integer) ||
+        (s.saved.tour.simulatedFrames !== undefined &&
+          (!integer(s.saved.tour.simulatedFrames) || s.saved.tour.simulatedFrames > wins(s.saved).reduce((a, b) => a + b))) ||
         s.saved.tour.stats.length !== 2 ||
         !s.saved.tour.stats.every((stats) => integer(stats.high) && integer(stats.hundred)) ||
         s.style !== c.roster[m.b].style ||

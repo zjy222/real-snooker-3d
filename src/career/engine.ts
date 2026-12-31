@@ -1,4 +1,5 @@
-import type { Style } from '../ai/tacticalAI';
+import type { Style, PlayerTraits } from '../ai/tacticalAI';
+import { tourPlayers } from './tourPlayers';
 import type { AIDifficulty } from '../ai/types';
 import type { Format, Pair } from '../match/competition';
 import { calendar, invitation, matchFormat, school, type EventSpec } from './calendar';
@@ -12,6 +13,8 @@ export const styles: Record<Style, string> = {
 };
 export interface Player {
   name: string;
+  english?: string;
+  traits?: PlayerTraits;
   country: string;
   skill: number;
   style: Style;
@@ -21,6 +24,7 @@ export interface Match {
   b: number;
   score?: Pair;
   auto?: boolean;
+  simulatedFrames?: number;
   forfeit?: boolean;
 }
 export interface Round {
@@ -44,6 +48,7 @@ export interface EventResult {
   after: number;
 }
 export interface Profile {
+  field?: 'tour26' | 'fictional';
   name: string;
   country: string;
   short: boolean;
@@ -71,7 +76,7 @@ export interface Career {
   won: number;
   lost: number;
 }
-export const countries = [
+const fictionalCountries = [
   '中国',
   '英格兰',
   '苏格兰',
@@ -86,8 +91,9 @@ export const countries = [
   '巴基斯坦',
   '其他',
 ];
-const ids = () => Array.from({ length: 128 }, (_, i) => i);
-const zeros = () => ids().map(() => 0);
+export const countries = [...new Set([...fictionalCountries.slice(0, -1), ...tourPlayers.map(p => p.country), '其他'])];
+const ids = (size = 128) => Array.from({ length: size }, (_, i) => i);
+const zeros = (size: number) => Array<number>(size).fill(0);
 const sum = (a: number[]) => a.reduce((x, y) => x + y, 0);
 export const title = (s: Career) => (s.qualifying ? school : calendar[s.index]);
 export const season = (year: number) => year + ' / ' + String(year + 1).slice(-2);
@@ -120,7 +126,7 @@ function players(p: Profile, rng: { seed: number }): Player[] {
   return ids().map((i) => {
     if (!i) return { name: p.name, country: p.country, skill: 69, style: 'balanced' };
     const china = i % 4 === 1,
-      country = china ? '中国' : pick([...countries.slice(1, -1), '英格兰', '英格兰', '英格兰', '英格兰']);
+      country = china ? '中国' : pick([...fictionalCountries.slice(1, -1), '英格兰', '英格兰', '英格兰', '英格兰']);
     let name: string;
     do {
       name = china ? pick(cn) + pick(names) : pick(first) + ' ' + pick(last);
@@ -142,20 +148,21 @@ export type Board = 'world' | 'season' | 'home';
 // Rows are tournaments. A defending award stays until its corresponding
 // event has settled two years later, including while a draw is in progress.
 export function board(s: Career, kind: Board = 'world') {
-  const money = zeros(),
-    single = zeros(),
-    home = zeros();
+  const size = s.roster.length;
+  const money = zeros(size),
+    single = zeros(size),
+    home = zeros(size);
   for (let j = 0; j < calendar.length; j++)
-    for (let i = 0; i < 128; i++) {
+    for (let i = 0; i < size; i++) {
       const value = s.current[j]?.[i] ?? 0;
       single[i] += value;
       money[i] += value + s.previous[j][i] + (j >= s.index ? s.expiring[j][i] : 0);
       if (calendar[j].draw === 'home') home[i] += value;
     }
   const values = kind === 'world' ? money : kind === 'home' ? home : single;
-  const order = ids().sort(
+  const order = ids(size).sort(
     (a, b) =>
-      values[b] - values[a] || single[b] - single[a] || money[b] - money[a] || (a || 128) - (b || 128),
+      values[b] - values[a] || single[b] - single[a] || money[b] - money[a] || (a || size) - (b || size),
   );
   return { order, values, rank: order.indexOf(0) + 1 };
 }
@@ -180,6 +187,13 @@ export function entrants(s: Career, e = title(s)) {
     case 'shanghai':
       return fill([...world.slice(0, 16), ...world.filter((i) => s.roster[i].country === '中国')]);
     default:
+      // One extra rookie. Rotate the two lowest ranked opponents through
+      // the last open slot, keeping a full draw and the player's tour card.
+      if (e.size === 128 && world.length === 129) {
+        const bottom = world.filter(id => id !== 0).slice(-2);
+        const reserve = bottom[(s.index + s.year + 1) % 2];
+        return world.filter(id => id !== reserve);
+      }
       return world.slice(0, e.size);
   }
 }
@@ -191,8 +205,13 @@ export function createCareer(profile: Profile, seed = Date.now() >>> 0): Career 
     !countries.includes(profile.country)
   )
     throw Error('请输入 1 至 16 个中英文或数字字符');
-  const rng = { seed },
-    roster = players(profile, rng);
+  const rng = { seed };
+  const real = profile.field === 'tour26';
+  const roster: Player[] = real
+    ? [{ name: profile.name, country: profile.country, skill: 69, style: 'balanced' },
+        ...tourPlayers.map(({ name, english, country, style, skill, traits }) =>
+          ({ name, english, country, style, skill, traits: { ...traits } }))]
+    : players(profile, rng);
   const s: Career = {
     version: 1,
     profile,
@@ -204,8 +223,8 @@ export function createCareer(profile: Profile, seed = Date.now() >>> 0): Career 
     cardUntil: 2027,
     masters: [],
     champions: [],
-    previous: calendar.map(zeros),
-    expiring: calendar.map(zeros),
+    previous: calendar.map(() => zeros(roster.length)),
+    expiring: calendar.map(() => zeros(roster.length)),
     current: [],
     history: [],
     active: null,
@@ -214,6 +233,24 @@ export function createCareer(profile: Profile, seed = Date.now() >>> 0): Career 
     won: 0,
     lost: 0,
   };
+  if (real) {
+    // Rebase the two-year balance onto our calendar. Cumulative rounding
+    // preserves every pound and keeps invitation events free of deductions.
+    const weight = calendar.map(e => invitation(e) ? 0 : e.prize);
+    const totalWeight = 2 * sum(weight);
+    for (const { rank, total } of tourPlayers) {
+      let accrued = 0, allocated = 0;
+      for (const season of [s.expiring, s.previous]) {
+        for (const [i, prize] of weight.entries()) {
+          accrued += prize;
+          const cumulative = Math.round(total * accrued / totalWeight);
+          season[i][rank] = cumulative - allocated;
+          allocated = cumulative;
+        }
+      }
+    }
+    return s;
+  }
   // Warm up the field with two simulated seasons before the newcomer joins.
   s.qualifying = false;
   s.year = 2024;
@@ -307,11 +344,12 @@ export function openEvent(s: Career) {
   round(s, seeded(s, all.slice(hold)), hold, league(e) ? 1 : 0);
   advance(s, false);
 }
+export function frameChance(s: Career, m: Match) {
+  return 1 / (1 + Math.exp((s.roster[m.b].skill - s.roster[m.a].skill) / 24));
+}
 function simulated(s: Career, m: Match, format: Format): Pair {
-  const a = s.roster[m.a],
-    b = s.roster[m.b],
-    target = Math.floor(format / 2) + 1;
-  const p = 1 / (1 + Math.exp((b.skill - a.skill) / 24));
+  const target = Math.floor(format / 2) + 1;
+  const p = frameChance(s, m);
   const score: Pair = [0, 0];
   while (Math.max(...score) < target) score[random(s) < p ? 0 : 1]++;
   return score;
@@ -338,7 +376,7 @@ function finish(s: Career, winner: number) {
   const a = s.active!,
     e = title(s);
   a.champion = winner;
-  const cash = zeros(),
+  const cash = zeros(s.roster.length),
     hasWon = new Set<number>();
   for (const r of a.rounds) {
     const distance = Math.log2(r.field.length) + Number(r.hold > 0);

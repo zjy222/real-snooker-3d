@@ -230,6 +230,21 @@ html:has(#viewport) {
   color: var(--accent);
   font-weight: 600;
 }
+@media (prefers-reduced-motion: no-preference) {
+  .player-box.active::after {
+    content: '';
+    position: absolute;
+    inset: auto 0 0;
+    height: 3px;
+    background: var(--gold);
+    pointer-events: none;
+    animation: turn-accent 0.9s ease-out both;
+  }
+}
+@keyframes turn-accent {
+  0%, 25% { opacity: 1; }
+  100% { opacity: 0; }
+}
 .match-mid {
   display: flex;
   align-items: center;
@@ -276,6 +291,17 @@ html:has(#viewport) {
   font-size: 12px;
   flex-wrap: wrap;
   max-width: 92vw;
+}
+.sub-strip:has(.spectator-note) {
+  pointer-events: none;
+}
+.spectator-note {
+  min-width: 0;
+  max-width: min(440px, 84vw);
+  color: var(--accent);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .pool-strip {
   display: flex;
@@ -635,6 +661,30 @@ html:has(#viewport) {
 .lock-prompt b {
   color: var(--gold);
 }
+.lock-prompt.compact span,
+.lock-prompt small:empty,
+.lock-prompt:not(.compact) small {
+  display: none;
+}
+.lock-prompt small {
+  font-size: inherit;
+}
+.hud .lock-prompt.compact {
+  padding: 5px 10px;
+  font-size: 11px;
+}
+@media (min-width: 850px) {
+  .hud.snooker:not(.training) .lock-prompt.compact {
+    left: var(--edge);
+    bottom: var(--edge);
+    transform: none;
+  }
+}
+.hud.eight .lock-prompt.compact {
+  left: var(--edge);
+  bottom: var(--edge);
+  transform: none;
+}
 .cue-elevation {
   position: absolute;
   right: var(--edge);
@@ -766,6 +816,31 @@ kbd {
   letter-spacing: 0.06em;
   margin-top: 20px;
 }
+.peek-table {
+  align-self: flex-end;
+  margin-top: 8px;
+}
+.peek-table + h2 {
+  margin-top: 0;
+}
+.hud:has(.modal-backdrop:not(.hidden) .peek-table[aria-expanded="false"]) > :not(.modal-backdrop),
+.modal-frame:has(.peek-table[aria-expanded="false"]) .modal-brand,
+.peek-table[aria-expanded="false"] ~ * {
+  display: none;
+}
+.modal-backdrop:has(.peek-table[aria-expanded="false"]) {
+  background: transparent;
+  place-items: start end;
+  padding: var(--edge);
+}
+.modal-frame:has(.peek-table[aria-expanded="false"]) {
+  width: auto;
+  padding: 0;
+  border: none;
+}
+.peek-table[aria-expanded="false"] {
+  margin: 0;
+}
 .modal-card p {
   font-size: 14px;
   color: #c4d2cc;
@@ -879,9 +954,6 @@ kbd {
   }
   .player-score {
     font-size: 20px;
-  }
-  .match-mid:has(.pool-strip) {
-    min-width: 0;
   }
   .top-left-bar .btn,
   .action-bar .btn,

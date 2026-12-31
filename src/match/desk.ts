@@ -33,6 +33,7 @@ export const deskMarkup = `
 
 export function stats(t: Tour) {
   return (
+    (t.simulatedFrames ? '<small>含模拟 ' + t.simulatedFrames + ' 局，技术统计仅计实打部分。</small>' : '') +
     '<div class="figures">' +
     rows(t)
       .map(([a, label, b]) => `<div><b>${a}</b><span>${label}</span><b>${b}</b></div>`)

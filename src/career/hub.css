@@ -322,6 +322,36 @@
 .cpair span:nth-child(4) {
   text-align: left;
 }
+.cscout summary {
+  cursor: pointer;
+  list-style: none;
+}
+.cscout summary b::after {
+  content: ' ＋';
+  font-weight: 400;
+  color: var(--mint);
+}
+.cscout[open] summary b::after { content: ' −'; }
+.cscout[open], .cscout:hover { background: #86dcba0b; }
+.cscout > small { padding-inline: 8px; }
+.ctraits {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 5%;
+  max-width: 410px;
+  padding: 8px 0 16px;
+  color: #d6e5dd;
+  font-size: 12px;
+}
+.cscout .ctraits { margin-inline: 8px; }
+.ctraits b { float: right; color: var(--gold); }
+.ctraits i {
+  display: block;
+  height: 4px;
+  margin-top: 5px;
+  border-radius: 2px;
+  background: linear-gradient(to right, var(--mint) var(--rating), #ffffff24 var(--rating));
+}
 .cpair .winner {
   font-weight: 700;
   color: var(--mint);

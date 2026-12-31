@@ -1112,8 +1112,36 @@ export const styles = {
   flow: { label: '流畅快攻', tempo: 0.69, accuracy: 0.84, position: 1.22, risk: 0.78, safety: -4 },
 } as const;
 export type Style = keyof typeof styles;
+export interface PlayerTraits {
+  rating?: number;
+  long: number;
+  position: number;
+  safety: number;
+  speed: number;
+}
+
+// Ratings are relative to the base play style. No ratings outside career.
+export function playingProfile(style: Style, traits?: PlayerTraits) {
+  const base = styles[style];
+  const long = (traits?.long ?? 7) - 7;
+  const position = (traits?.position ?? 7) - 7;
+  const safety = (traits?.safety ?? 7) - 7;
+  return {
+    tempo: traits ? 0.5 * base.tempo + 0.5 * (1 + (6 - traits.speed) * 0.13) : base.tempo,
+    aimError: clamp(1 + (75 - (traits?.rating ?? 75)) * 0.006, 0.85, 1.15),
+    longBonus: (style === 'marksman' ? 27 : 0) + long * 4,
+    longError: base.accuracy * (1 - long * 0.065),
+    position: base.position * (1 + position * 0.11),
+    risk: base.risk * (1 + (safety - long) * 0.05),
+    safety: base.safety + safety * 4,
+    speedError: 1 - position * 0.065,
+  };
+}
 export class TacticalSnookerAI implements ISnookerAI {
-  constructor(readonly style: Style = 'balanced') {}
+  private readonly profile: ReturnType<typeof playingProfile>;
+  constructor(readonly style: Style = 'balanced', traits?: PlayerTraits) {
+    this.profile = playingProfile(style, traits);
+  }
   readonly name = 'TacticalSnookerAI-v1';
 
   chooseShot(
@@ -1125,10 +1153,13 @@ export class TacticalSnookerAI implements ISnookerAI {
     const allPositions = positions(state, physics);
     const primary = allPositions[0];
     if (!primary) throw new Error('A tactical decision requires a cue ball in play or in hand');
-    const profile = styles[this.style];
+    const profile = this.profile;
     const base = SKILL[difficulty];
     const master = difficulty === 'master' && !state.tour?.blue;
-    const skill = { ...base, next: base.next * profile.position, risk: base.risk * profile.risk };
+    const skill = {
+      ...base, aim: base.aim * profile.aimError, next: base.next * profile.position,
+      risk: base.risk * profile.risk, pace: base.pace * profile.speedError,
+    };
     const lead = state.scores[state.activePlayer] - state.scores[1 - state.activePlayer];
     const protect = lead >= 40 || (lead > 0 && lead >= state.remainingPointsOnTable - 8);
     const cautious = this.style === 'guardian' || protect;
@@ -1163,7 +1194,7 @@ export class TacticalSnookerAI implements ISnookerAI {
           const long = candidate.pot.cueDistance > 1.5;
           const risky = long || candidate.pot.cut < 0.65;
           if (risky && cautious) trial.score -= protect ? 66 : 47;
-          if (long && this.style === 'marksman') trial.score += 27;
+          if (long) trial.score += profile.longBonus;
         }
       }
       if (master) weighCloseStroke(trial, physics);
@@ -1448,8 +1479,8 @@ export class TacticalSnookerAI implements ISnookerAI {
     const ideal = candidate.action.shot;
     const { touching } = candidate.position;
     let perturbation = clamp(aimNoise, -2.5, 2.5) * Math.hypot(skill.aim, candidate.closeAimError ?? 0);
-    if (candidate.pot && (candidate.pot.cueDistance > 1.5 || this.style === 'flow'))
-      perturbation *= styles[this.style].accuracy;
+    if (candidate.pot && candidate.pot.cueDistance > 1.5) perturbation *= this.profile.longError;
+    else if (candidate.pot && this.style === 'flow') perturbation *= styles.flow.accuracy;
     if (candidate.bank && trial.legal) {
       const limit = 0.02 / candidate.bank.length;
       perturbation = clamp(perturbation, -limit, limit);

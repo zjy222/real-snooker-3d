@@ -1,5 +1,7 @@
 import { seal } from '../identity';
-import { labelOf, complete, startTour, wins } from '../match/competition';
+import { labelOf, complete, nextFrame, startTour, wins } from '../match/competition';
+import { framePrompt, simulateFrame } from './frame';
+import { snapshotDate } from './tourPlayers';
 import { MatchDesk } from '../match/desk';
 import { SnookerSoundEngine } from '../audio/soundEngine';
 import { calendar, crown, invitation, label, school, type EventSpec } from './calendar';
@@ -25,6 +27,7 @@ import {
   type Career,
   type EventResult,
   type Profile,
+  type Player,
 } from './engine';
 import {
   backup,
@@ -38,6 +41,7 @@ import {
   table,
   tableSession,
   type Save,
+  type Snapshot,
 } from './storage';
 import './hub.css';
 
@@ -76,7 +80,9 @@ function paint(content: string) {
  <div class="cactions">${slot ? `<small>自动保存　·　${new Date(slot.updated).toLocaleString('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })}</small><a href="${base}">切换档案</a>` : ''}
  <a href="?game=snooker">返回模式</a></div></header>
  <div role="status" id="career-note">${escape(notice)}</div>${content}
- <footer>方寸职业巡回赛　·　虚构球员与奖金　·　存档保存在当前设备的浏览器中，请定期导出备份。</footer>
+ <footer>方寸职业巡回赛　·　非官方模拟游戏　·　存档保存在当前设备的浏览器中，请定期导出备份。
+ ${slot && slot.career.profile.field !== 'tour26' ? '' :
+ `<br>开档榜单 ${snapshotDate}　·　来源 <a target="_blank" rel="noopener noreferrer" href="https://www.snooker.org/res/index.asp?template=31">snooker.org</a> 与 <a target="_blank" rel="noopener noreferrer" href="https://www.wpbsa.com/rankings/world-rankings/">WPBSA</a>。打法和能力为游戏设定，生涯赛果为模拟，未经相关球员或机构代言。`}</footer>
  </div></main>`;
 }
 function message(msg: string) {
@@ -94,7 +100,7 @@ async function landing() {
   paint(
     hero(
       'CAREER　 /　 2026 – 27',
-      `<h1>通往谢菲尔德</h1><p>22 站巡回赛　·　128 位球员　·　三大赛</p>
+      `<h1>通往谢菲尔德</h1><p>22 站巡回赛　·　128 位职业对手　·　三大赛</p>
  <div class="cactions">${action('new', '创建球员　→', true)}${importBtn}</div>`,
     ) +
       (list.length
@@ -103,7 +109,7 @@ async function landing() {
             list
               .map(
                 ({ career: c, id, updated }) => `<div class="crow">
- <div><b>${escape(c.profile.name)}　${badge(c.profile.country)}</b><small>${season(c.year)}　·　${title(c)?.name ?? '赛季结束'}　·　世界第 ${board(c).rank} 名　·　${new Date(updated).toLocaleDateString()}</small></div>
+ <div><b>${escape(c.profile.name)}　${badge(c.profile.country)}</b><small>${c.profile.field === 'tour26' ? '真实名单' : '虚构名单'}　·　${season(c.year)}　·　${title(c)?.name ?? '赛季结束'}　·　世界第 ${board(c).rank} 名　·　${new Date(updated).toLocaleDateString()}</small></div>
  <div class="cactions"><a class="cbutton primary" href="${href(id)}">继续生涯</a>${action('export:' + id, '导出')}${action('delete:' + id, '删除')}</div></div>`,
               )
               .join(''),
@@ -121,9 +127,11 @@ function create() {
  <label>球员姓名<input required name="name" maxlength="16" placeholder="输入你的名字" autocomplete="off"></label>
  <label>代表国家或地区<select name="country">${countries.map((n) => `<option>${n}</option>`).join('')}</select></label>
  <label>职业起点<select name="start"><option value="tour">新人 · 两年职业卡</option><option value="school">Q School · 先打选拔赛</option></select></label>
+ <label>对手名单<select name="field"><option value="tour26">真实球员 · ${snapshotDate} 世界排名</option><option value="fictional">虚构球员 · 模拟初始排名</option></select></label>
  <label>对手强度<select name="level"><option value="easy">休闲 · 适合练习</option><option selected value="standard">标准 · 按球员实力分配</option><option value="elite">挑战 · 更多大师对手</option></select></label>
  <label>局数偏好<select name="pace"><option value="short">浓缩 · 早轮 BO3，世锦赛决赛 BO11</option><option value="full">长局 · 世锦赛决赛 BO35</option></select></label>
- </div><p>所有赛季均保留完整轮次。可以亲自出战，也可模拟推进。难度只影响亲自上场时的 AI，球员水平决定场外模拟结果。</p>
+ </div><p>真实名单保留 128 位职业球员，你以第 129 位新人加入。128 人公开签表中，排名最低的两位对手轮休一位。开档后排名随本档赛果变化。</p>
+ <small>所有赛季均保留完整轮次。难度只影响亲自上场时的 AI，球员水平决定场外模拟结果。</small>
  <div class="cactions"><button class="primary" type="submit">开启生涯　→</button><a href="${base}">取消</a></div></form>`,
     ),
   );
@@ -136,6 +144,7 @@ function create() {
       const c = createCareer({
         name: get('name').trim(),
         country: get('country'),
+        field: get('field') === 'tour26' ? 'tour26' : 'fictional',
         level: get('level') as Profile['level'],
         short: get('pace') === 'short',
         qualifying: get('start') === 'school',
@@ -151,9 +160,11 @@ function actions(c: Career) {
   if (!e) return action('next', '开启新赛季　→', true);
   if (m) {
     const snapshot = table(slot!);
+    const interval = snapshot?.saved.phase === 'frame_over';
+    const frame = action('sim-frame', interval ? '模拟下一局' : snapshot ? '模拟本局' : '模拟一局');
     return snapshot
-      ? action('play', '继续比赛　→', true) + action('forfeit', '放弃整场')
-      : action('play', '亲自出战　→', true) + action('sim', '模拟本场') + action('all', '模拟本站余程');
+      ? action('play', interval ? '亲自打下一局　→' : '继续比赛　→', true) + frame + action('forfeit', '放弃整场')
+      : action('play', '亲自出战　→', true) + frame + action('sim', '模拟本场') + action('all', '模拟本站余程');
   }
   if (!entrants(c).includes(0)) return action('all', '模拟并推进至下一站　→', true);
   return action('open', '报名并抽签　→', true) + action('all', '模拟本站');
@@ -195,7 +206,8 @@ function home(c: Career) {
     m && opp && r
       ? `<h3>${r.name}　·　${r.format ? labelOf(r.format) : '单局限时赛'}${snapshot ? '　·　局分 ' + wins(snapshot.saved).join(' – ') : ''}</h3>
  <p>对阵　<b>${escape(opp.name)}</b>　·　世界第 ${w.order.indexOf(m.b) + 1} 名　·　${styles[opp.style]}　·　${aiNames[difficulty(c, m.b)]}</p>
- <small>${previous(c, m.b)}${snapshot ? '　·　本局 ' + snapshot.saved.scores.join(' – ') : ''}</small>`
+ ${tendencies(opp)}
+ <small>${previous(c, m.b)}${snapshot ? '　·　' + (snapshot.saved.phase === 'frame_over' ? '上局 ' : '本局 ') + snapshot.saved.scores.join(' – ') : ''}${snapshot?.saved.tour?.simulatedFrames ? '　·　已模拟 ' + snapshot.saved.tour.simulatedFrames + ' 局' : ''}</small>`
       : `<p>${e.rule}</p><p>${qualifies ? (e === school ? '挑战两年职业卡' : e.size + ' 人参赛　·　冠军奖金 ' + money(e.prize)) : '尚未取得本站席位，可直接模拟赛果。'}</p>`;
   const track = (b: ReturnType<typeof board>, n: number, name: string) =>
     `<div class="crow"><div>${name}<small>${b.rank <= n ? '目前在线内' : '距当前第 ' + n + ' 名差 ' + money(b.values[b.order[n - 1]] - b.values[0])}</small></div><strong>前 ${n}</strong></div>`;
@@ -278,7 +290,7 @@ function draw(c: Career) {
     ) => `<div class="cpair ${m.a === 0 ? 'cmine' : ''}"><small>${r.groupDay ? '组 ' + (Math.floor(j / 2) + 1) : '#' + (j + 1)}</small>
  <span class="${m.score && m.score[0] > m.score[1] ? 'winner' : ''}">${player(c, m.a)}</span><strong>${m.score ? m.score.join(' – ') : 'VS'}</strong>
  <span class="${m.score && m.score[1] > m.score[0] ? 'winner' : ''}">${player(c, m.b)}</span>
- <small>${m.score ? (m.auto ? '模拟' : m.forfeit ? '弃权' : '实战') : m.a === 0 ? '待出场' : '待赛'}</small></div>`,
+ <small>${m.score ? (m.auto ? '模拟' : m.forfeit ? '弃权' : m.simulatedFrames ? '含模拟 ' + m.simulatedFrames + ' 局' : '实战') : m.a === 0 ? '待出场' : '待赛'}</small></div>`,
   );
   if (mine > 1) rows.unshift(rows.splice(Math.floor(mine / 2), 1)[0]);
   return card(
@@ -290,15 +302,28 @@ function draw(c: Career) {
     action('tab:0', '返回主页'),
   );
 }
+function tendencies(p: Player) {
+  const t = p.traits;
+  if (!t) return '';
+  const ratings = [['长台', t.long], ['走位', t.position], ['防守', t.safety], ['节奏', t.speed]] as const;
+  return `<div class="ctraits">${ratings.map(([key, v]) =>
+    `<span>${key}<b>${v}</b><i style="--rating:${v / 9 * 100}%"></i></span>`).join('')}</div>`;
+}
 function ranks(c: Career) {
   const b = board(c, ranking);
-  const row = (id: number, i: number) =>
-    `<div class="crank ${!id ? 'cmine' : ''}"><strong>${i + 1}</strong><div><b>${player(c, id)}</b><small>${c.roster[id].country}　·　${styles[c.roster[id].style]}</small></div><span>${money(b.values[id])}</span></div>`;
+  const row = (id: number, i: number) => {
+    const p = c.roster[id];
+    const info = `<strong>${i + 1}</strong><span><b>${player(c, id)}</b><small>${p.country}　·　${styles[p.style]}</small></span><span>${money(b.values[id])}</span>`;
+    if (!p.traits) return `<div class="crank ${!id ? 'cmine' : ''}">${info}</div>`;
+    return `<details class="cscout"><summary class="crank">${info}</summary>
+      <small>${escape(p.english!)}　·　开档第 ${id} 名　·　${aiNames[difficulty(c, id)]}</small>${tendencies(p)}</details>`;
+  };
   return card(
     '排行榜',
     `<div class="ctabs">${(['world', 'season', 'home'] as const).map((k, i) => action('rank:' + k, ['世界排名', '单赛季排名', '本土系列'][i], ranking === k)).join('')}</div>
  <p>${ranking === 'home' ? '英格兰、北爱尔兰、苏格兰和威尔士四站合计。' : ranking === 'season' ? '本赛季已结束的排名赛。' : '两年滚动，本站结算时扣除两年前对应奖金。'} 邀请赛、额外奖励与未赢一场的奖金不计排名。</p>
- ${row(0, b.rank - 1)}${b.order.map(row).join('')}`,
+ ${c.profile.field === 'tour26' ? `<p>开档采用 ${snapshotDate} 的世界排名及奖金总额，历史奖金按游戏排名赛权重分摊至两季。点击球员查看打法，数值为游戏估计，满分 9，节奏越高出杆越快。</p>` : ''}
+ ${row(0, b.rank - 1)}${b.order.map((id, i) => id ? row(id, i) : '').join('')}`,
   );
 }
 function archive(c: Career) {
@@ -308,7 +333,7 @@ function archive(c: Career) {
       '荣誉与纪录',
       `<div class="cfacts">${fact('冠军', titles.length)}${fact('三大赛', titles.filter((a) => crown(spec(a.id))).length)}${fact('排名赛冠军', titles.filter((a) => !invitation(spec(a.id))).length)}${fact('实际出战破百', c.centuries)}</div>
  <p>${titles.map((a) => season(a.year) + ' ' + spec(a.id).name).join('　·　') || '赢得首座奖杯后，这里会记录你的冠军赛季。'}</p>
- <p>模拟场次也计入胜负和奖金，最高单杆及破百只记录亲自出战的比赛。</p>`,
+ <p>模拟赛果计入胜负和奖金，最高单杆及破百只记录亲自击球的部分。</p>`,
       action('export:' + slot!.id, '导出备份'),
     ) +
     card(
@@ -326,7 +351,7 @@ function archive(c: Career) {
 function show() {
   const c = slot!.career;
   paint(
-    `<div class="cline"><h2>${escape(c.profile.name)}</h2><small>${c.profile.country}　·　${c.profile.short ? '浓缩' : '长局'}　·　${levelNames[c.profile.level]}难度　·　${season(c.year)}</small></div>
+    `<div class="cline"><h2>${escape(c.profile.name)}</h2><small>${c.profile.field === 'tour26' ? '真实名单' : '虚构名单'}　·　${c.profile.country}　·　${c.profile.short ? '浓缩' : '长局'}　·　${levelNames[c.profile.level]}难度　·　${season(c.year)}</small></div>
  <nav class="ctabs">${tabs.map((t, i) => action('tab:' + i, t, tab === i)).join('')}</nav>` +
       [home, schedule, draw, ranks, archive][tab](c),
   );
@@ -360,7 +385,8 @@ async function launch(s: Save) {
   const stored = table(s);
   const data = stored ? resume(stored) : undefined;
   const write = tableSession(s);
-  const saved = data?.saved ?? startTour(r.format, Math.random() < 0.5 ? 0 : 1, [...desk.entries]);
+  const interval = data?.saved.phase === 'frame_over';
+  const saved = interval ? nextFrame(data.saved) : data?.saved ?? startTour(r.format, Math.random() < 0.5 ? 0 : 1, [...desk.entries]);
   const diff = difficulty(c, m.b);
   const names: [string, string] = [c.profile.name, op.name];
   window.removeEventListener('pageshow', refresh);
@@ -371,9 +397,13 @@ async function launch(s: Save) {
     difficulty: diff,
     saved,
     pace: data?.pace,
-    nextBreaker: data?.nextBreaker,
-    plannedShot: data?.plannedShot,
-    career: { names, stage: e.name + ' · ' + r.name, save: write },
+    nextBreaker: interval ? undefined : data?.nextBreaker,
+    plannedShot: interval ? undefined : data?.plannedShot,
+    career: {
+      names, stage: e.name + ' · ' + r.name, save: write,
+      traits: op.traits && { ...op.traits, rating: op.skill },
+      simulate: state => confirm(framePrompt(state)) ? simulateFrame(c, state) : null,
+    },
   });
 }
 function refresh(ev: PageTransitionEvent) {
@@ -421,6 +451,30 @@ async function dispatch(command: string) {
       return;
     }
     const snapshot = table(slot);
+    if (cmd === 'sim-frame') {
+      const c = structuredClone(slot.career);
+      const m = playerMatch(c)!;
+      const initial = snapshot?.saved ?? startTour(currentRound(c)!.format, Math.random() < 0.5 ? 0 : 1, new MatchDesk().entries);
+      if (!confirm(framePrompt(initial))) return;
+      const saved = simulateFrame(c, snapshot ? resume(snapshot).saved : initial);
+      const result: Snapshot = {
+        mode: 'ai', saved, style: c.roster[m.b].style, difficulty: difficulty(c, m.b),
+        nextBreaker: saved.tour!.starter === 0 ? 1 : 0, pace: snapshot?.pace, pausedAt: Date.now(),
+      };
+      const w = wins(saved);
+      const last = c.history.length;
+      const done = complete(saved);
+      if (done) settle(c, result);
+      slot = await save(c, slot, done ? undefined : result);
+      notice = '第 ' + (w[0] + w[1]) + ' 局模拟' + (saved.winner === 0 ? '胜' : '负') +
+        '　' + saved.scores.join(' – ') + (saved.tour!.blue ? '　点蓝 ' + saved.tour!.blue.join(' – ') : '') +
+        '　·　对阵 ' + c.roster[m.b].name + '　·　' + (done ? '最终局分 ' : '局分 ') + w.join(' – ') +
+        (c.history.length > last ? '　·　' + resultText(c.history.at(-1)!) : '');
+      tab = 0;
+      historyIndex = selectedRound = -1;
+      show();
+      return;
+    }
     if (snapshot && cmd !== 'forfeit') throw Error('当前比赛已开始，请先完成比赛');
     const c = structuredClone(slot.career),
       last = c.history.length;

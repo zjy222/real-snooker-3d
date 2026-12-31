@@ -4,6 +4,7 @@ import {
   board,
   createCareer,
   currentRound,
+  difficulty,
   entrants,
   openEvent,
   playerMatch,
@@ -17,7 +18,10 @@ import {
   type Career,
 } from '../src/career/engine';
 import { decodeBackup, forfeit, resume, settle, type Snapshot } from '../src/career/storage';
-import { startTour } from '../src/match/competition';
+import { complete, nextFrame, startTour, wins } from '../src/match/competition';
+import { simulateFrame } from '../src/career/frame';
+import { tourPlayers } from '../src/career/tourPlayers';
+import { playingProfile } from '../src/ai/tacticalAI';
 import { concedeFrame } from '../src/rules/snookerRules';
 
 const start = createCareer(
@@ -37,6 +41,56 @@ function until(c: Career, id: string) {
   while (title(c)?.id !== id && c.index < 22) simulateEvent(c);
 }
 describe('职业生涯', () => {
+  const real = (seed: number) => createCareer({ ...start.profile, field: 'tour26' }, seed);
+  it('真实名单开档按两年总额和同额次序排序，不随随机种子变化', () => {
+    const c = real(3);
+    const w = board(c);
+    expect(c.roster).toHaveLength(129);
+    expect(new Set(c.roster.map(p => p.name)).size).toBe(129);
+    expect(c.roster).toEqual(real(256).roster);
+    expect(w.rank).toBe(129);
+    expect(w.order.slice(0, 128)).toEqual(tourPlayers.map(p => p.rank));
+    expect(w.values.slice(1)).toEqual(tourPlayers.map(p => p.total));
+    expect(w.values.slice(1, 6)).toEqual([1395900, 1305300, 1122550, 1098350, 1076250]);
+    expect(c.roster[23].name).toBe('丁俊晖');
+    expect(board(c, 'season').values.every(x => x === 0)).toBe(true);
+    expect(decodeBackup(JSON.stringify({ career: c })).career).toEqual(c);
+    expect(decodeBackup(JSON.stringify({ career: start })).career).toEqual(start);
+  });
+  it('职业打法细分同型对手，普通对局保留原有参数', () => {
+    const c = real(7);
+    const profile = (id: number) => playingProfile(c.roster[id].style, { ...c.roster[id].traits!, rating: c.roster[id].skill });
+    expect(new Set(tourPlayers.map(p => JSON.stringify(profile(p.rank)))).size).toBe(128);
+    expect(profile(1).tempo).not.toBe(profile(2).tempo);
+    expect(profile(2).longBonus).toBeGreaterThan(profile(5).longBonus);
+    expect(profile(5).safety).toBeGreaterThan(profile(2).safety);
+    expect(profile(11).tempo).toBeLessThan(profile(5).tempo);
+    expect(profile(23).position).toBeGreaterThan(profile(1).position);
+    expect(playingProfile('balanced')).toMatchObject({ tempo: 1, risk: 1, position: 1, safety: 0 });
+    c.roster[1].traits!.speed = 99;
+    expect(() => decodeBackup(JSON.stringify({ career: c }))).toThrow();
+  });
+  it('129 人生涯保留新人席位，连续两季扣完初始奖金，签表与存档有效', () => {
+    const c = real(99);
+    for (let year = 0; year < 2; year++) {
+      for (const event of calendar) {
+        const field = entrants(c);
+        expect(new Set(field).size).toBe(event.size);
+        if (event.size === 128) expect(field).toContain(0);
+        simulateEvent(c);
+      }
+      expect(c.history.at(-1)?.champion).toBeGreaterThanOrEqual(0);
+      expect(decodeBackup(JSON.stringify({ career: c })).career).toEqual(c);
+      if (!year) {
+        rollover(c);
+        while (c.qualifying) sweep(c);
+      }
+    }
+    const values = board(c).values;
+    for (let id = 0; id < 129; id++) {
+      expect(values[id]).toBe([...c.previous, ...c.current].reduce((sum, row) => sum + row[id], 0));
+    }
+  });
   it('新人没有预置的排名奖金，赛历不重复统计资格赛', () => {
     expect(start.roster).toHaveLength(128);
     expect(new Set(start.roster.map((p) => p.name)).size).toBe(128);
@@ -166,6 +220,101 @@ describe('职业生涯', () => {
     expect(currentRound(c)?.groupDay).toBe(2);
     simulateMatch(c);
     expect(currentRound(c)?.groupDay).toBe(3);
+  });
+  it('逐局模拟不提前结算，局间导入后可亲自接手并轮换开球', () => {
+    const c = fresh();
+    openEvent(c);
+    const m = playerMatch(c)!;
+    const original = structuredClone(c);
+    const start = startTour(3, 0);
+    const saved = simulateFrame(c, start);
+    expect(start.phase).toBe('break_off');
+    expect(c).toEqual(original);
+    expect(saved.phase).toBe('frame_over');
+    expect(complete(saved)).toBe(false);
+    expect(wins(saved).reduce((x, y) => x + y)).toBe(1);
+    expect(saved.tour!.simulatedFrames).toBe(1);
+    const table: Snapshot = {
+      mode: 'ai', saved, style: c.roster[m.b].style, difficulty: difficulty(c, m.b), nextBreaker: 1,
+    };
+    const restored = decodeBackup(JSON.stringify({ career: c, table })).table!.saved;
+    const next = nextFrame(restored, 100);
+    expect(next.tour!.frames).toEqual(wins(saved));
+    expect(next.tour!.starter).toBe(1);
+    expect(next.tour!.simulatedFrames).toBe(1);
+    expect(next.scores).toEqual([0, 0]);
+    expect(simulateFrame(c, next, 100)).toEqual(simulateFrame(c, restored, 100));
+  });
+  it('只在赛点兑现后推进签表，全模拟不增加球技或单杆记录', () => {
+    const c = fresh();
+    openEvent(c);
+    const skill = c.roster[0].skill, m = playerMatch(c)!;
+    let saved = startTour(3, 1);
+    for (let i = 1; i <= 3 && !complete(saved); i++) {
+      saved = simulateFrame(c, saved);
+      expect(wins(saved).reduce((x, y) => x + y)).toBe(i);
+      expect(saved.tour!.simulatedFrames).toBe(i);
+      expect(m.score).toBeUndefined();
+    }
+    expect(complete(saved)).toBe(true);
+    expect(() => simulateFrame(c, saved)).toThrow();
+    settle(c, { mode: 'ai', saved, style: 'balanced', difficulty: 'club', nextBreaker: 1 });
+    expect(m).toMatchObject({ score: wins(saved), auto: true });
+    expect(c.won + c.lost).toBe(1);
+    expect(c.roster[0].skill).toBe(skill);
+    expect([c.high, c.centuries]).toEqual([0, 0]);
+  });
+  it('局中接手保留现有超分和实打破百，混合比赛不重复累计', () => {
+    const c = fresh();
+    openEvent(c);
+    const m = playerMatch(c)!;
+    const live = startTour(3, 1);
+    live.phase = 'playing';
+    live.scores = [107, 8];
+    live.remainingPointsOnTable = 27;
+    live.tour!.frames = [1, 0];
+    live.tour!.simulatedFrames = 1;
+    Object.assign(live.tour!.stats[0], { high: 107, hundred: 1, shots: 30 });
+    const saved = simulateFrame(c, live);
+    expect(saved.scores).toEqual([107, 8]);
+    expect(saved.tour!.stats).toEqual(live.tour!.stats);
+    settle(c, { mode: 'ai', saved, style: 'balanced', difficulty: 'club', nextBreaker: 0 });
+    expect(m).toMatchObject({ score: [2, 0], auto: false, simulatedFrames: 2 });
+    expect([c.high, c.centuries]).toEqual([107, 1]);
+  });
+  it('争黑只决出最后七分，保留此前比分', () => {
+    const c = fresh();
+    openEvent(c);
+    const live = startTour(3, 0);
+    live.phase = 'awaiting_black_choice';
+    live.scores = [60, 60];
+    live.balls = live.balls.filter(b => b.color === 'cue' || b.color === 'black');
+    live.remainingPointsOnTable = 7;
+    live.targetMode = 'clearance';
+    const saved = simulateFrame(c, live);
+    expect(saved.scores.slice().sort()).toEqual([60, 67]);
+    expect(saved.scores[saved.winner!]).toBe(67);
+  });
+  it('限时赛只模拟剩余时间，点蓝双方击球次数相同才结算', () => {
+    const c = fresh();
+    openEvent(c);
+    currentRound(c)!.format = 0;
+    const live = startTour(0, 0);
+    live.phase = 'playing';
+    live.scores = [20, 23];
+    live.tour!.end = 1000;
+    const saved = simulateFrame(c, live, 999);
+    expect(saved.scores).toEqual([20, 23]);
+    expect(complete(saved)).toBe(true);
+    live.scores = [23, 23];
+    live.tour!.blue = [1, 0];
+    live.tour!.attempts = 1;
+    live.activePlayer = 1;
+    const tied = simulateFrame(c, live, 1000);
+    expect(tied.scores).toEqual([23, 23]);
+    expect(tied.tour!.attempts % 2).toBe(0);
+    const goals = tied.tour!.blue!;
+    expect(goals[tied.winner!]).toBe(Math.min(...goals) + 1);
   });
   it('计时暂停不会扣除离线时长，拒绝结构错误和注入型姓名', () => {
     const saved = startTour(0, 0);

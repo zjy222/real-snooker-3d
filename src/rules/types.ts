@@ -13,7 +13,7 @@ export type FramePhase =
   | 'respot_black'
   | 'frame_over';
 
-export type FrameEndReason = 'final_black_potted' | 'final_black_foul' | 'concession' | 'shootout';
+export type FrameEndReason = 'final_black_potted' | 'final_black_foul' | 'concession' | 'shootout' | 'simulation';
 export type FoulDecision = 'play_on' | 'force_opponent_play' | 'reset_and_replay';
 export type BlackChoice = 'play' | 'pass';
 export type FoulReason =

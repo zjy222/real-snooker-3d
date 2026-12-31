@@ -1,4 +1,4 @@
-import { TacticalSnookerAI, type Style } from '../ai/tacticalAI';
+import { TacticalSnookerAI, type Style, type PlayerTraits } from '../ai/tacticalAI';
 import { poolAI } from '../eight/ai';
 import { shouldAIConcede } from '../ai/concession';
 import type { AIAction, AIDifficulty } from '../ai/types';
@@ -7,7 +7,7 @@ import type { FoulDecision, SnookerMatchState } from '../rules/types';
 import { tableEngine, type Pace } from '../physics/cloth';
 
 interface Table { eight: boolean; pace: Pace }
-interface Turn extends Table { state: SnookerMatchState; difficulty: AIDifficulty; style: Style }
+interface Turn extends Table { state: SnookerMatchState; difficulty: AIDifficulty; style: Style; traits?: PlayerTraits }
 export interface Tasks {
   aim: Table & { balls: readonly BallState[]; shot: ShotInput };
   plan: Turn & { seed: number; margin: number };
@@ -81,13 +81,13 @@ export function plan(job: Tasks['plan']): AIAction | null {
   const { eight, pace, style, difficulty, state, margin, seed } = job;
   // Skip planning only if even the best possible snooker cannot change the decision.
   if (shouldAIConcede(state, margin, () => true)) return null;
-  const ai = eight ? poolAI : new TacticalSnookerAI(style);
+  const ai = eight ? poolAI : new TacticalSnookerAI(style, job.traits);
   const action = ai.chooseShot(state, tableEngine(eight, pace), difficulty, seed);
   return concede(state, margin, action) ? null : action;
 }
 
 export function foul(job: Tasks['foul']): FoulDecision {
-  const ai = job.eight ? poolAI : new TacticalSnookerAI(job.style);
+  const ai = job.eight ? poolAI : new TacticalSnookerAI(job.style, job.traits);
   return ai.chooseFoulDecision(job.state, tableEngine(job.eight, job.pace), job.difficulty);
 }
 
