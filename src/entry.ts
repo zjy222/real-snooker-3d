@@ -12,7 +12,9 @@ const game = query.get('game');
 if (game === 'eight' || game === 'snooker' || query.has('room')) {
   document.title = (game === 'eight' ? '中式八球' : '斯诺克') + ' · 方寸台球';
   const recovery = query.has('room') ? null : readRecovery(history.state, game);
-  if (recovery) {
+  if (game === 'snooker' && query.get('mode') === 'career' && !query.has('room')) {
+    void import('./career/hub');
+  } else if (recovery) {
     void import('./main').then(m => m.restoreGame(recovery));
   } else if (
     query.has('room') ||

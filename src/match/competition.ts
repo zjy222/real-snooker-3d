@@ -9,7 +9,7 @@ import type {
 import type { ShotSimulationResult as Result, Vec2 } from '../core/types';
 
 export const formats = [1, 3, 5, 7, 9, 11, 19, 35, 0] as const;
-export type Format = (typeof formats)[number];
+export type Format = (typeof formats)[number] | 17 | 21 | 25 | 33;
 export const formatOf = (n: unknown): Format => formats.find((f) => f === n) ?? 1;
 export const labelOf = (n: number) => (n === 0 ? '限时赛' : 'BO ' + n);
 export const music = ['安静入场', '铜管序曲', '霓虹踏步', '星夜琴声'];

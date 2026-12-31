@@ -137,6 +137,11 @@ function normalizeAngleDelta(from: number, to: number): number {
 }
 
 export interface Launch {
+  career?: {
+    names: [string, string];
+    stage: string;
+    save: (state: Exclude<Recovery, { mode: 'practice' }>) => void;
+  };
   desk: MatchDesk;
   sound: SnookerSoundEngine;
   mode: AppMode;
@@ -152,6 +157,8 @@ export interface Launch {
 }
 
 class SnookerApp {
+  private readonly career: Launch['career'];
+  private careerError = '';
   private sceneMgr: SnookerSceneManager;
   private strokeCtrl: MouseStrokeController;
   private sound: SnookerSoundEngine;
@@ -266,6 +273,7 @@ class SnookerApp {
   private turnBannerTimer = 0;
 
   constructor(root: HTMLElement, launch?: Launch) {
+    this.career = launch?.career;
     this.desk = launch?.desk ?? new MatchDesk();
     this.sound = launch?.sound ?? new SnookerSoundEngine();
     root.innerHTML = this.buildMarkup();
@@ -460,6 +468,20 @@ class SnookerApp {
     this.bindHud(root);
     this.sound.setReferee(!isEight && !!this.desk.voice, this.desk.voice);
     this.bindExtras(root);
+    if (this.career) {
+      const bar = root.querySelector<HTMLElement>('.top-left-bar')!;
+      bar.querySelectorAll('button').forEach(b => b.classList.add('hidden'));
+      const link = bar.querySelector('a')!;
+      link.href = location.href;
+      link.title = '返回生涯主页，保存当前比赛';
+      link.textContent = '← 保存并离场';
+      const stage = document.createElement('span');
+      stage.textContent = this.career.stage;
+      stage.style.cssText = 'font-size:13px;color:#edc68c;max-width:30vw;overflow:hidden;text-overflow:ellipsis;white-space:nowrap';
+      bar.append(stage);
+      root.querySelectorAll('#cup,#btnNewFrame').forEach(b => b.classList.add('hidden'));
+      root.querySelector('#btnConcede')!.textContent = '认输本局';
+    }
 
     // Auto-detect invite link (?room=XXXXXX) on startup!
     const params = new URLSearchParams(window.location.search);
@@ -504,6 +526,14 @@ class SnookerApp {
     }
 
     window.addEventListener('beforeunload', (e) => {
+      if (this.career) {
+        this.saveProgress();
+        if (this.careerError) {
+          e.preventDefault();
+          e.returnValue = true;
+        }
+        return;
+      }
       if (this.appMode === 'practice') {
         if (!this.studio.editing && !this.studio.playing) return;
       } else if (this.appMode === 'online_1v1') {
@@ -987,6 +1017,7 @@ class SnookerApp {
     });
     root.querySelector('#btnConcede')!.addEventListener('click', () => {
       if (!this.isMatchMode() || this.isPlayingShot) return;
+      if (this.career && (this.matchState.phase === 'frame_over' || !confirm('确认认输本局？比分将写入职业生涯。'))) return;
       this.cancelAITurn();
       const conceder = this.appMode === 'ai' ? 0 : this.matchState.activePlayer;
       this.matchState = concedeFrame(this.matchState, conceder);
@@ -1252,7 +1283,7 @@ class SnookerApp {
 
     this.elMatchControls.classList.toggle('hidden', mode === 'practice' || mode === 'online_1v1');
     this.elOnlineControls.classList.toggle('hidden', mode !== 'online_1v1');
-    this.elAiDiffSelect.classList.toggle('hidden', mode !== 'ai');
+    this.elAiDiffSelect.classList.toggle('hidden', mode !== 'ai' || !!this.career);
     document.querySelector('#aiConcedeRow')?.classList.toggle('hidden', mode !== 'ai');
     this.elPracticeControls.classList.toggle('hidden', mode !== 'practice');
     this.elScoreboardWrap.classList.toggle('hidden', mode === 'practice');
@@ -1282,6 +1313,7 @@ class SnookerApp {
   }
 
   private updateUrlRoomCode(code: string | null): void {
+    if (this.career) return;
     const url = new URL(window.location.href);
     url.searchParams.delete('mode');
     url.searchParams.delete('rack');
@@ -1555,7 +1587,7 @@ class SnookerApp {
     }
     // The solver finishes before playback. During playback use the settled
     // ruling, never a mid-roll position or the previous player's turn.
-    checkpoint({
+    const snapshot = {
       mode: this.appMode,
       pace: this.localPace,
       saved: this.localEvaluation?.nextState ?? this.matchState,
@@ -1563,12 +1595,21 @@ class SnookerApp {
       style: this.desk.style,
       nextBreaker: this.nextAIBreaker,
       plannedShot: this.isAITurn() && !this.localEvaluation ? this.aiPendingAction ?? undefined : undefined,
-    });
+    } satisfies Exclude<Recovery, { mode: 'practice' }>;
+    if (this.career) {
+      try {
+        this.career.save(snapshot);
+        this.careerError = '';
+      } catch (error) {
+        this.careerError = error instanceof Error ? error.message : '浏览器存储不可用';
+        this.showToast('生涯保存失败 · ' + this.careerError);
+      }
+    } else checkpoint(snapshot);
   }
 
   private canSave() {
     return (
-      !!this.matchState.tour?.format && ['ai', 'local_1v1'].includes(this.appMode) && !this.isPlayingShot
+      !this.career && !!this.matchState.tour?.format && ['ai', 'local_1v1'].includes(this.appMode) && !this.isPlayingShot
     );
   }
   private saveMatch() {
@@ -2161,6 +2202,7 @@ class SnookerApp {
   }
 
   private getPlayerLabel(seat: PlayerIndex): string {
+    if (this.career) return this.career.names[seat];
     if (this.appMode === 'ai') return seat === 0 ? '你' : `AI (${DIFFICULTY_LABELS[this.aiDifficulty]})`;
     if (this.appMode === 'online_1v1') {
       const p = this.onlinePlayers[seat];
@@ -2470,10 +2512,10 @@ class SnookerApp {
         ${aiConceded ? `<p>${concession}</p>` : ''}
         ${st.pool ? '<p>' + (st.pool.ending ?? '认输结束') + '</p>' : `<p>最终比分：<b>${p0L} ${st.scores[0]} : ${st.scores[1]} ${p1L}</b><br/>单局最高杆：${p0L} (${st.highestBreak[0]}) / ${p1L} (${st.highestBreak[1]})</p>`}
         <div class="modal-actions">
-          <button class="btn primary" id="btnRematch">${st.tour && !cup.complete(st) ? '下一局' : '再来一场'}</button>
+          <button class="btn primary" id="btnRematch">${st.tour && !cup.complete(st) ? '下一局' : this.career ? '结算并返回生涯' : '再来一场'}</button>
           ${this.review.count ? '<button class="btn" id="finalReplay">回看比赛</button>' : ''}
           ${this.canSave() ? '<button class="btn" id="intervalSave">局间存档</button>' : ''}
-          <a class="btn" href="./">返回大厅</a>
+          ${this.career ? (cup.complete(st) ? '' : '<a class="btn" href="">保存并离场</a>') : '<a class="btn" href="./">返回大厅</a>'}
         </div>
       `;
       this.elModalBackdrop.classList.remove('hidden');
@@ -2482,6 +2524,11 @@ class SnookerApp {
         (event.target as HTMLElement).textContent = this.saveMatch() ? '已存至本机' : '本机存储不可用';
       });
       this.elModalCard.querySelector('#btnRematch')!.addEventListener('click', () => {
+        if (this.career && cup.complete(this.matchState)) {
+          this.saveProgress();
+          if (!this.careerError) location.reload();
+          return;
+        }
         this.elModalBackdrop.classList.add('hidden');
         if (this.appMode === 'online_1v1') {
           this.onlineClient.sendRematch();

@@ -1,0 +1,413 @@
+.career {
+  --mint: #9be4c1;
+  --line: #ffffff1f;
+  --gold: #edc686;
+  height: 100%;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  background: radial-gradient(ellipse at 15% 15%, #14362f 0%, transparent 58%), #081012;
+  color: #f9f6ee;
+  font-size: 15px;
+  line-height: 1.6;
+  font-variant-numeric: tabular-nums;
+}
+.career [hidden] {
+  display: none;
+}
+.cwrap {
+  max-width: 1160px;
+  width: 92%;
+  margin: auto;
+  padding-bottom: 40px;
+}
+.career header,
+.career .cline,
+.career .crow,
+.career .cactions,
+.career .ctabs,
+.cbrand {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+.career .cline,
+.career .crow,
+.career header {
+  justify-content: space-between;
+}
+.career header {
+  border-bottom: 1px solid var(--line);
+  padding: 18px 0;
+  margin-bottom: 24px;
+}
+.career .cbrand {
+  font-size: 19px;
+  color: var(--gold);
+  font-weight: 650;
+  letter-spacing: 0.08em;
+  line-height: 1.2;
+}
+.career .cbrand svg {
+  width: 42px;
+  height: 42px;
+}
+.career .cbrand small {
+  font-size: 12px;
+  margin-top: 4px;
+  letter-spacing: 0.2em;
+}
+.career .ctabs {
+  margin: 14px 0 20px;
+  gap: 8px;
+}
+.career button,
+.career input,
+.career select,
+.career .cbutton,
+.career .cimport {
+  font: inherit;
+  background: #112321;
+  border-radius: 8px;
+  padding: 9px 16px;
+  cursor: pointer;
+  color: #edeee8;
+  border: 1px solid #415750;
+  transition: background 0.16s;
+}
+.career .cimport,
+.career .cbutton {
+  display: inline-block;
+}
+.career button:hover,
+.career .cbutton:hover,
+.career .cimport:hover {
+  border-color: var(--gold);
+  background: #2b423c;
+}
+.career button.primary,
+.career .cbutton.primary {
+  background: linear-gradient(115deg, #f8dca2, #dfb270);
+  color: #181a15;
+  font-weight: 700;
+  border-color: transparent;
+}
+.career .primary:hover {
+  filter: brightness(1.09);
+}
+.career a {
+  color: var(--gold);
+  text-decoration: none;
+}
+.career a:hover {
+  text-decoration: underline;
+}
+.career .cbutton:hover {
+  text-decoration: none;
+}
+.career small,
+.career footer,
+.career p {
+  color: #b4c6c0;
+}
+.career small {
+  display: block;
+  font-size: 13px;
+}
+.career footer {
+  border-top: 1px solid var(--line);
+  padding-top: 18px;
+  margin-top: 28px;
+  font-size: 13px;
+}
+.career p {
+  margin: 10px 0;
+  max-width: 80ch;
+}
+.career h2 {
+  font-size: 25px;
+}
+.career h3 {
+  font-size: 19px;
+}
+.career strong {
+  color: var(--gold);
+}
+.career .cbadge,
+.career em {
+  border-radius: 4px;
+  background: #94efbf16;
+  color: var(--mint);
+  padding: 3px 7px;
+  font-size: 12px;
+  font-style: normal;
+  white-space: nowrap;
+}
+#career-note:not(:empty) {
+  margin-bottom: 16px;
+  border-left: 3px solid var(--gold);
+  background: #f3cb8314;
+  color: #f6d99e;
+  padding: 12px 18px;
+}
+.career .chero {
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  padding: clamp(24px, 4.2vw, 54px);
+  min-height: 275px;
+  display: flex;
+  align-items: center;
+  border-radius: 20px;
+  border: 1px solid #506453;
+  background: linear-gradient(100deg, #08221f 12%, #104a3b 58%, #15724e);
+}
+.cfore {
+  width: 67%;
+}
+.ceye {
+  color: var(--gold);
+  letter-spacing: 0.13em;
+  font-size: 13px;
+  font-weight: 650;
+}
+.career h1 {
+  font-size: clamp(30px, 4vw, 54px);
+  margin: 12px 0;
+  line-height: 1.24;
+  font-family: Georgia, 'Songti SC', SimSun, serif;
+}
+.career .chero h3 {
+  margin-top: 16px;
+}
+.career .chero p,
+.career .cmeta {
+  color: #d3e5d9;
+}
+.career .chero .cactions,
+.career form .cactions {
+  margin-top: 24px;
+}
+.csport {
+  position: absolute;
+  z-index: -1;
+  inset: 0 0 0 auto;
+  width: 47%;
+  overflow: hidden;
+  background: radial-gradient(ellipse at 70% 14%, #66b66a55, transparent 78%);
+}
+.csport:before,
+.csport:after {
+  content: '';
+  position: absolute;
+  inset: -15% -10% -25% 63%;
+  transform: rotate(28deg);
+  border-left: 2px solid #f5efe454;
+}
+.csport:after {
+  width: 100%;
+  height: 120%;
+  inset: -26% 0 auto 54%;
+  border: 2px solid #f5efe454;
+  border-radius: 50%;
+  transform: rotate(-20deg);
+}
+.csport i {
+  --tone: #a41316;
+  --low: #240107;
+  position: absolute;
+  top: 32%;
+  left: 41%;
+  width: 24%;
+  aspect-ratio: 1;
+  border-radius: 50%;
+  box-shadow:
+    inset 3px -5px 10px #07060652,
+    -9px 12px 6px -4px #041e12a6,
+    -22px 22px 21px #031e174a;
+  background:
+    radial-gradient(ellipse 9% 4% at 40% 13%, #ffffffe3 45%, transparent 100%),
+    radial-gradient(ellipse 18% 12% at 44% 17%, #ffffff66, transparent),
+    radial-gradient(ellipse 90% 100% at 51% -24%, #fff2 64%, transparent 65%),
+    radial-gradient(circle at 43% 28%, var(--tone) 20%, var(--low) 72%, var(--tone) 110%);
+  z-index: 1;
+}
+.csport i:nth-child(2) {
+  left: 62%;
+  top: 13%;
+  --tone: #2a2a30;
+  --low: #030408;
+}
+.csport i:nth-child(3) {
+  left: 61%;
+  top: 52%;
+  --tone: #d72e26;
+}
+.csport i:nth-child(4) {
+  left: 22%;
+  top: 64%;
+  --tone: #fff9eb;
+  --low: #8b9080;
+  width: 21%;
+}
+.cthree,
+.ctwo,
+.cfacts,
+.cform {
+  display: grid;
+  gap: 14px;
+  grid-template-columns: repeat(3, 1fr);
+}
+.ctwo,
+.cform {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.cfacts {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  margin-bottom: 16px;
+}
+.cfact,
+.ccard {
+  padding: 20px;
+  background: #10201fed;
+  border: 1px solid var(--line);
+  border-radius: 13px;
+  min-width: 0;
+}
+.cfact b {
+  display: block;
+  font-size: clamp(19px, 2.25vw, 29px);
+  color: #fbe3ac;
+  overflow-wrap: anywhere;
+}
+.ccard {
+  margin: 17px 0 0;
+  padding: clamp(14px, 2.35vw, 30px);
+}
+.ccard .cline {
+  margin-bottom: 14px;
+}
+.cform label {
+  color: var(--mint);
+}
+.cform input,
+.cform select {
+  display: block;
+  margin: 7px 0 5px;
+  width: 100%;
+  cursor: auto;
+  user-select: text;
+  color-scheme: dark;
+}
+.crow,
+.crank,
+.cpair {
+  padding: 14px 8px;
+  border-top: 1px solid var(--line);
+}
+.crank,
+.cpair {
+  display: grid;
+  align-items: center;
+  gap: 12px;
+  grid-template-columns: 54px 1fr auto;
+}
+.cpair {
+  grid-template-columns: 50px 1fr 70px 1fr 48px;
+  text-align: center;
+}
+.cpair span:nth-child(2) {
+  text-align: right;
+}
+.cpair span:nth-child(4) {
+  text-align: left;
+}
+.cpair .winner {
+  font-weight: 700;
+  color: var(--mint);
+}
+.cmine,
+.cgroup {
+  background: #a4ecc310;
+  border-radius: 7px;
+}
+.cgroup {
+  margin: 16px 0;
+  padding: 16px;
+}
+.cgroup .crow {
+  justify-content: flex-start;
+  padding: 9px;
+  gap: 12px;
+}
+.cgroup .crow span {
+  margin-left: auto;
+}
+@media (max-width: 760px) {
+  .career {
+    font-size: 14px;
+  }
+  .cthree,
+  .ctwo,
+  .cform {
+    display: block;
+  }
+  .cfacts {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+  }
+  .cfact {
+    padding: 12px;
+  }
+  .career small {
+    font-size: 12px;
+  }
+  .career button,
+  .career .cbutton,
+  .career .cimport {
+    padding: 8px 11px;
+  }
+  .career .chero {
+    padding: 20px;
+  }
+  .cfore {
+    width: 100%;
+  }
+  .csport {
+    width: 55%;
+    height: 150px;
+    opacity: 0.35;
+  }
+  .career .chero h1 {
+    font-size: clamp(22px, 6.5vw, 30px);
+  }
+  .career .chero p,
+  .career .chero h1 {
+    text-shadow: 0 1px 6px #051b15;
+  }
+  .career .ctabs {
+    gap: 6px;
+  }
+  .career header {
+    margin-bottom: 15px;
+  }
+  .crank {
+    grid-template-columns: 30px 1fr auto;
+  }
+  .cpair {
+    grid-template-columns: 23px 1fr 47px 1fr 29px;
+    font-size: 12px;
+    gap: 4px;
+    overflow-wrap: anywhere;
+  }
+  .cpair small {
+    font-size: 10px;
+  }
+  .crow {
+    overflow-wrap: anywhere;
+  }
+  .cform label {
+    display: block;
+    margin-top: 12px;
+  }
+}
