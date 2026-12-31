@@ -327,8 +327,7 @@ export class MouseStrokeController {
     document.addEventListener('pointerlockchange', () => {
       this.isPointerLocked = document.pointerLockElement === this.canvas;
       if (!this.isPointerLocked) {
-        this.isSelectingTip = false;
-        this.isElevating = false;
+        this.resetInput();
       }
     });
 
@@ -340,6 +339,8 @@ export class MouseStrokeController {
       this.onUserGesture?.();
       if (!this.enabled) return;
 
+      this.isPointerLocked = document.pointerLockElement === this.canvas;
+      if (!this.isPointerLocked && this.isStroking && !e.ctrlKey && !this.delivery) this.cancelStroke();
       if (e.button === 0 && !this.isStroking) {
         if (!this.isPointerLocked) {
           // First click on canvas engages free-mouse aiming!
@@ -484,14 +485,17 @@ export class MouseStrokeController {
       }
     });
 
-    window.addEventListener('blur', () => {
-      if (this.delivery) this.finishDelivery();
-      if (this.isStroking) this.cancelStroke();
-      this.isSelectingTip = false;
-      this.isElevating = false;
-      this.isShiftDown = false;
-      this.keysHeld.clear();
-    });
+    window.addEventListener('blur', () => this.resetInput());
+  }
+
+  private resetInput(): void {
+    // Escape can release pointer lock without delivering the corresponding keyup.
+    if (this.delivery) this.finishDelivery();
+    if (this.isStroking) this.cancelStroke();
+    this.isSelectingTip = false;
+    this.isElevating = false;
+    this.isShiftDown = false;
+    this.keysHeld.clear();
   }
 
   private handleTipSelectMove(dx: number, dy: number): void {
@@ -537,25 +541,22 @@ export class MouseStrokeController {
     this.samples = [];
   }
 
-  private requestRawLock(): void {
+  private async requestRawLock(): Promise<void> {
     try {
       const req = this.canvas.requestPointerLock as (opts?: {
         unadjustedMovement?: boolean;
       }) => Promise<void> | void;
       if (typeof req === 'function') {
-        const res = req.call(this.canvas, { unadjustedMovement: true });
-        if (res && typeof res.catch === 'function') {
-          res.catch(() => {
-            try {
-              this.canvas.requestPointerLock();
-            } catch {
-              // ignore
-            }
-          });
-        }
+        await req.call(this.canvas, { unadjustedMovement: true });
       }
     } catch {
-      // ignore
+      if (!this.enabled || document.pointerLockElement) return;
+      try {
+        await this.canvas.requestPointerLock();
+      } catch {
+        // Some browsers require another user gesture immediately after Escape.
+        if (!document.pointerLockElement && !this.delivery) this.resetInput();
+      }
     }
   }
 

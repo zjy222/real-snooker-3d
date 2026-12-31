@@ -318,16 +318,40 @@ class SnookerApp {
           this.onlineStatusDetail = detail?.replace(/[<>]/g, '') ?? '';
           if (this.appMode === 'online_1v1' && (!this.onlineRoomCode || status === 'error')) {
             this.renderOnlineLobbyModal();
+          } else if (this.appMode === 'online_1v1' && this.onlineRoomCode) {
+            this.elOnlineRoomBadge.textContent = status === 'connected' ? `房间 ${this.onlineRoomCode}`
+              : status === 'connecting' ? '正在重连…' : '连接已断开';
+            if (status !== 'connected') this.strokeCtrl.releaseCursor();
+            this.strokeCtrl.setEnabled(this.canLocalPlayerAct() && !this.isPlacingCueBall && !this.review.active);
           }
         },
         onRoomJoined: (msg) => {
+          const restoring = this.onlineRoomCode === msg.roomCode && this.onlineSeat === msg.seat;
+          this.onlineWaitingShotAck = false;
+          this.onlinePendingAuthoritative = null;
+          if (restoring) {
+            // A snapshot supersedes any animation and pending ruling from the old connection.
+            this.review.stop();
+            this.isPlayingShot = false;
+            this.activeResult = null;
+            this.localEvaluation = null;
+            this.isPlacingCueBall = false;
+            this.strokeCtrl.setEnabled(false);
+            this.strokeCtrl.releaseCursor();
+            this.sound.cancelShot();
+            this.sceneMgr.clearPocketAnimations();
+            this.sceneMgr.skipIntroFlyover();
+            this.sceneMgr.updateCueBallPlacementVisual(false, this.placementPos, true, 0);
+            this.elTurnBanner.classList.remove('show');
+          }
           this.onlineRoomCode = msg.roomCode;
           this.onlineSeat = msg.seat;
           this.onlinePlayers = msg.players;
           this.matchState = msg.matchState;
           this.elLastRuling.textContent = '';
           this.balls = cloneBalls(msg.matchState.balls);
-          this.sceneMgr.syncBallsInitial(this.balls);
+          if (restoring) this.sceneMgr.applyBallStates(this.balls);
+          else this.sceneMgr.syncBallsInitial(this.balls);
           this.sceneMgr.renderShotTrace(null);
           this.updateUrlRoomCode(msg.roomCode);
           this.elOnlineRoomBadge.textContent = `房间 ${msg.roomCode}`;
@@ -335,6 +359,7 @@ class SnookerApp {
           const bothReady = Boolean(msg.players[0] && msg.players[1]);
           if (bothReady) {
             this.elModalBackdrop.classList.add('hidden');
+            if (restoring) this.showToast('球局已同步');
             if (this.matchState.phase === 'awaiting_black_choice') {
               this.syncMatchHud();
               return;
@@ -347,10 +372,12 @@ class SnookerApp {
               this.autoPreAimAtTarget();
               this.strokeCtrl.setEnabled(this.canLocalPlayerAct());
             }
-            this.sceneMgr.playIntroFlyover();
-            this.intro();
+            if (!restoring) {
+              this.sceneMgr.playIntroFlyover();
+              this.intro();
+            }
             this.syncMatchHud();
-            this.showTurnBanner('好友 1v1 对局开始', `房间 ${msg.roomCode} · 祝你好运！`);
+            if (!restoring) this.showTurnBanner('好友 1v1 对局开始', `房间 ${msg.roomCode} · 祝你好运！`);
           } else {
             this.isPlacingCueBall = false;
             this.sceneMgr.updateCueBallPlacementVisual(false, this.placementPos, true, 0);
@@ -442,6 +469,7 @@ class SnookerApp {
         onShotCommitted: (msg) => {
           this.review.stop();
           this.onlineWaitingShotAck = false;
+          this.elOnlineRoomBadge.textContent = `房间 ${this.onlineRoomCode}`;
           const before = msg.authoritativeState.preShotSnapshot;
           // A peer can still be finishing the previous animation. Replay from
           // the same positions and cue input used by the room's referee.
@@ -456,6 +484,7 @@ class SnookerApp {
         },
         onServerError: (_code, message) => {
           this.onlineWaitingShotAck = false;
+          if (this.onlineRoomCode) this.elOnlineRoomBadge.textContent = `房间 ${this.onlineRoomCode}`;
           this.showToast(`联机提示：${message}`);
           if (this.appMode === 'online_1v1' && !this.onlineRoomCode) {
             this.onlineStatusDetail = message.replace(/[<>]/g, '');
@@ -555,6 +584,12 @@ class SnookerApp {
     });
 
     const domEl = this.sceneMgr.renderer.domElement;
+    domEl.addEventListener('mousedown', (e) => {
+      if (e.button === 0 && this.appMode === 'online_1v1' && !this.isPlacingCueBall &&
+          !this.review.active && this.elModalBackdrop.classList.contains('hidden') && this.canLocalPlayerAct()) {
+        this.strokeCtrl.setEnabled(true);
+      }
+    }, true);
     if (isEight) {
       // Process a released cursor before the stroke controller requests pointer lock.
       domEl.addEventListener(
@@ -733,6 +768,7 @@ class SnookerApp {
     if (this.appMode === 'ai') return this.matchState.activePlayer === 0;
     if (this.appMode === 'online_1v1') {
       return (
+        this.onlineStatus === 'connected' &&
         this.onlineSeat !== null &&
         Boolean(this.onlinePlayers[0] && this.onlinePlayers[1]) &&
         this.matchState.activePlayer === this.onlineSeat
@@ -768,6 +804,7 @@ class SnookerApp {
           <span id="onlineControls" class="hidden" style="display:flex;gap:6px;align-items:center">
             <span class="online-pill"><i class="online-dot"></i><span id="onlineRoomBadge">未入房</span></span>
             <button id="btnCopyInvite" class="btn">复制链接</button>
+            <button id="btnOnlineSync" class="btn" title="从房间重新获取球局，不会重复出杆">同步</button>
             <button id="btnOnlineConcede" class="btn">认输</button>
             <button id="btnLeaveRoom" class="btn">退房</button>
           </span>
@@ -1036,6 +1073,11 @@ class SnookerApp {
     });
 
     root.querySelector('#btnCopyInvite')!.addEventListener('click', () => this.copyInviteLink());
+    root.querySelector('#btnOnlineSync')!.addEventListener('click', () => {
+      if (!this.onlineRoomCode) return;
+      if (this.onlineClient.requestSync()) this.showToast('正在同步球局…');
+      else if (this.onlineStatus !== 'connected') this.showToast(this.onlineStatusDetail || '等待恢复连接');
+    });
     root.querySelector('#btnOnlineConcede')!.addEventListener('click', () => {
       if (this.appMode === 'online_1v1' && this.onlineRoomCode && !this.isPlayingShot) {
         this.onlineClient.sendConcede();
@@ -1303,6 +1345,8 @@ class SnookerApp {
       this.loadDrill(this.currentDrill);
     } else if (mode === 'online_1v1') {
       this.updateUrlRoomCode(autoJoinRoomCode ?? null);
+      this.onlineWaitingShotAck = false;
+      this.onlinePendingAuthoritative = null;
       this.sound.cancelShot();
       this.sceneMgr.clearPocketAnimations();
       this.activeResult = null;
@@ -2754,6 +2798,7 @@ class SnookerApp {
         elevation: Math.max(rawShot.elevation, clearance.minElevation),
       };
       this.onlineWaitingShotAck = true;
+      this.elOnlineRoomBadge.textContent = '等待判球…';
       this.strokeCtrl.setEnabled(false);
       this.onlineClient.sendShot(shot);
       return;

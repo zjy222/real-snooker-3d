@@ -108,6 +108,11 @@ export class SnookerOnlineClient {
   private lastAimSentMs = 0;
   private lastAim: LiveAimPayload | null = null;
   private pingTimer = 0;
+  private replyTimer = 0;
+  private waitingForShot = false;
+  private lastSync = 0;
+  private relayRevision = 0;
+  private lastPong = 0;
   private timers = new Set<number>();
   private sessionSeq = 0;
 
@@ -165,6 +170,8 @@ export class SnookerOnlineClient {
 
   disconnect(): void {
     this.sessionSeq++;
+    this.clearReplyTimer();
+    this.lastSync = this.relayRevision = 0;
     window.clearInterval(this.pingTimer);
     this.pingTimer = 0;
     this.clearManagedTimers();
@@ -264,6 +271,34 @@ export class SnookerOnlineClient {
 
   sendShot(shot: ShotInput): void {
     this.send({ type: 'submit_shot', shot });
+  }
+
+  // A repeat join on the same transport only requests a fresh snapshot.
+  // Never retry the stroke itself: it may already have been scored.
+  requestSync(): boolean {
+    if (!this.roomCode || this.status !== 'connected') return false;
+    const now = Date.now();
+    if (this.lastSync && now - this.lastSync < 1500) return false;
+    this.lastSync = now;
+    this.expectReply(this.waitingForShot);
+    this.send({ type: 'join_room', roomCode: this.roomCode, game: this.game, playerName: '朋友' });
+    return true;
+  }
+
+  private clearReplyTimer() {
+    window.clearTimeout(this.replyTimer);
+    this.replyTimer = 0;
+    this.waitingForShot = false;
+  }
+
+  private expectReply(shot: boolean) {
+    if (this.waitingForShot && !shot && this.replyTimer) return;
+    this.clearReplyTimer();
+    this.waitingForShot = shot;
+    this.replyTimer = window.setTimeout(() => {
+      this.replyTimer = 0;
+      this.requestSync();
+    }, 4500);
   }
 
   sendBlackChoice(choice: BlackChoice): void {
@@ -417,12 +452,19 @@ export class SnookerOnlineClient {
     // send a reply on the route the guest actually used.
     let ready = false;
     const routes = new Map<string, MqttWssClient>();
-    await Promise.all(RELAY_BROKERS.map(async (brokerUrl) => {
+    const listen = async (brokerUrl: string, retry = false): Promise<void> => {
       const hostMqttId = `snk_h_${roomCode}_${Math.random().toString(36).slice(2, 8)}`;
       const client = await this.openRelay(brokerUrl, hostMqttId, c2hPrefix + '+', seq);
-      if (!client) return;
+      if (!client) {
+        if (retry && seq === this.sessionSeq) this.addTimer(() => void listen(brokerUrl, true), 4000);
+        return;
+      }
       try {
         this.hostRelays.add(client);
+        if (ready && this.status !== 'connected') {
+          this.setStatus('connected', '中继已恢复');
+          this.requestSync();
+        }
 
         client.onMessage((topic, payload) => {
           if (seq !== this.sessionSeq || !topic.startsWith(c2hPrefix)) return;
@@ -432,22 +474,31 @@ export class SnookerOnlineClient {
           try {
             const parsed = JSON.parse(payload) as ClientMessage | { type: '__bye__' };
             if (parsed.type === '__bye__') {
+              if (routes.get(guestId) !== client) return;
               mgr.handleDisconnect(guestId);
               this.relayTransports.delete(guestId);
               routes.delete(guestId);
               return;
             }
 
-            if (parsed.type === 'join_room') routes.set(guestId, client);
+            const previous = routes.get(guestId);
+            if (parsed.type === 'join_room' ||
+                (parsed.type === 'ping' && previous && !this.hostRelays.has(previous))) {
+              routes.set(guestId, client);
+            }
             if (routes.get(guestId) !== client) return;
             let remoteTransport = this.relayTransports.get(guestId);
             if (!remoteTransport) {
+              // MQTT QoS 0 can lose a ruling while aim updates keep arriving.
+              // This counter survives frame changes and broker switches.
+              let revision = 0;
               remoteTransport = {
                 id: guestId,
                 send: (msg: ServerMessage) => {
+                  if (msg.type === 'shot_committed' || msg.type === 'room_updated') revision++;
                   routes.get(guestId)?.publish(
                     `${RELAY_TOPIC_PREFIX}/${roomCode}/h2c/${guestId}`,
-                    JSON.stringify(msg),
+                    JSON.stringify(msg.type === 'opponent_aim' ? msg : { ...msg, revision }),
                   );
                 },
               };
@@ -462,7 +513,8 @@ export class SnookerOnlineClient {
         client.onClose(() => {
           if (seq !== this.sessionSeq || this.mode !== 'relay_host') return;
           this.hostRelays.delete(client);
-          if (!this.hostRelays.size || [...routes.values()].includes(client)) this.setStatus('error', '云中继连接已断开，请重新创建房间');
+          if (!this.hostRelays.size) this.setStatus('connecting', '中继断开，正在恢复原房间');
+          this.addTimer(() => void listen(brokerUrl, true), 1500);
         });
 
         if (!ready) {
@@ -473,7 +525,8 @@ export class SnookerOnlineClient {
       } catch {
         client.close();
       }
-    }));
+    };
+    await Promise.all(RELAY_BROKERS.map(url => listen(url)));
 
     if (seq !== this.sessionSeq || ready) return;
     // All WSS relay brokers failed -> fall back cleanly to PeerJS P2P
@@ -486,12 +539,22 @@ export class SnookerOnlineClient {
     roomCode: string,
     playerName: string,
     reconnectToken?: string,
+    recovery?: { guestId: string; route: number },
   ): Promise<void> {
-    this.disconnect();
+    if (recovery) {
+      // Keep the original subscription identity and seat. Sending __bye__
+      // here could detach a seat that is already active on the other route.
+      this.sessionSeq++;
+      this.clearManagedTimers();
+      this.clearReplyTimer();
+      window.clearInterval(this.pingTimer);
+      this.relayClient?.close();
+      this.relayClient = null;
+    } else this.disconnect();
     const seq = this.sessionSeq;
     this.mode = 'relay_guest';
     this.relayRoomCode = roomCode;
-    const guestId = `g_${Math.random().toString(36).slice(2, 9)}_${Date.now().toString(36)}`;
+    const guestId = recovery?.guestId ?? `g_${Math.random().toString(36).slice(2, 9)}_${Date.now().toString(36)}`;
     this.relayGuestId = guestId;
     this.relayHostReplyReady = false;
 
@@ -500,10 +563,16 @@ export class SnookerOnlineClient {
 
     for (let idx = 0; idx < RELAY_BROKERS.length; idx++) {
       if (seq !== this.sessionSeq) return;
-      const brokerUrl = RELAY_BROKERS[idx];
+      const route = ((recovery?.route ?? 0) + idx) % RELAY_BROKERS.length;
+      const brokerUrl = RELAY_BROKERS[route];
+      const reconnect = () => {
+        if (seq !== this.sessionSeq) return;
+        void this.startRelayGuest(roomCode, playerName, this.loadStoredToken(roomCode) ?? reconnectToken,
+          { guestId, route: route + 1 });
+      };
       this.setStatus(
         'connecting',
-        idx === 0
+        recovery ? '正在重连原房间，恢复球局…' : idx === 0
           ? `正在通过云中继连接房间 ${roomCode}...`
           : `主线路无响应，正在切换备用中继连接房间 ${roomCode}...`,
       );
@@ -524,25 +593,41 @@ export class SnookerOnlineClient {
           };
 
           client.onMessage((topic, payload) => {
-            if (seq !== this.sessionSeq || topic !== h2cTopic) return;
-            try {
-              const msg = JSON.parse(payload) as ServerMessage;
-              if (msg.type === 'room_joined' || msg.type === 'error') {
-                this.relayHostReplyReady = true;
+            if (seq !== this.sessionSeq || this.relayClient !== client || topic !== h2cTopic) return;
+            let msg: ServerMessage & { revision?: number };
+            try { msg = JSON.parse(payload); } catch { return; }
+            if (!msg || typeof msg.type !== 'string') return;
+            if (!this.relayHostReplyReady) {
+              if (msg.type === 'error') {
+                this.setStatus('error', msg.message);
+                this.handleMessage(msg);
                 finish('ok');
+                return;
               }
-              this.handleMessage(msg);
-            } catch {
-              // ignore malformed JSON
+              if (msg.type !== 'room_joined') return;
+              this.relayHostReplyReady = true;
+              this.setStatus('connected');
+              finish('ok');
             }
+            if (msg.type === 'pong') {
+              this.lastPong = Date.now();
+              if (msg.revision !== undefined && msg.revision > this.relayRevision) this.requestSync();
+              return;
+            }
+            const snapshot = msg.type === 'room_joined' || msg.type === 'room_updated' || msg.type === 'shot_committed';
+            if (snapshot && msg.revision !== undefined && (msg.revision < this.relayRevision ||
+                (msg.revision === this.relayRevision && msg.type !== 'room_joined'))) return;
+            this.handleMessage(msg);
+            if (snapshot && msg.revision !== undefined) this.relayRevision = msg.revision;
           });
 
           client.onClose(() => {
-            if (seq !== this.sessionSeq) return;
+            if (seq !== this.sessionSeq || this.relayClient !== client) return;
             if (!this.relayHostReplyReady) {
               finish('timeout');
             } else if (this.mode === 'relay_guest') {
-              this.setStatus('disconnected', '与房主的云中继连接已断开');
+              if (this.roomCode) reconnect();
+              else this.setStatus('disconnected', '与房主的云中继连接已断开');
             }
           });
 
@@ -572,7 +657,18 @@ export class SnookerOnlineClient {
         }
 
         if (replyMatched === 'ok') {
-          this.setStatus('connected');
+          if (!this.relayHostReplyReady) {
+            this.relayClient = null;
+            client.close();
+            return;
+          }
+          this.lastPong = Date.now();
+          this.pingTimer = window.setInterval(() => {
+            if (seq !== this.sessionSeq) return;
+            const now = Date.now();
+            if (now - this.lastPong > 12000) reconnect();
+            else this.send({ type: 'ping', ts: now });
+          }, 2500);
           return;
         }
 
@@ -585,6 +681,10 @@ export class SnookerOnlineClient {
     }
 
     if (seq !== this.sessionSeq) return;
+    if (recovery) {
+      this.addTimer(() => void this.startRelayGuest(roomCode, playerName, reconnectToken, recovery), 3500);
+      return;
+    }
     // Neither WSS relay broker got a host reply -> fall back to upgraded PeerJS P2P
     this.startP2PGuest(roomCode, playerName, reconnectToken);
   }
@@ -768,6 +868,8 @@ export class SnookerOnlineClient {
 
   clockOffset = 0;
   private handleMessage(msg: ServerMessage): void {
+    if (msg.type === 'room_joined' || msg.type === 'shot_committed' || msg.type === 'error' ||
+        (msg.type === 'room_updated' && !this.waitingForShot)) this.clearReplyTimer();
     if (msg.type === 'room_joined') this.clockOffset = 0;
     if ('serverNow' in msg && Number.isFinite(msg.serverNow)) {
       const diff = msg.serverNow! - Date.now();
@@ -800,6 +902,10 @@ export class SnookerOnlineClient {
   }
 
   private send(msg: ClientMessage): void {
+    if (this.roomCode && ['submit_shot', 'black_choice', 'foul_decision', 'place_cue_ball',
+      'declare_free_ball', 'nominate_color', 'call_ball', 'request_rematch', 'concede'].includes(msg.type)) {
+      this.expectReply(msg.type === 'submit_shot');
+    }
     if (this.mode === 'ws') {
       if (this.ws && this.ws.readyState === WebSocket.OPEN) {
         this.ws.send(JSON.stringify(msg));
