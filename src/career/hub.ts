@@ -1,6 +1,7 @@
 import { seal } from '../identity';
 import { labelOf, complete, nextFrame, startTour, wins } from '../match/competition';
-import { framePrompt, simulateFrame } from './frame';
+import { framePrompt, simulateFrame, simulateRemainder } from './frame';
+import { fastForward } from './fastForward';
 import { snapshotDate } from './tourPlayers';
 import { MatchDesk } from '../match/desk';
 import { SnookerSoundEngine } from '../audio/soundEngine';
@@ -163,7 +164,8 @@ function actions(c: Career) {
     const interval = snapshot?.saved.phase === 'frame_over';
     const frame = action('sim-frame', interval ? '模拟下一局' : snapshot ? '模拟本局' : '模拟一局');
     return snapshot
-      ? action('play', interval ? '亲自打下一局　→' : '继续比赛　→', true) + frame + action('forfeit', '放弃整场')
+      ? action('play', interval ? '亲自打下一局　→' : '继续比赛　→', true) + frame +
+        (currentRound(c)!.format > 1 ? action('sim-rest', '模拟至结束') : '') + action('forfeit', '放弃整场')
       : action('play', '亲自出战　→', true) + frame + action('sim', '模拟本场') + action('all', '模拟本站余程');
   }
   if (!entrants(c).includes(0)) return action('all', '模拟并推进至下一站　→', true);
@@ -403,6 +405,7 @@ async function launch(s: Save) {
       names, stage: e.name + ' · ' + r.name, save: write,
       traits: op.traits && { ...op.traits, rating: op.skill },
       simulate: state => confirm(framePrompt(state)) ? simulateFrame(c, state) : null,
+      fastForward: (state, commit) => fastForward(c, state, names, commit),
     },
   });
 }
@@ -451,12 +454,16 @@ async function dispatch(command: string) {
       return;
     }
     const snapshot = table(slot);
-    if (cmd === 'sim-frame') {
+    if (cmd === 'sim-frame' || cmd === 'sim-rest') {
       const c = structuredClone(slot.career);
       const m = playerMatch(c)!;
+      const rest = cmd === 'sim-rest';
       const initial = snapshot?.saved ?? startTour(currentRound(c)!.format, Math.random() < 0.5 ? 0 : 1, new MatchDesk().entries);
-      if (!confirm(framePrompt(initial))) return;
-      const saved = simulateFrame(c, snapshot ? resume(snapshot).saved : initial);
+      const score = '局分 ' + wins(initial).join(' – ') +
+        (initial.phase === 'frame_over' ? '' : '，本局 ' + initial.scores.join(' – '));
+      if (!confirm(rest ? score + '。保留已有比分，直接模拟到本场结束？赛果将自动保存，不可撤回。' : framePrompt(initial))) return;
+      const start = snapshot ? resume(snapshot).saved : initial;
+      const saved = rest ? simulateRemainder(c, start).at(-1)! : simulateFrame(c, start);
       const result: Snapshot = {
         mode: 'ai', saved, style: c.roster[m.b].style, difficulty: difficulty(c, m.b),
         nextBreaker: saved.tour!.starter === 0 ? 1 : 0, pace: snapshot?.pace, pausedAt: Date.now(),
@@ -466,8 +473,9 @@ async function dispatch(command: string) {
       const done = complete(saved);
       if (done) settle(c, result);
       slot = await save(c, slot, done ? undefined : result);
-      notice = '第 ' + (w[0] + w[1]) + ' 局模拟' + (saved.winner === 0 ? '胜' : '负') +
-        '　' + saved.scores.join(' – ') + (saved.tour!.blue ? '　点蓝 ' + saved.tour!.blue.join(' – ') : '') +
+      notice = (rest ? '余赛模拟完成　·　' + (saved.winner === 0 ? '本场获胜' : '本场失利') :
+        '第 ' + (w[0] + w[1]) + ' 局模拟' + (saved.winner === 0 ? '胜' : '负') +
+        '　' + saved.scores.join(' – ') + (saved.tour!.blue ? '　点蓝 ' + saved.tour!.blue.join(' – ') : '')) +
         '　·　对阵 ' + c.roster[m.b].name + '　·　' + (done ? '最终局分 ' : '局分 ') + w.join(' – ') +
         (c.history.length > last ? '　·　' + resultText(c.history.at(-1)!) : '');
       tab = 0;

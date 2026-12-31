@@ -322,6 +322,54 @@
 .cpair span:nth-child(4) {
   text-align: left;
 }
+.quick-score,
+.quick-log > div,
+.quick-actions {
+  display: grid;
+  gap: 10px;
+  align-items: center;
+  text-align: center;
+}
+.quick-score {
+  grid-template-columns: 1fr auto 1fr;
+  background: #051613b5;
+  border-block: 1px solid var(--line);
+  padding: 10px;
+  font-size: 15px;
+  overflow-wrap: anywhere;
+}
+.quick-score b {
+  color: var(--gold);
+  font: bold 28px Georgia, serif;
+}
+.quick-sim p {
+  font-size: 14px;
+  color: var(--accent);
+  margin: 12px 0;
+  text-align: center;
+}
+.quick-log:not(:empty) {
+  max-height: min(26vh, 200px);
+  overflow-y: auto;
+  margin-bottom: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.quick-log > div {
+  grid-template-columns: 1fr 1fr auto 1fr;
+  color: #c1cec8;
+  font-size: 13px;
+  border-bottom: 1px solid var(--line);
+  padding: 8px 0;
+}
+.quick-log b { color: white; }
+.quick-log strong { color: #eea98a; }
+.quick-log .won { color: var(--accent); }
+.quick-actions {
+  grid-template-columns: 1fr 1fr;
+  margin-top: 18px;
+}
+.quick-actions [data-back] { grid-column: 1 / -1; }
+.quick-actions .btn { padding-block: 10px; }
 .cscout summary {
   cursor: pointer;
   list-style: none;

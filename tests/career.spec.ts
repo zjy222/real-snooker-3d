@@ -19,7 +19,7 @@ import {
 } from '../src/career/engine';
 import { decodeBackup, forfeit, resume, settle, type Snapshot } from '../src/career/storage';
 import { complete, nextFrame, startTour, wins } from '../src/match/competition';
-import { simulateFrame } from '../src/career/frame';
+import { pauseReason, simulateFrame, simulateRemainder } from '../src/career/frame';
 import { tourPlayers } from '../src/career/tourPlayers';
 import { playingProfile } from '../src/ai/tacticalAI';
 import { concedeFrame } from '../src/rules/snookerRules';
@@ -220,6 +220,59 @@ describe('职业生涯', () => {
     expect(currentRound(c)?.groupDay).toBe(2);
     simulateMatch(c);
     expect(currentRound(c)?.groupDay).toBe(3);
+  });
+  it('跳至赛果从赛点的已有超分开始，保留亲自打出的最高杆与破百', () => {
+    const c = fresh();
+    openEvent(c);
+    const m = playerMatch(c)!;
+    const live = startTour(3, 1);
+    live.tour!.frames = [1, 0];
+    live.phase = 'playing';
+    live.scores = [86, 12];
+    live.remainingPointsOnTable = 35;
+    Object.assign(live.tour!.stats[0], { high: 105, hundred: 1, shots: 43 });
+    const frames = simulateRemainder(c, live);
+    expect(frames).toHaveLength(1);
+    expect(frames[0].scores).toEqual([86, 12]);
+    expect(wins(frames[0])).toEqual([2, 0]);
+    expect(live.winner).toBeNull();
+    expect(m.score).toBeUndefined();
+    settle(c, { mode: 'ai', saved: frames[0], style: 'balanced', difficulty: 'club', nextBreaker: 0 });
+    expect(m).toMatchObject({ score: [2, 0], auto: false, simulatedFrames: 1 });
+    expect([c.won, c.lost, c.high, c.centuries]).toEqual([1, 0, 105, 1]);
+  });
+  it('长局从局间继续，跳至赛果与分段快进给出相同局序，胜者达到目标即停', () => {
+    const c = fresh();
+    openEvent(c);
+    currentRound(c)!.format = 35;
+    const previous = startTour(35, 0);
+    previous.tour!.frames = [10, 2];
+    const interval = concedeFrame(previous, 1);
+    const run = simulateRemainder(c, interval);
+    const resumed = simulateRemainder(c, JSON.parse(JSON.stringify(run[2])));
+    expect(resumed.map(s => s.scores)).toEqual(run.slice(3).map(s => s.scores));
+    expect(run.length).toBeGreaterThanOrEqual(7);
+    for (const [i, state] of run.entries()) {
+      expect(state.tour!.starter).toBe(i % 2 === 0 ? 1 : 0);
+      expect(wins(state).reduce((x, y) => x + y)).toBe(14 + i);
+      expect(complete(state)).toBe(i === run.length - 1);
+      expect(state.tour!.simulatedFrames).toBe(i + 1);
+    }
+    expect(Math.max(...wins(run.at(-1)!))).toBe(18);
+    expect(() => simulateRemainder(c, run.at(-1)!)).toThrow();
+  });
+  it('逐局快进在追平、对方赛点和决胜局前停下，已完赛不再提示接手', () => {
+    const s = startTour(7, 0);
+    const over = concedeFrame(s, 0);
+    const reason = (me: number, them: number) => {
+      over.tour!.frames = [me, them - 1];
+      return pauseReason(over);
+    };
+    expect(reason(2, 1)).toBe('');
+    expect(reason(2, 2)).toBe('双方战平');
+    expect(reason(2, 3)).toBe('对手拿到赛点');
+    expect(reason(3, 3)).toBe('进入决胜局');
+    expect(reason(3, 4)).toBe('');
   });
   it('逐局模拟不提前结算，局间导入后可亲自接手并轮换开球', () => {
     const c = fresh();

@@ -140,6 +140,8 @@ export interface Launch {
     names: [string, string];
     stage: string;
     simulate: (state: SnookerMatchState) => SnookerMatchState | null;
+    fastForward: (state: SnookerMatchState, commit: (state: SnookerMatchState) => string) =>
+      Promise<import('./career/fastForward').Exit>;
     save: (state: Exclude<Recovery, { mode: 'practice' }>) => void;
   };
   desk: MatchDesk;
@@ -159,6 +161,7 @@ export interface Launch {
 class SnookerApp {
   private readonly career: Launch['career'];
   private careerError = '';
+  private forwarding = false;
   private sceneMgr: SnookerSceneManager;
   private strokeCtrl: MouseStrokeController;
   private sound: SnookerSoundEngine;
@@ -759,6 +762,7 @@ class SnookerApp {
             </select>
             <button id="btnNewFrame" class="btn">新开一局</button>
             ${this.career ? '<button id="simulateFrame" class="btn">模拟本局</button>' : ''}
+            ${this.career && this.desk.format > 1 ? '<button id="simulateRest" class="btn">模拟余赛</button>' : ''}
             <button id="btnConcede" class="btn">认输</button>
           </span>
           <span id="onlineControls" class="hidden" style="display:flex;gap:6px;align-items:center">
@@ -1020,6 +1024,7 @@ class SnookerApp {
       this.startNewMatch();
     });
     root.querySelector('#simulateFrame')?.addEventListener('click', () => this.simulateCareerFrame(false));
+    root.querySelector('#simulateRest')?.addEventListener('click', () => void this.openFastForward());
     root.querySelector('#btnConcede')!.addEventListener('click', () => {
       if (!this.isMatchMode() || this.isPlayingShot) return;
       if (this.career && (this.matchState.phase === 'frame_over' || !confirm('确认认输本局？比分将写入职业生涯。'))) return;
@@ -1439,6 +1444,42 @@ class SnookerApp {
     this.aiCuePullback = 0.025;
   }
 
+  private async openFastForward(): Promise<void> {
+    const initial = this.matchState;
+    if (!this.career || this.forwarding || cup.complete(initial) || !initial.tour || initial.tour.format <= 1) return;
+    if (this.isPlayingShot || this.strokeCtrl.measuringFollowThrough || this.review.active ||
+        initial.phase === 'awaiting_foul_decision' || initial.phase === 'awaiting_black_choice') {
+      this.showToast('请等本杆、判罚或回放结束后再模拟');
+      return;
+    }
+    // Freeze an existing AI delivery. A worker still computing a shot must
+    // not change the score or concede while the player chooses an option.
+    const restartSolver = initial.phase !== 'frame_over' && this.isAITurn() && !this.aiPendingAction;
+    if (restartSolver) this.turnVersion++;
+    this.forwarding = true;
+    try {
+      const exit = await this.career.fastForward(initial, state => {
+        this.cancelAITurn();
+        this.matchState = state;
+        this.nextAIBreaker = state.tour!.starter === 0 ? 1 : 0;
+        this.saveProgress();
+        return this.careerError;
+      });
+      if (this.matchState === initial) return;
+      if (exit === 'settle' && cup.complete(this.matchState) && !this.careerError) {
+        location.reload();
+      } else if (exit === 'play' && !cup.complete(this.matchState) && !this.careerError) {
+        this.elModalBackdrop.classList.add('hidden');
+        this.startNewMatch(true);
+      } else {
+        this.showSimulatedFrame(this.matchState);
+      }
+    } finally {
+      this.forwarding = false;
+      if (restartSolver && this.matchState === initial) this.beginAIShot();
+    }
+  }
+
   private simulateCareerFrame(interval: boolean): void {
     if (!this.career || cup.complete(this.matchState) || interval !== (this.matchState.phase === 'frame_over')) return;
     if (this.isPlayingShot || this.strokeCtrl.measuringFollowThrough || this.review.active) {
@@ -1447,6 +1488,10 @@ class SnookerApp {
     }
     const result = this.career.simulate(this.matchState);
     if (!result) return;
+    this.showSimulatedFrame(result);
+  }
+
+  private showSimulatedFrame(result: SnookerMatchState): void {
     this.cancelAITurn();
     this.isPlacingCueBall = false;
     this.elTurnBanner.classList.remove('show');
@@ -2546,6 +2591,7 @@ class SnookerApp {
         <div class="modal-actions">
           <button class="btn primary" id="btnRematch">${st.tour && !cup.complete(st) ? '下一局' : this.career ? '结算并返回生涯' : '再来一场'}</button>
           ${this.career && !cup.complete(st) ? '<button class="btn" id="simulateNext">模拟下一局</button>' : ''}
+          ${this.career && !cup.complete(st) ? '<button class="btn" id="simulateRemaining">模拟余赛</button>' : ''}
           ${this.review.count ? '<button class="btn" id="finalReplay">回看比赛</button>' : ''}
           ${this.canSave() ? '<button class="btn" id="intervalSave">局间存档</button>' : ''}
           ${this.career ? (cup.complete(st) ? '' : '<a class="btn" href="">保存并离场</a>') : '<a class="btn" href="./">返回大厅</a>'}
@@ -2554,6 +2600,7 @@ class SnookerApp {
       this.elModalBackdrop.classList.remove('hidden');
       this.elModalCard.querySelector('#finalReplay')?.addEventListener('click', () => this.inspect(true));
       this.elModalCard.querySelector('#simulateNext')?.addEventListener('click', () => this.simulateCareerFrame(true));
+      this.elModalCard.querySelector('#simulateRemaining')?.addEventListener('click', () => void this.openFastForward());
       this.elModalCard.querySelector('#intervalSave')?.addEventListener('click', (event) => {
         (event.target as HTMLElement).textContent = this.saveMatch() ? '已存至本机' : '本机存储不可用';
       });
@@ -2922,6 +2969,7 @@ class SnookerApp {
     }
     this.lastRafTime = now;
 
+    if (this.forwarding) return;
     this.updateClock();
     if (this.review.active) {
       this.review.render(elapsed);

@@ -11,6 +11,26 @@ export function framePrompt(s: State) {
     '结果自动保存，模拟部分不计入单杆纪录。';
 }
 
+// Start at the live score, or with the next breaker at an interval. Reuse the
+// same sequence as individual frame simulation, even after a pause or reload.
+export function simulateRemainder(c: Career, start: State): State[] {
+  const frames: State[] = [];
+  let state = start;
+  do {
+    state = simulateFrame(c, state);
+    frames.push(state);
+  } while (!complete(state));
+  return frames;
+}
+
+export function pauseReason(s: State): string {
+  if (complete(s)) return '';
+  const [me, rival] = wins(s);
+  const point = Math.floor(s.tour!.format / 2);
+  if (me === rival) return me === point ? '进入决胜局' : '双方战平';
+  return rival === point ? '对手拿到赛点' : '';
+}
+
 // Resolve visits, not physics shots. Leave the real shot statistics and the
 // draw's random stream untouched, including when resuming a saved interval.
 export function simulateFrame(c: Career, state: State, now = Date.now()): State {
