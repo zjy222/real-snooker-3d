@@ -95,7 +95,7 @@ const setup = practice
  ${pro ? select('format', '赛制', series) : ''}
  ${select('difficulty', 'AI 难度', opts({ amateur: '业余', club: '俱乐部', pro: '职业', master: '大师' }, 'club'))}
  ${pool ? '' : select('style', 'AI 球风', opts(Object.fromEntries(Object.entries(styles).map(([k, v]) => [k, v.label])), desk.style))}
- ${select('venue', '场馆', options(venues, desk.venue))}
+ ${select('venue', '场馆', options(venues, timed ? 5 : desk.venue))}
  ${select('cameraBackground', '场馆背景', opts(backgrounds, loadCameraSettings().background))}
  ${pool ? '' : select('auto', '换手瞄向', opts({ manual: '完全手动', nearest: '最近目标', recommended: '建议进攻球' }, desk.auto))}
  ${pool ? '' : select('voice', '英文裁判', opts(voiceModes, desk.voice))}
@@ -147,6 +147,7 @@ async function launch(data: Omit<Launch, 'desk' | 'sound'>) {
   }
 }
 if (practice) {
+  desk.venue=3;
   root.querySelectorAll<HTMLButtonElement>('[data-drill]').forEach(
     (b) =>
       (b.onclick = () => {

@@ -22,7 +22,7 @@ export class ClothPile {
     this.texture.minFilter = THREE.LinearFilter;
     bed.material.onBeforeCompile = shader => {
       shader.uniforms.pile = { value: this.texture };
-      shader.uniforms.napStrength = { value: isEight ? 0.025 : 0.056 };
+      shader.uniforms.napStrength = { value: isEight ? 0.032 : 0.092 };
       shader.fragmentShader = 'uniform sampler2D pile; uniform float napStrength;\n' + shader.fragmentShader
         .replace('#include <map_fragment>', `#include <map_fragment>
           vec3 eye = normalize(vViewPosition);
@@ -34,7 +34,12 @@ export class ClothPile {
           float nearWeight = 1.0 - smoothstep(.32,1.65,length(vViewPosition));
           float grain = texture2D( normalMap, fract(threadUv) ).r - .5;
           diffuseColor.rgb *= 1.0 + napStrength * (comb * grazing - tracks * (0.52 + 0.48 * comb))
-            + grain * nearWeight * 0.24;
+            + grain * nearWeight * 0.28;
+          float weave=texture2D(normalMap,fract(vMapUv*vec2(4.63,7.13))).g-.5;
+          float edgeDist=min(min(vMapUv.x,1.-vMapUv.x)*2.,min(vMapUv.y,1.-vMapUv.y));
+          diffuseColor.rgb*=(.84+.16*smoothstep(.0,.047,edgeDist))*(1.+weave*nearWeight*.24);
+          diffuseColor.rgb*=1.-.21*pow(grazing,3.);
+          diffuseColor.g+=.002*nearWeight;
         `);
     };
   }

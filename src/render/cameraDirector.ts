@@ -217,7 +217,7 @@ export class SnookerCameraDirector {
       this.heldTime += safeDt;
       this.desiredPos.copy(this.actionCamPos);
       this.desiredLook.copy(this.actionFocus);
-      const p = THREE.MathUtils.clamp((this.heldTime - 0.32) / 0.92, 0, 1);
+      const p = THREE.MathUtils.clamp((this.heldTime - (this.settings.immersive?.43:.32)) / (this.settings.immersive?1.06:.92), 0, 1);
       this.desiredPos.y += this.heldLift * p * p * (3 - 2 * p);
       if (this.settings.immersive && this.settings.follow) {
         this.desiredPos.addScaledVector(this.tmpVec.subVectors(this.actionCamPos,this.actionFocus),.34*p*p*(3-2*p));
@@ -367,7 +367,7 @@ export class SnookerCameraDirector {
     const uy = Math.sin(aimAngle);
     const standFactor = Math.max(0, Math.min(1, (aimPitch - 0.16) / 0.85));
     const close = this.settings.immersive ? 1-THREE.MathUtils.smoothstep(aimPitch,.24,.62) : 0;
-    const organicDist = aimDistance * (0.88 + standFactor * 0.48 - .21*close);
+    const organicDist = aimDistance * (0.88 + standFactor * 0.48 - .245*close);
 
     const horizBack = Math.cos(aimPitch) * organicDist;
     const eyeHeight = Math.max(0.095, cuePos.z + Math.sin(aimPitch) * organicDist*(1-.12*close));

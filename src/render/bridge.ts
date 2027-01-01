@@ -51,7 +51,7 @@ export function findBridge(
     const h = contact.z + d * Math.sin(pitch) - base;
     if (h < 0.01 || h > 0.175) continue;
     const kind = pitch > 0.52 ? 'masse' : rail ? 'rail' : h > 0.059 ? 'raised' : 'open';
-    const turn = kind === 'masse' ? 0.44 : 0;
+    const turn = kind === 'masse' ? 0.72 : 0;
     const yaw = angle + turn,
       c = Math.cos(yaw),
       s = Math.sin(yaw);

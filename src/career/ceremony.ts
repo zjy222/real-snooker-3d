@@ -1,3 +1,4 @@
+import { foley } from '../audio/foley';
 import * as T from 'three';
 import { Figure, line, v } from '../render/people';
 import { grandstand } from '../render/grandstand';
@@ -5,10 +6,12 @@ import { Audience } from '../audio/audience';
 import './ceremony.css';
 
 const smooth = T.MathUtils.smoothstep;
-function trophy() {
+function trophy(title: string) {
+  const silver = /大师|邀请|Masters/i.test(title);
+  const crown = /世界锦标|World Championship/i.test(title);
   const g = new T.Group();
   const gold = new T.MeshStandardMaterial({
-    color: 0xffc667,
+    color: silver ? 0xdfe8ff : 0xffc667,
     metalness: 0.84,
     roughness: 0.2,
     side: T.DoubleSide,
@@ -91,11 +94,47 @@ function trophy() {
       [0.209 * s, 0.104, 0],
       [0.199 * s, 0.047, 0],
       [0.17 * s, -0.011, 0],
-      [0.096 * s, -0.046, 0],
+      [0.072 * s, -0.034, 0],
     ]);
     handle.material.dispose();
     handle.material = gold;
   }
+  // Inscribed plinth and a second rim on the championship bowl.
+  for (const y of [-0.16, -0.2, 0.136, ...(crown ? [0.096, 0.115] : [])]) {
+    const radius = y < 0 ? 0.099 : y > 0.12 ? 0.139 : y > 0.1 ? 0.13 : 0.125;
+    const trim = new T.Mesh(new T.TorusGeometry(radius, 0.0025, 8, 64), gold);
+    trim.rotation.x = Math.PI / 2;
+    trim.position.y = y;
+    g.add(trim);
+  }
+  if (silver) {
+    for (const n of [2, 3]) g.children[n].scale.y = n === 2 ? 1 : 0.7;
+    knob.position.y = 0.16;
+  }
+  if (crown) {
+    const topper = new T.Mesh(new T.OctahedronGeometry(0.026), gold);
+    topper.position.y = 0.258;
+    topper.scale.y = 1.26;
+    g.add(topper);
+  }
+  const plate = document.createElement('canvas');
+  plate.width = 512;
+  plate.height = 96;
+  const ctx = plate.getContext('2d')!;
+  ctx.fillStyle = '#ba975b';
+  ctx.fillRect(0, 0, 512, 96);
+  ctx.fillStyle = '#392814';
+  ctx.font = 'bold 54px Georgia';
+  ctx.textAlign = 'center';
+  ctx.fillText('CHAMPION', 256, 68);
+  const map = new T.CanvasTexture(plate);
+  map.colorSpace = T.SRGBColorSpace;
+  const medal = new T.Mesh(
+    new T.CylinderGeometry(0.101, 0.101, 0.023, 56, 1, true, -0.62, 1.24),
+    new T.MeshStandardMaterial({ map, metalness: 0.48, roughness: 0.33 }),
+  );
+  medal.position.y = -0.181;
+  g.add(medal);
   return g;
 }
 
@@ -149,7 +188,9 @@ function rain(scene: T.Scene) {
 export async function showCeremony(name: string, title: string, season: string, preview = false) {
   if (document.querySelector('.fc-podium')) return;
   const actor = new Figure(true);
-  await actor.ready;
+  const rival = new Figure(false, true);
+  await Promise.all([actor.ready, rival.ready]);
+  if (document.querySelector('.fc-podium')) return;
   const panel = document.createElement('dialog');
   panel.className = 'fc-podium';
   panel.innerHTML = `<canvas></canvas><div class="award-caption"><small></small><h2></h2><p></p></div>
@@ -193,10 +234,23 @@ export async function showCeremony(name: string, title: string, season: string, 
   scene.environment = lightMap.texture;
   scene.environmentIntensity = 0.52;
   pmrem.dispose();
-  const cup = trophy();
+  const cup = trophy(title);
   const hero = new T.Group();
-  hero.add(actor.group, cup);
-  scene.add(hero);
+  const stand = new T.Group();
+  const velvet = new T.MeshStandardMaterial({ color: 0x0b282e, roughness: 0.74 });
+  const edging = new T.MeshStandardMaterial({ color: 0xd7a357, metalness: 0.75, roughness: 0.25 });
+  for (const [r, y, h, material] of [
+    [0.166, 0.445, 0.89, velvet],
+    [0.188, 0.902, 0.024, edging],
+    [0.19, 0.92, 0.012, velvet],
+  ] as const) {
+    const tier = new T.Mesh(new T.CylinderGeometry(r, r, h, 64), material);
+    tier.position.y = y;
+    stand.add(tier);
+  }
+  stand.position.z = 0.51;
+  hero.add(actor.group, cup, stand);
+  scene.add(hero, rival.group);
   // Separate focus plane for the stands. Keep the player's silhouette and cup sharp.
   const crowdScene = new T.Scene();
   crowdScene.background = new T.Color(0x081b20);
@@ -234,7 +288,10 @@ export async function showCeremony(name: string, title: string, season: string, 
   crowdScene.add(audience);
   audience.position.y = 1.08;
   const applaud = grandstand(audience, true);
-  const wall = new T.Mesh(new T.BoxGeometry(10, 1.15, 0.16), new T.MeshStandardMaterial({ color: 0x113632 }));
+  const wall = new T.Mesh(
+    new T.BoxGeometry(10, 1.15, 0.16),
+    new T.MeshStandardMaterial({ color: 0x113632 }),
+  );
   wall.position.set(0, 0.49, -2.87);
   crowdScene.add(wall);
   scene.add(new T.HemisphereLight(0xffedd4, 0x567070, 1.05));
@@ -248,12 +305,18 @@ export async function showCeremony(name: string, title: string, season: string, 
     scene.add(light);
   }
   for (let j = 0; j < 2; j++) {
-    const rail = new T.Mesh(new T.BoxGeometry(9, 0.018, 0.03), new T.MeshBasicMaterial({ color: 0xba9054 }));
+    const rail = new T.Mesh(
+      new T.BoxGeometry(9, 0.018, 0.03),
+      new T.MeshBasicMaterial({ color: 0xba9054 }),
+    );
     rail.position.set(0, 1.05 + j * 1.57, -3.01);
     crowdScene.add(rail);
   }
   for (let i = -13; i <= 13; i++) {
-    const spot = new T.Mesh(new T.SphereGeometry(0.031, 10, 8), new T.MeshBasicMaterial({ color: 0xffdea3 }));
+    const spot = new T.Mesh(
+      new T.SphereGeometry(0.031, 10, 8),
+      new T.MeshBasicMaterial({ color: 0xffdea3 }),
+    );
     spot.position.set(i * 0.33, 2.75, -2.95);
     crowdScene.add(spot);
   }
@@ -290,37 +353,88 @@ export async function showCeremony(name: string, title: string, season: string, 
   if (volume) enable();
   else cheer.hidden = true;
   cheer.onclick = enable;
+  let touched = false;
+  function exchange(t: number) {
+    const wave = smooth(t, 0.15, 0.74) - smooth(t, 1.46, 2.07);
+    const release = smooth(t, 1.38, 2.2);
+    const approach = smooth(t, 0, 0.55);
+    hero.rotation.y = 1.15;
+    hero.position.x = -0.51 - (1 - approach) * 0.17;
+    rival.group.rotation.y = -1.15;
+    rival.group.scale.set(1.03, 0.952, 1.03);
+    rival.group.position.x = 0.51 + (1 - approach) * 0.17 + release * 0.66;
+    const handshake = v(0, 1.08 + 0.027 * Math.sin(12 * t), 0.23);
+    for (const f of [actor, rival]) {
+      f.walk(t * 0.64, 1 - approach);
+      f.head.rotation.y = (f === actor ? 1 : -1) * 0.26;
+      f.head.rotation.x = 0.05 + 0.14 * Math.sin(Math.PI * wave);
+      f.body.rotation.x = 0.09 * wave;
+      const palm = handshake.clone();
+      palm.x = f === actor ? -0.014 : 0.014;
+      const world = f.body.worldToLocal(palm);
+      f.arms[0](v(-0.25, -0.056, 0.093).lerp(world, wave));
+      f.arms[1](v(0.26, -0.045, 0.071));
+      f.pose();
+    }
+    camera.position.set(0.25 - 0.2 * approach, 1.38, 3.48 * Math.max(1, 1.35 / camera.aspect));
+    camera.lookAt(0, 1.23, 0.04);
+  }
+  const skip = panel.querySelector<HTMLButtonElement>('[data-replay]')!;
   let start = performance.now(),
     frame = 0,
     played = false;
   function draw(now: number) {
-    const t = reduced ? 5.4 : Math.min(11, (now - start) / 1000);
-    const lift = smooth(t, 1.38, 3.06),
-      settle = smooth(t, 3.06, 3.55);
-    const high = lift - 0.026 * settle;
-    if (lift > 0.67 && !played) {
-      played = true;
-      sound();
+    const elapsed = reduced ? 7.68 : Math.max(0, Math.min(13.2, (now - start) / 1000));
+    const t = Math.max(0, elapsed - 2.2);
+    const greeting = elapsed < 2.2;
+    rival.group.visible = greeting;
+    cup.visible = !greeting;
+    stand.visible = !greeting;
+    actor.expressionAt(0.17 + 0.82 * smooth(t, 0.6, 2.66));
+    if (greeting) exchange(elapsed);
+    else {
+      const take = smooth(t, 0.04, 0.78);
+      const pickup = smooth(t, 0.78, 1.19);
+      const dip = smooth(t, 0.85, 1.22) - smooth(t, 1.25, 1.8);
+      if (!touched && take > 0.86) {
+        touched = true;
+        if (ctx && bus && !reduced) foley(ctx, bus, 'metal', 0.04, 0.76 * volume);
+      }
+      hero.position.x = 0;
+      actor.walk(0, 0);
+      actor.body.rotation.x = 0.042 * dip;
+      actor.body.position.y -= 0.033 * dip;
+      const lift = smooth(t, 1.38, 3.06),
+        settle = smooth(t, 3.06, 3.55);
+      const high = lift - 0.026 * settle;
+      if (lift > 0.67 && !played) {
+        played = true;
+        sound();
+      }
+      const angle = 0.18 * Math.sin(t * 0.71) - 0.06;
+      hero.rotation.y = angle;
+      actor.head.rotation.x = 0.28 * (1 - lift) - 0.11 * lift + 0.042 * Math.sin(t * 2.4);
+      actor.head.rotation.y = 0.31 * Math.sin(t * 1.2) * smooth(t, 2, 5);
+      cup.position.set(
+        0.018 * Math.sin(t * 1.72) * pickup,
+        1.138 + 0.042 * pickup + 0.828 * high + 0.055 * Math.sin(pickup * Math.PI),
+        0.51 - 0.055 * pickup - 0.15 * lift,
+      );
+      cup.rotation.z = pickup * 0.052 * Math.sin(t * 2.2);
+      for (const i of [0, 1]) {
+        const hand = v((2 * i - 1) * 0.201, 0.051, 0)
+          .applyQuaternion(cup.quaternion)
+          .add(cup.position);
+        const local = actor.body.worldToLocal(hero.localToWorld(hand));
+        actor.arms[i](v((2 * i - 1) * 0.32, 0.115, 0.21).lerp(local, take));
+      }
+      actor.pose();
+      const a = 0.38 - 0.47 * smooth(t, 0, 4) - 0.22 * smooth(t, 4, 10);
+      const distance = (3.27 + 0.79 * lift - 0.39 * smooth(t, 4, 9)) * Math.max(1, 0.79 / camera.aspect);
+      camera.position.set(distance * Math.sin(a), 1.52 - 0.095 * lift, distance * Math.cos(a));
+      camera.lookAt(0, 1.373 + 0.265 * lift, 0);
     }
-    const angle = 0.18 * Math.sin(t * 0.71) - 0.06;
-    hero.rotation.y = angle;
-    actor.head.rotation.x = 0.035 - 0.06 * lift + 0.042 * Math.sin(t * 2.4);
-    actor.head.rotation.y = 0.13 * Math.sin(t * 1.32);
-    cup.position.set(0.018 * Math.sin(t * 1.72), 1.18 + 0.828 * high, 0.455 - 0.15 * lift);
-    cup.rotation.z = 0.052 * Math.sin(t * 2.2);
-    for (const i of [0, 1]) {
-      const hand = v((2 * i - 1) * 0.201, 0.051, 0)
-        .applyQuaternion(cup.quaternion)
-        .add(cup.position);
-      hand.y -= actor.body.position.y;
-      actor.arms[i](hand);
-    }
-    actor.pose();
-    const a = 0.38 - 0.47 * smooth(t, 0, 4) - 0.22 * smooth(t, 4, 10);
-    const distance = (3.27 + 0.79 * lift - 0.39 * smooth(t, 4, 9)) * Math.max(1, 0.79 / camera.aspect);
-    camera.position.set(distance * Math.sin(a), 1.52 - 0.095 * lift, distance * Math.cos(a));
-    camera.lookAt(0, 1.373 + 0.265 * lift, 0);
-    applaud(t, smooth(t, 0, 0.5), lift);
+    applaud(elapsed, smooth(elapsed, 0, 0.5), smooth(t, 1.38, 3.06));
     burst(t - 2.2);
     stands.setSize(Math.max(96, Math.round(280 * camera.aspect)), 280);
     backdrop.material.uniforms.texel.value.set(1 / stands.width, 1 / stands.height);
@@ -328,7 +442,9 @@ export async function showCeremony(name: string, title: string, season: string, 
     renderer.render(crowdScene, camera);
     renderer.setRenderTarget(null);
     renderer.render(scene, camera);
-    if (!reduced && t < 11) frame = requestAnimationFrame(draw);
+    // Shader compilation must not eat the opening handshake.
+    if (now === start) start = performance.now();
+    if (!reduced && elapsed < 13.2) frame = requestAnimationFrame(draw);
   }
   const resize = () => {
     fit();
@@ -336,10 +452,11 @@ export async function showCeremony(name: string, title: string, season: string, 
     draw(performance.now());
   };
   window.addEventListener('resize', resize);
-  panel.querySelector<HTMLButtonElement>('[data-replay]')!.onclick = () => {
+  skip.onclick = () => {
     cancelAnimationFrame(frame);
     start = performance.now();
     played = false;
+    touched = false;
     draw(start);
   };
   panel.querySelector<HTMLButtonElement>('[data-done]')!.onclick = () => panel.close();

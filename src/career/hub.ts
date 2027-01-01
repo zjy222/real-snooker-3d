@@ -1,3 +1,4 @@
+import {tournamentHall} from '../render/arenaDesign';
 import { seal } from '../identity';
 import { labelOf, complete, nextFrame, startTour, wins } from '../match/competition';
 import { framePrompt, simulateFrame, simulateRemainder } from './frame';
@@ -382,7 +383,7 @@ async function launch(s: Save) {
   const desk = new MatchDesk();
   desk.format = r.format;
   desk.style = op.style;
-  desk.venue = crown(e) ? 1 : 0;
+  desk.venue = tournamentHall(e.id,invitation(e));
   const { startGame } = await import('../main');
   const stored = table(s);
   const data = stored ? resume(stored) : undefined;

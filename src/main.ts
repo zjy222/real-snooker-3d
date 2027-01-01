@@ -283,6 +283,8 @@ class SnookerApp {
     const viewport = root.querySelector('#viewport') as HTMLElement;
 
     this.sceneMgr = new SnookerSceneManager(viewport);
+    this.sceneMgr.hands.foley=(event)=>this.sound.playTouch(event,undefined,this.desk.venue);
+    this.sceneMgr.events=(event,p)=>this.sound.playTouch(event,{x:p.x,y:-p.z,z:p.y},this.desk.venue);
     this.strokeCtrl = new MouseStrokeController(
       this.sceneMgr.renderer.domElement,
       (shot, struckAt) => this.handlePlayerShotSubmit(shot, struckAt),
@@ -1918,6 +1920,7 @@ class SnookerApp {
     // its follow-through. Online deadlines remain server-authoritative.
     if (this.strokeCtrl.measuringFollowThrough && this.appMode !== 'online_1v1') return;
     const now = this.appMode === 'online_1v1' ? Date.now() + this.onlineClient.clockOffset : at;
+    if(t.end && !t.blue)this.sceneMgr.venue.countdown(t.end-now,t.due-now,this.isPlayingShot);
     const next = this.localEvaluation?.nextState.tour ?? this.onlinePendingAuthoritative?.state.tour;
     this.desk.clock(this.isPlayingShot && next && !t.end ? next : t, now, this.isPlayingShot, (last) =>
       this.sound.tick(last),

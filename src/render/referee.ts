@@ -43,6 +43,8 @@ export class Referee {
   private jobs: Job[] = [];
   private elapsed = 0;
   private walked = 0;
+  private footfall = 0;
+  notify?: (event: 'pickup' | 'replace' | 'step', at: T.Vector3) => void;
   private atPocket = false;
   private target = v();
   private done: Job[] = [];
@@ -93,8 +95,14 @@ export class Referee {
       travel = Math.min(dt * 1.86, length);
     if (length > 0) p.lerp(this.target, travel / length);
     this.walked += travel;
+    if (this.walked - this.footfall > 0.666) {
+      this.footfall = this.walked;
+      if (this.loaded) this.notify?.('step', p);
+    }
     this.person.walk(this.walked, Math.min(1, length * 6));
-    this.person.group.rotation.y = Math.atan2(x - p.x, -sign * 0.45);
+    const yaw = Math.atan2(x - p.x, -sign * 0.45);
+    const turn = this.person.group.rotation;
+    turn.y += Math.atan2(Math.sin(yaw - turn.y), Math.cos(yaw - turn.y)) * Math.min(1, dt * 9);
     return !detour && length < 0.016;
   }
   advance(t: number, ready: boolean, meshes: Map<string, T.Mesh>, shadows: Map<string, T.Mesh>) {
@@ -152,6 +160,8 @@ export class Referee {
       );
     this.place(job, t0 < 0.32 ? job.pickup : t0 >= t1 + 0.42 ? job.spot : ball, meshes, shadows);
     this.elapsed += delta;
+    if (t0 < 0.32 && this.elapsed >= 0.32) this.notify?.('pickup', job.pickup);
+    if (t0 < t1 + 0.42 && this.elapsed >= t1 + 0.42) this.notify?.('replace', job.spot);
     if (this.elapsed >= t1 + 0.96) {
       this.done.push(this.jobs.shift()!);
       this.elapsed = 0;
@@ -183,7 +193,9 @@ export class Referee {
         head.addScaledVector(dir, -distance).length() > 0.52 ||
         p.position.x * camera.position.x + p.position.z * camera.position.z < 0);
     if (!this.active) {
-      this.person.head.rotation.y = 0.45 * Math.sin(performance.now() * 0.00047);
+      this.person.head.rotation.y = 0.29 * Math.sin(performance.now() * 0.00047);
+      this.person.body.position.y = 0.91 + 0.003 * Math.sin(performance.now() * 0.0018);
+      this.person.body.rotation.z = 0.009 * Math.cos(performance.now() * 0.0011);
       this.person.head.rotation.x = 0.2;
       p.rotation.y = Math.atan2(-p.position.x, -p.position.z);
     }

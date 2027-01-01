@@ -1,3 +1,5 @@
+import {Striker,backRail} from './striker';
+import {Resin} from './resin';
 import { loadCameraSettings, type CameraSettings } from './cameraSettings';
 import { CueSightline, shaftPitch } from './cueSightline';
 import {Venue} from './venue';
@@ -86,15 +88,20 @@ export class SnookerSceneManager {
   private bloomPass: UnrealBloomPass;
   private cueStick: THREE.Group;
   readonly hands: FirstPerson;
+  private visitor?:Striker;
   private official?: Referee;
   private staff=false;
+  events?:Referee['notify'];
   private reviewing=false;
 
   showStaff(enabled:boolean) {
     const staff=enabled && !isEight;
     if(!staff && this.staff) this.official?.reset();
     this.staff=staff;
-    if(this.staff && this.venue.staffed && !this.official) this.official=new Referee(this.scene);
+    if(this.staff && this.venue.staffed && !this.official){
+      this.official=new Referee(this.scene);
+      this.official.notify=(event,p)=>this.events?.(event,p);
+    }
   }
 
   prepareReturn(result:ShotSimulationResult, next?:readonly BallState[]) {
@@ -336,16 +343,17 @@ export class SnookerSceneManager {
   }
 
   private setupLighting(): void {
-    const hemi = new THREE.HemisphereLight(0xfff6ec, isEight ? 0x5883a9 : 0x588567, 0.38);
+    const hemi = new THREE.HemisphereLight(0xfff6ec, isEight ? 0x5883a9 : 0x588567, 0.48);
     this.scene.add(hemi);
 
     // Three warm overhead arena spotlights with soft shadows across the full 12ft table
     const lightXs = [-1.06, 0, 1.06];
     for (const lx of lightXs) {
-      const spot = new THREE.SpotLight(0xfff5e6, 5.35, 7.8, Math.PI * 0.36, 0.66, 1.65);
+      const spot = new THREE.SpotLight(0xfff8ed, 5.05, 7.8, Math.PI * 0.36, 0.66, 1.65);
       spot.position.set(lx, 1.70, 0);
       spot.target.position.set(lx, 0, 0);
-      spot.castShadow = true;
+      spot.castShadow = lx===0;
+      spot.name='tableLight';
       const mapSize = lx === 0 ? 2048 : 1024;
       spot.shadow.mapSize.set(mapSize, mapSize);
       spot.shadow.camera.near = 0.7;
@@ -390,9 +398,9 @@ export class SnookerSceneManager {
 
     // 2. Gleaming solid brass ferrule (8.5 mm long)
     const ferruleMat = new THREE.MeshPhysicalMaterial({
-      color: 0xe4be5a,
+      color: isEight?0xf5edda:0xe4be5a,
       roughness: 0.18,
-      metalness: 0.94,
+      metalness: isEight?.15:.94,
       clearcoat: 0.35,
     });
     const ferrule = new THREE.Mesh(
@@ -407,6 +415,8 @@ export class SnookerSceneManager {
     const shaftLen = 1.02;
     const shaftMat = new THREE.MeshPhysicalMaterial({
       map: cueTex.shaft,
+      color:isEight?0xf4ead9:0xe4ceae,
+      bumpMap:cueTex.shaft,bumpScale:.00018,
       roughness: 0.26,
       metalness: 0.02,
       clearcoat: 0.45,
@@ -478,7 +488,7 @@ export class SnookerSceneManager {
     // Long pores follow the shaft, broken up by irregular V-shaped growth rings.
     for (let i = 0; i < 157; i++) {
       const x = (i * 107.1) % 512, y = (i * 61.2) % 1250 - 210;
-      sCtx.strokeStyle = i % 4 ? 'rgba(110,64,26,0.085)' : 'rgba(255,244,207,0.18)';
+      sCtx.strokeStyle = i % 4 ? 'rgba(110,64,26,0.16)' : 'rgba(255,244,207,0.18)';
       sCtx.lineWidth = 0.8 + i % 3;
       sCtx.beginPath();
       sCtx.moveTo(x, y);
@@ -487,8 +497,8 @@ export class SnookerSceneManager {
     }
     for (let i = 0; i < 14; i++) {
       const y = 83 * i + 16 * Math.sin(i), x = 250 + 12 * Math.cos(i);
-      sCtx.strokeStyle = 'rgba(116, 72, 30, 0.14)';
-      sCtx.lineWidth = 2.3;
+      sCtx.strokeStyle = 'rgba(104, 56, 21, 0.32)';
+      sCtx.lineWidth = 3.2;
       sCtx.beginPath();
       sCtx.moveTo(0, y + 122);
       sCtx.bezierCurveTo(x - 44, y + 88, x - 60, y, x, y);
@@ -777,6 +787,7 @@ export class SnookerSceneManager {
     this.pocketAnimator.clear(this.ballMeshes, this.ballShadows);
   }
 
+  private readonly resin=new Resin();
   private readonly ballMaps = createBallSurfaceTextures();
   private readonly shadowMap = createBallContactShadowTexture();
 
@@ -796,6 +807,7 @@ export class SnookerSceneManager {
       sh.geometry.dispose();
       if (sh.material instanceof THREE.Material) sh.material.dispose();
     }
+    this.resin.clear();
     this.ballMeshes.clear();
     this.ballShadows.clear();
 
@@ -810,12 +822,12 @@ export class SnookerSceneManager {
         map: b.color === 'cue' ? cueMap : isEight ? numberTexture(numberOf(b)) : colorMaps[b.color],
         roughnessMap: b.color === 'cue' && !isEight ? null : roughnessMap,
         ior: 1.54,
-        roughness: b.color === 'cue' && !isEight ? 0.14 : 0.17,
+        roughness: b.color === 'cue' && !isEight ? 0.21 : 0.235,
         metalness: 0.0,
-        clearcoat: 0.76,
-        clearcoatRoughness: 0.075,
-        reflectivity: 0.58,
-        envMapIntensity: 1.1,
+        clearcoat: 0.52,
+        clearcoatRoughness: 0.14,
+        reflectivity: 0.38,
+        envMapIntensity: 0.58,
         sheen: 0.03,
       });
       const mesh = new THREE.Mesh(sphereGeo, mat);
@@ -831,6 +843,7 @@ export class SnookerSceneManager {
       this.scene.add(mesh);
       mesh.userData.ballId = b.id;
       this.ballMeshes.set(b.id, mesh);
+      this.resin.add(mesh);
 
       const shadowMat = new THREE.MeshBasicMaterial({
         map: shadowTex,
@@ -990,7 +1003,21 @@ export class SnookerSceneManager {
       z: cueBall.pos.z + cosE * aim.tipOffsetY + sinE * cDepth,
     };
     const pitch = shaftPitch(TABLE, contact, ux, uy, aim.elevation);
-    if (this.cameraSettings.hands) this.hands.place(balls,contact,aim.aimAngle,pitch);
+    if (this.cameraSettings.hands){
+      this.hands.place(balls,contact,aim.aimAngle,pitch);
+      const distance=backRail(contact.x,-contact.y,aim.aimAngle);
+      if(this.cameraSettings.immersive&&distance>1.40&&pitch<.19){
+        const d=.30;
+        const x=contact.x-d*ux, z=-contact.y+d*uy;
+        const clear=balls.every(b=>b.status!=='on_table'||Math.hypot(b.pos.x-x,b.pos.y+z)>.086);
+        if(clear){
+          this.restMesh.visible=true;
+          this.restMesh.position.set(x,0,z);
+          this.restMesh.scale.y=(contact.z+d*Math.tan(pitch)-.007)/.028;
+          this.restMesh.rotation.y=aim.aimAngle-.13;
+        }
+      }
+    }
     const dirThree = new THREE.Vector3(ux * Math.cos(pitch), -Math.sin(pitch), -uy * Math.cos(pitch));
     physToThree(contact, this.cueStick.position);
     this.cueStick.position.addScaledVector(dirThree, -(0.008 + aim.cuePullback));
@@ -1258,7 +1285,12 @@ export class SnookerSceneManager {
       dt,
     );
 
-    this.hands.update(this.cueStick,this.cameraSettings.hands && this.cameraMode==='aim' &&
+    if(this.restMesh.visible && (isPlacingCueBall||this.cameraMode!=='aim'||fullTable||this.isIntroPlaying()||this.hands.rubbing))this.restMesh.visible=false;
+    const visiting=isOpponentTurn&&this.cameraSettings.background==='full'&&
+      !isPlacingCueBall&&!fullTable&&!this.isIntroPlaying()&&!this.restMesh.visible&&this.cameraSettings.hands;
+    if(visiting&&!this.visitor)this.visitor=new Striker(this.scene);
+    this.visitor?.frame(visiting,this.camera,this.cueStick,isSimulating,this.hands.support,aimAngle,dt);
+    this.hands.update(this.cueStick,!this.restMesh.visible&&this.cameraSettings.hands && this.cameraMode==='aim' &&
       !isOpponentTurn && !isPlacingCueBall && !fullTable && !this.isIntroPlaying(),
       isSimulating,dt,isSelectingTip);
     if(this.hands.chalking)this.aimGroup.visible=false;
@@ -1298,7 +1330,11 @@ export class SnookerSceneManager {
     }
     this.renderer.setPixelRatio(ratio);
     this.composer.setPixelRatio(ratio);
-    this.bloomPass.enabled = level >= 2;
+    this.bloomPass.enabled = level >= 3;
+    for(const lamp of this.scene.children){
+      if(lamp instanceof THREE.SpotLight&&lamp.name==='tableLight')
+        lamp.castShadow=lamp.position.x===0||level===3;
+    }
     this.renderer.shadowMap.enabled = level > 0;
     this.renderer.shadowMap.needsUpdate = true;
   }
@@ -1315,6 +1351,7 @@ export class SnookerSceneManager {
 
   hideEquipment(){
     this.reviewing=true;
+    this.visitor?.hide();
     this.hands.hide();
     this.cueStick.visible=this.restMesh.visible=this.aimGroup.visible=this.placementGroup.visible=false;
     if(this.lightCanopy)this.lightCanopy.visible=false;
@@ -1332,6 +1369,7 @@ export class SnookerSceneManager {
       this.shadowPose = pose;
       this.renderer.shadowMap.needsUpdate = true;
     }
+    this.resin.update();
     this.composer.render();
   }
 }

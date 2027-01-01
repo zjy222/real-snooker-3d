@@ -1,3 +1,6 @@
+import {GLTFLoader} from 'three/examples/jsm/loaders/GLTFLoader.js';
+import {diffuser,tubes} from './resin';
+import {mergeGeometries} from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { stamp } from '../identity';
 import { runnerGeometry, leatherSeam, THROAT } from './pocketRunner';
 import * as THREE from 'three';
@@ -35,9 +38,9 @@ export function createSnookerEnvironment(renderer: THREE.WebGLRenderer): THREE.T
   const slatColor = new THREE.Color().setRGB(5.4, 5.32, 5.12);
   const slatMat = new THREE.MeshBasicMaterial({ color: slatColor, side: THREE.DoubleSide });
   for (const side of [-1, 1]) {
-    for (const offset of [-0.126, 0.126]) {
-      const slat = new THREE.Mesh(new THREE.PlaneGeometry(3.35, 0.155), slatMat);
-      slat.position.set(0, 1.9, side * 0.56 + offset);
+    for (const offset of [-0.10, 0.10]) {
+      const slat = new THREE.Mesh(new THREE.PlaneGeometry(3, 0.145), slatMat);
+      slat.position.set(0, diffuser, side * 0.33 + offset);
       slat.rotation.x = Math.PI / 2;
       envScene.add(slat);
     }
@@ -336,10 +339,10 @@ function createMahoganyMaps(): { map: THREE.CanvasTexture; bumpMap: THREE.Canvas
   const bCtx = bCanvas.getContext('2d')!;
 
   const grad = ctx.createLinearGradient(0, 0, 0, h);
-  grad.addColorStop(0, '#1e0803');
-  grad.addColorStop(0.32, '#361107');
-  grad.addColorStop(0.66, '#250b04');
-  grad.addColorStop(1, '#140502');
+  grad.addColorStop(0, isEight?'#0c1720':'#371508');
+  grad.addColorStop(0.32, isEight?'#1f313b':'#542314');
+  grad.addColorStop(0.66, isEight?'#14232f':'#3e1608');
+  grad.addColorStop(1, isEight?'#10171c':'#210e08');
   ctx.fillStyle = grad;
   ctx.fillRect(0, 0, w, h);
 
@@ -348,11 +351,11 @@ function createMahoganyMaps(): { map: THREE.CanvasTexture; bumpMap: THREE.Canvas
 
   // Quarter-sawn dark cathedral ribbon mahogany grain & pore fissures
   for (let y = 0; y < h; y += 2) {
-    const ribbon = Math.sin(y * 0.085) * 0.5 + 0.5;
+    const ribbon = (Math.sin(y * .038+1.4*Math.cos(y*.14)) + Math.sin(y * .16)*.6)*.29+.5;
     ctx.strokeStyle =
       y % 4 === 0
-        ? `rgba(10, 2, 0, ${0.28 + ribbon * 0.24})`
-        : `rgba(110, 42, 16, ${0.10 + ribbon * 0.14})`;
+        ? `rgba(10, 2, 0, ${0.19 + ribbon * 0.24})`
+        : `rgba(110, 42, 16, ${0.065 + ribbon * 0.105})`;
     ctx.lineWidth = 1.5;
     ctx.beginPath();
 
@@ -622,8 +625,8 @@ export function createBallContactShadowTexture(): THREE.CanvasTexture {
   const g = ctx.createRadialGradient(size / 2, size / 2, 2, size / 2, size / 2, size / 2);
   g.addColorStop(0, 'rgba(0, 4, 2, 0.96)');
   g.addColorStop(0.19, 'rgba(0, 4, 2, 0.91)');
-  g.addColorStop(0.42, 'rgba(0, 5, 4, 0.52)');
-  g.addColorStop(0.72, 'rgba(0, 7, 5, 0.16)');
+  g.addColorStop(0.42, 'rgba(0, 5, 4, 0.63)');
+  g.addColorStop(0.72, 'rgba(0, 7, 5, 0.19)');
   g.addColorStop(1, 'rgba(0, 0, 0, 0)');
   ctx.fillStyle = g;
   ctx.fillRect(0, 0, size, size);
@@ -852,13 +855,14 @@ export function buildSnookerTableGroup(): THREE.Group {
   const { map: baizeMap, normalMap: baizeNormal, roughnessMap: baizeRough } = createBaizeMaps();
   const baizeMat = new THREE.MeshPhysicalMaterial({
     map: baizeMap,
+    color: isEight ? 0xe1f1ff : 0xb7fbe4,
     normalMap: baizeNormal,
-    normalScale: new THREE.Vector2(0.34, 0.28),
+    normalScale: new THREE.Vector2(0.23, 0.19),
     roughnessMap: baizeRough,
     roughness: 0.93,
     metalness: 0.0,
     envMapIntensity: 0.12,
-    sheen: 0.12,
+    sheen: 0.07,
     sheenRoughness: 0.85,
     sheenColor: new THREE.Color(isEight ? 0x337aa2 : 0x277442),
   });
@@ -882,9 +886,9 @@ export function buildSnookerTableGroup(): THREE.Group {
   const mahoganyMat = new THREE.MeshPhysicalMaterial({
     map: woodMap,
     emissiveMap: woodMap,
-    emissive: 0x64594c,
+    emissive: isEight ? 0x6f8c98 : 0xa68065,
     bumpMap: woodBump,
-    bumpScale: 0.0022,
+    bumpScale: 0.00065,
     roughness: 0.29,
     metalness: 0.02,
     clearcoat: 0.92,
@@ -903,7 +907,7 @@ export function buildSnookerTableGroup(): THREE.Group {
 
   const brassMat = new THREE.MeshPhysicalMaterial({
     map: createBrushedBrassTexture(),
-    color: 0xd8b152,
+    color: isEight ? 0xabbad0 : 0xd9b272,
     roughness: 0.26,
     metalness: 0.82,
     clearcoat: 0.35,
@@ -912,11 +916,11 @@ export function buildSnookerTableGroup(): THREE.Group {
   });
 
   const leatherMat = new THREE.MeshPhysicalMaterial({
-    color: 0x512b1a,
+    color: isEight ? 0x30211b : 0x945630,
     map: nap,
     bumpMap: nap,
-    bumpScale: 0.00028,
-    emissive: 0x100804,
+    bumpScale: 0.00039,
+    emissive: 0x22130d,
     roughness: 0.54,
     metalness: 0.0,
     clearcoat: 0.1,
@@ -1138,6 +1142,13 @@ export function buildSnookerTableGroup(): THREE.Group {
     const topSeam = new THREE.Mesh(leatherSeam(p.dropRadius + 0.0055, facing), thread);
     topSeam.position.copy(physXYToThree(cx, cy, woodH + 0.005));
     hoodGroup.add(seam, topSeam);
+    // Rolled piping follows the same open arc as the stitches, including
+    // middle-pocket shoulders. Never bridge the mouth with a closed torus.
+    const welt=new THREE.Mesh(new THREE.TorusGeometry(p.dropRadius+.0081,.00145,8,72,Math.PI*.96),leatherMat);
+    welt.rotation.x=-Math.PI/2;
+    welt.rotation.z=facing-Math.PI*.48;
+    welt.position.copy(physXYToThree(cx,cy,woodH+.0041));
+    hoodGroup.add(welt);
 
     if (isMiddle) {
       const sy = cy > 0 ? 1 : -1;
@@ -1289,6 +1300,8 @@ export function buildSnookerTableGroup(): THREE.Group {
     add(0.097, 0.2, -0.226, mahoganyMat);
     add(0.102, 0.024, -0.247, darkWoodMat);
     add(0.1, 0.002, -0.209, catchRailMat);
+    add(.099,.002,-.201,brassMat);
+    add(.100,.0045,-.065,catchRailMat);
   };
   for (const sign of [-1, 1]) {
     for (const x of [-1, 1]) apronRail(x * (HL / 2 + 0.012), sign * (HW + 0.047), HL / 2 - 0.07, false);
@@ -1299,6 +1312,8 @@ export function buildSnookerTableGroup(): THREE.Group {
   const floorY = isEight ? -0.786 : -0.87;
   const legXs = [-HL + 0.12, -HL * 0.34, HL * 0.34, HL - 0.12];
   const legYs = [-HW - 0.01, HW + 0.01];
+  const fallbackLegs=new THREE.Group();
+  group.add(fallbackLegs);
   const turnedLegGeo = buildTurnedLegGeometry();
   const footCupGeo = new THREE.CylinderGeometry(0.068, 0.074, 0.075, 24);
   const legCollarGeo = new THREE.TorusGeometry(0.082, 0.011, 10, 24);
@@ -1309,17 +1324,47 @@ export function buildSnookerTableGroup(): THREE.Group {
       leg.position.copy(physXYToThree(lx, ly, (floorY - 0.19) / 2));
       leg.scale.y = (-0.19 - floorY) / 0.68;
       leg.castShadow = true;
-      group.add(leg);
+      fallbackLegs.add(leg);
 
       const collar = new THREE.Mesh(legCollarGeo, darkWoodMat);
       collar.rotation.x = Math.PI / 2;
       collar.position.copy(physXYToThree(lx, ly, -0.34));
-      group.add(collar);
+      fallbackLegs.add(collar);
 
       const foot = new THREE.Mesh(footCupGeo, brassMat);
       foot.position.copy(physXYToThree(lx, ly, floorY + 0.038));
-      group.add(foot);
+      fallbackLegs.add(foot);
     }
+  }
+
+  if (typeof document!=='undefined') {
+    const legFile=isEight?new URL('./models/caromLeg.glb',import.meta.url):new URL('./models/theatreLeg.glb',import.meta.url);
+    void new GLTFLoader().loadAsync(legFile.href).then(({scene})=>{
+      const parts=new Map<THREE.Material,THREE.BufferGeometry[]>();
+      for(const o of scene.children)if(o instanceof THREE.Mesh){
+        const m=o.name==='Pillar'?mahoganyMat:o.name==='Adjuster'?darkWoodMat:brassMat;
+        if(!parts.has(m))parts.set(m,[]);
+        o.material.dispose();
+        const pos=o.geometry.attributes.position;
+        const uv=new Float32Array(pos.count*2);
+        for(let i=0;i<pos.count;i++){
+          uv[i*2]=.5+Math.atan2(pos.getX(i),pos.getZ(i))/(2*Math.PI);
+          uv[i*2+1]=pos.getY(i)*1.43;
+        }
+        o.geometry.setAttribute('uv',new THREE.BufferAttribute(uv,2));
+        parts.get(m)!.push(o.geometry);
+      }
+      for(const [material,objects] of parts){
+        const instances=new THREE.InstancedMesh(mergeGeometries(objects),material,8);
+        let i=0;
+        for(const x of legXs)for(const y of legYs)
+          instances.setMatrixAt(i++,new THREE.Matrix4().makeTranslation(x,floorY,-y));
+        instances.receiveShadow=true;
+        group.add(instances);
+        for(const g of objects)g.dispose();
+      }
+      fallbackLegs.visible=false;
+    }).catch(()=>{fallbackLegs.visible=true});
   }
 
   // 6. Tournament Arena Floor, jade Carpet Trim, Perimeter Barrier & 3-Bay Light Canopy
@@ -1404,7 +1449,7 @@ export function buildSnookerTableGroup(): THREE.Group {
   const diffuserMat = new THREE.MeshBasicMaterial({
     color: new THREE.Color().setRGB(1.45, 1.38, 1.24),
   });
-  for (const offset of [-0.43, -0.23, 0.23, 0.43]) {
+  for (const offset of tubes) {
     const cell = new THREE.Mesh(new THREE.PlaneGeometry(3, 0.145), diffuserMat);
     cell.rotation.x = Math.PI / 2;
     cell.position.set(0, -0.047, offset);
@@ -1420,6 +1465,27 @@ export function buildSnookerTableGroup(): THREE.Group {
   }
   group.add(canopyGroup);
 
+  // Only batch rigid parts with identical render state. Keep all the named
+  // pocket parts independent for pocket animation and all curved jaw normals.
+  const groups=new Map<string,THREE.Mesh[]>();
+  for(const o of group.children){
+    if(!(o instanceof THREE.Mesh)||o.name||Array.isArray(o.material))continue;
+    const key=[o.material.uuid,o.castShadow,o.receiveShadow,!!o.geometry.index,
+      Object.keys(o.geometry.attributes).sort().join('/')].join(':');
+    if(!groups.has(key))groups.set(key,[]);
+    groups.get(key)!.push(o);
+  }
+  for(const items of groups.values()){
+    if(items.length<2)continue;
+    const parts=items.map(o=>{o.updateMatrix();return o.geometry.clone().applyMatrix4(o.matrix)});
+    const merged=mergeGeometries(parts);
+    for(const geo of parts)geo.dispose();
+    if(!merged)continue;
+    const first=items[0];
+    const rigid=new THREE.Mesh(merged,first.material);
+    rigid.castShadow=first.castShadow;rigid.receiveShadow=first.receiveShadow;
+    group.remove(...items);group.add(rigid);
+  }
   void BALL_RADIUS;
 
   return group;

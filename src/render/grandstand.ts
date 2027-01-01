@@ -39,18 +39,20 @@ export function grandstand(parent: T.Group, celebration = false) {
     part(row, spectatorPart(1), j === 2 ? 0x847667 : almostBlack, x, h, 0.057);
     ell(0, h - 0.26, 0.132, 0.045, 0.119, 0.014, j === 1 ? 0xa09477 : almostBlack);
     if (j === 1) ell(0, h - 0.039, -0.041, 0.104, 0.143, 0.079, almostBlack);
+    if (j === 0) ell(0, h + 0.073, 0.063, 0.102, 0.072, 0.097, 0x38291e);
+    if (j === 3) ell(0, h - 0.016, -0.019, 0.111, 0.171, 0.088, 0x2b1f1e);
     for (const side of [-1, 1]) {
       ell(0.031 * side, h + 0.015, 0.133, 0.014, 0.004, 0.005, almostBlack);
       const arm = part(row, new T.CylinderGeometry(0.046, 0.068, 1, 9), c);
       span(arm, v(x + side * 0.171, h - 0.211, 0.02), v(x + side * 0.161, 0.2, 0.123));
       const sleeve = part(row, new T.CylinderGeometry(0.031, 0.046, 1, 9), c);
-      span(sleeve, v(x + side * 0.161, 0.2, 0.123), v(x + side * 0.055, 0.34, 0.221));
-      ell(0.049 * side, 0.38, 0.227, 0.021, 0.062, 0.035, skin[j]);
+      span(sleeve, v(x + side * 0.161, 0.2, 0.123), v(x + side * 0.055, 0.234, 0.221));
+      ell(0.049 * side, 0.255, 0.227, 0.022, 0.044, 0.035, skin[j]);
     }
   }
   geo.dispose();
   const source = batch(row);
-  const mat = new T.MeshLambertMaterial({ vertexColors: true, color: celebration ? 0xb4b4bc : 0xaaa7ad });
+  const mat = new T.MeshLambertMaterial({ vertexColors: true, color: celebration ? 0xb4b4bc : 0xc8cbd2 });
   const time = { value: 0 },
     clap = { value: 0 },
     rise = { value: 0 };
@@ -58,7 +60,7 @@ export function grandstand(parent: T.Group, celebration = false) {
     Object.assign(s.uniforms, { spectatorTime: time, clap, rise });
     s.fragmentShader = s.fragmentShader.replace(
       '#include <emissivemap_fragment>',
-      '#include <emissivemap_fragment>\n totalEmissiveRadiance+=diffuseColor.rgb*(.21+.09*normal.y);',
+      '#include <emissivemap_fragment>\n totalEmissiveRadiance+=diffuseColor.rgb*(.27+.15*normal.y);',
     );
     s.vertexShader =
       'uniform float spectatorTime,clap,rise;\n' +
@@ -69,6 +71,11 @@ export function grandstand(parent: T.Group, celebration = false) {
       float center = (floor(position.x/.46)+.5)*.46;
       float phase = center*10.0 + dot(instanceMatrix[3].xyz,vec3(7.13,9.41,4.23));
       float t=spectatorTime;
+      float response=smoothstep(.0,.38,clap-.16*(.5+.5*sin(phase*19.)));
+      float applauding=clap*response;
+      float spectator=.5+.5*cos(phase*123.);
+      vColor.rgb*=mix(vec3(.82,.77,1.08),vec3(1.25,.94,.79),spectator);
+      vColor.rgb*=mix(.49,1.24,fract(sin(phase*72.)*238.));
       float head=smoothstep(.52,.62,position.y);
       float direction=sin(phase*89.)*.34+.054*sin(phase+t*.77);
       mat2 yaw=mat2(cos(direction),sin(direction),-sin(direction),cos(direction));
@@ -76,10 +83,10 @@ export function grandstand(parent: T.Group, celebration = false) {
       transformed.xz+=head*(yaw*local-local);
       transformed.y+=position.y*.054*sin(phase*17.);
       transformed.x+=head*.016*sin(phase+t*.77);
-      transformed.y+=head*.009*sin(2.9*phase+t*1.25)+rise*(.19+.06*sin(phase));
+      transformed.y+=head*.009*sin(2.9*phase+t*1.25)+rise*response*(.23+.06*sin(phase));
       float hand=smoothstep(.14,.206,position.z)*smoothstep(.21,.265,position.y);
-      transformed.x-=hand*sign(position.x-center)*clap*(.009+.013*sin(t*(16.+sin(phase))+phase));
-      transformed.y+=clap*hand*(.083+.018*cos(t*5.+phase));
+      transformed.x-=hand*sign(position.x-center)*applauding*(.018+.014*sin(t*(16.+sin(phase))+phase));
+      transformed.y+=applauding*hand*(.158+.018*cos(t*5.+phase));
     `,
       );
   };

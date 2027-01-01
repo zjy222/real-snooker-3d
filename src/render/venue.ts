@@ -1,7 +1,8 @@
+import { designs, dressing, venueOf } from './arenaDesign';
 import * as T from 'three';
 import { grandstand, broadcastCamera } from './grandstand';
 import type { Backdrop } from './cameraSettings';
-export const venues = ['锦标赛', '小剧院', '胡桃木会所', '训练馆'];
+export const venues = ['锦标赛', '小剧院', '胡桃木会所', '训练馆', '邀请赛', '限时赛'];
 // A soft, low-contrast audience with separate rows and edge lighting.
 // Render once to keep the crowd out of the per-frame lighting pass.
 function stand(theatre: boolean, soft: boolean) {
@@ -112,21 +113,29 @@ function stand(theatre: boolean, soft: boolean) {
 
 export class Venue {
   private animate?: ReturnType<typeof grandstand>;
-  private applauseEnd=0;
-  private applauseStart=0;
-  private standing=false;
-  get staffed(){ return this.detail==='full' && this.index<2; }
-  react(big:boolean){
-    this.applauseStart=performance.now()/1000;
-    this.applauseEnd=this.applauseStart+(big?5:2.6);
-    this.standing=big;
+  private applauseEnd = 0;
+  private applauseStart = 0;
+  private standing = false;
+  get staffed() {
+    return this.detail === 'full' && this.index !== 3;
   }
-  tick(now:number){
-    const intensity=Math.min(1,Math.max(0,(this.applauseEnd-now)*1.6),Math.max(0,(now-this.applauseStart)*3));
-    this.animate?.(now,intensity,this.standing?intensity:0);
+  react(big: boolean) {
+    this.applauseStart = performance.now() / 1000;
+    this.applauseEnd = this.applauseStart + (big ? 5 : 2.6);
+    this.standing = big;
   }
+  tick(now: number) {
+    const intensity = Math.min(
+      1,
+      Math.max(0, (this.applauseEnd - now) * 1.6),
+      Math.max(0, (now - this.applauseStart) * 3),
+    );
+    this.animate?.(now, intensity, this.standing ? intensity : 0);
+  }
+  private lastDetail?: Backdrop;
   private detail: Backdrop = 'full';
   private index = 0;
+  private banner?: T.CanvasTexture;
   private backdrop?: T.CanvasTexture;
   private audience?: T.CanvasTexture;
   private group = new T.Group();
@@ -143,16 +152,28 @@ export class Venue {
     this.detail = detail;
     this.set(0);
   }
+  countdown(left: number, due: number, playing: boolean) {
+    if (this.index !== 5) return;
+    const sec = Math.max(0, Math.ceil(left / 1000));
+    const shot = Math.max(0, Math.ceil(due / 1000));
+    this.score(
+      Math.floor(sec / 60) +
+        ':' +
+        String(sec % 60).padStart(2, '0') +
+        '     /     ' +
+        (playing ? 'IN PLAY' : shot + ' s'),
+    );
+  }
   score(value: string) {
     if (value === this.last) return;
     this.last = value;
     const ctx = this.board.image.getContext('2d')!;
-    ctx.fillStyle = '#10282a';
+    ctx.fillStyle = designs[this.index][1];
     ctx.fillRect(0, 0, 1024, 192);
     ctx.textAlign = 'center';
     ctx.fillStyle = '#dab578';
     ctx.font = 'bold 36px Georgia';
-    ctx.fillText('F A N G C U N    /    B I L L I A R D S', 512, 60);
+    ctx.fillText('F A N G C U N     /     ' + designs[this.index][0], 512, 60);
     ctx.fillStyle = '#eaeadd';
     ctx.font = 'bold 66px Microsoft YaHei, Arial';
     ctx.fillText(value, 512, 149, 942);
@@ -164,7 +185,11 @@ export class Venue {
     this.set(this.index);
   }
   set(index: number) {
-    this.animate=undefined;
+    if (this.index === index && this.group.children.length && this.detail === this.lastDetail) return;
+    this.lastDetail = this.detail;
+    this.animate = undefined;
+    this.banner?.dispose();
+    index = venueOf(index);
     this.index = index;
     this.backdrop?.dispose();
     this.backdrop = undefined;
@@ -181,11 +206,17 @@ export class Venue {
     const club = index === 2,
       studio = index === 3,
       theatre = index === 1;
-    const bg = [0x091419, 0x180f18, 0x271710, 0x414c50][index];
+    const bg = designs[index][4];
     this.scene.background = new T.Color(bg);
     this.scene.fog = new T.Fog(bg, 5, 13);
     const gold = studio ? 0xb8d1d2 : club ? 0xe2a766 : 0xc7965d;
-    const shell = club ? 0x3d261a : theatre ? 0x321826 : studio ? 0x32454a : 0x10272b;
+    const shell = club
+      ? 0x3d261a
+      : theatre
+        ? 0x321826
+        : studio
+          ? 0x32454a
+          : new T.Color(designs[index][1]).getHex();
     if (this.detail === 'plain') {
       // Screen-aligned and independent of yaw. Keep reflections and table lighting intact.
       const canvas = document.createElement('canvas');
@@ -194,7 +225,7 @@ export class Venue {
       const ctx = canvas.getContext('2d')!;
       const wash = ctx.createLinearGradient(0, 0, 0, canvas.height);
       wash.addColorStop(0, '#080f15');
-      wash.addColorStop(0.42, ['#14262c', '#271a23', '#261f1b', '#213035'][index]);
+      wash.addColorStop(0.42, ['#14262c', '#271a23', '#261f1b', '#213035', '#12142a', '#211332'][index]);
       wash.addColorStop(1, '#070b10');
       ctx.fillStyle = wash;
       ctx.fillRect(0, 0, canvas.width, canvas.height);
@@ -205,16 +236,17 @@ export class Venue {
       return;
     }
     const soft = this.detail === 'soft';
+    this.banner = dressing(this.group, index, soft, index !== 3);
     if (this.staffed) {
-      this.animate=grandstand(this.group);
-      for(const sign of [-1,1]){
-        const camera=broadcastCamera();
-        camera.position.set(2.68*sign,-.87,1.76*sign);
-        camera.rotation.y=Math.atan2(-camera.position.x,-camera.position.z);
+      this.animate = grandstand(this.group);
+      for (const sign of [-1, 1]) {
+        const camera = broadcastCamera();
+        camera.position.set(3.03 * sign, -0.87, -1.92 * sign);
+        camera.rotation.y = Math.atan2(-camera.position.x, -camera.position.z);
         this.group.add(camera);
       }
     }
-    this.audience = index < 2 ? stand(theatre, soft) : undefined;
+    this.audience = index !== 3 ? stand(theatre, soft) : undefined;
     const geometry = new T.BoxGeometry(1, 1, 1);
     const boxes: number[][] = [];
     for (let side = 0; side < 4; side++) {
@@ -240,7 +272,7 @@ export class Venue {
         );
         board.position.set(flip ? 0 : sign * (depth - 0.18), 1.37, flip ? sign * (depth - 0.18) : 0);
         board.rotation.y = flip ? (sign > 0 ? Math.PI : 0) : (-sign * Math.PI) / 2;
-        if (this.audience) board.position.y = 1.61;
+        if (this.audience) board.position.y = 1.67;
         this.group.add(board);
       }
       if (!this.audience) continue;
@@ -261,6 +293,8 @@ export class Venue {
       });
       this.group.add(mesh);
     }
-    this.score(this.last || '方 寸 台 球');
+    const current = this.last;
+    this.last = '';
+    this.score(current || '方 寸 台 球');
   }
 }

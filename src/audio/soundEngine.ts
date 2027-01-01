@@ -1,3 +1,4 @@
+import {foley,type Touch} from './foley';
 import { Audience, type Moment } from './audience';
 import { Referee } from './referee';
 import { BALL_RADIUS } from '../core/constants';
@@ -1186,6 +1187,13 @@ export class SnookerSoundEngine {
       preview,
       voice,
     );
+  }
+
+  playTouch(event:Touch,pos?:Vec3,room=0){
+    if(!this.ctx||!this.masterGain||this.muted||!this.ambienceEnabled)return;
+    const here=pos?this.computePan(pos):event==='rub'?.08:-.16;
+    const volume=pos?.57/(1+.17*Math.hypot(pos.x-this.camPosX,-pos.y-this.camPosZ)):1;
+    foley(this.ctx,this.masterGain,event,here,volume*[1,.87,.78,.68,1.04,.94][room]);
   }
 
   playApplause(moment: Moment, preview = false): void {

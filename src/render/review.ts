@@ -130,7 +130,7 @@ export class Review {
      <button class="btn" id="pauseReplay">暂停</button>
      <select class="select" id="speed" aria-label="回放速度"><option value=".25">¼ 倍</option><option value=".5" selected>½ 倍</option><option value="1">原速</option></select>
      <input id="seek" type="range" step=".001" min="0" aria-label="进度"/>
-     <span id="replayTime"></span><button class="btn" id="hit">首碰</button><button class="btn" id="runnerReplay">落袋</button>${train ? '<button class="btn" id="practiceReplay" title="新标签页还原出杆前的球型">练这一杆 ↗</button>' : ''}<button class="btn" id="bookmark">收藏</button><button class="btn" id="saved">看收藏</button>`
+     <span id="replayTime"></span><button class="btn" id="hit">首碰</button><button class="btn" id="lineReplay">杆后机位</button><button class="btn" id="runnerReplay">落袋</button>${train ? '<button class="btn" id="practiceReplay" title="新标签页还原出杆前的球型">练这一杆 ↗</button>' : ''}<button class="btn" id="bookmark">收藏</button><button class="btn" id="saved">看收藏</button>`
         : `<span id="walkHint">${freeHint}</span>`
     }
      <button class="btn" id="birds">俯视</button><button class="btn" id="railCam">自由走台</button>
@@ -240,6 +240,10 @@ export class Review {
     };
     seek.oninput = () => freeze(+seek.value);
     if (train) el('practiceReplay').onclick = () => train(this.result!);
+    el('lineReplay').onclick=()=>{
+      this.releaseFocus();
+      this.mode=5;
+    };
     el('hit').onclick = () => freeze(this.result!.events.find((e) => e.type === 'ball_ball')?.time ?? 0);
     const key = 'fc.favorite.' + TABLE.halfLength;
     el('bookmark').onclick = () => {
@@ -389,6 +393,12 @@ export class Review {
       const span = Math.max(TABLE.halfWidth + 0.36, (TABLE.halfLength + 0.3) / cam.aspect);
       cam.position.set(x, span / (zoom * Math.tan(cam.fov * Math.PI / 360)), -y + 0.0001);
       cam.lookAt(x, 0, -y);
+    } else if(this.mode===5 && r) {
+      // Locked line of play. No automatic pan during a thin cut or a long pot.
+      const b=r.initialBalls.find(ball=>ball.id==='cue')!;
+      const a=r.shot.aimAngle,dx=Math.cos(a),dz=-Math.sin(a);
+      cam.position.set(b.pos.x-.88*dx+.12*dz,.275,-b.pos.y-.88*dz-.12*dx);
+      cam.lookAt(b.pos.x+.45*dx,.029,-b.pos.y+.45*dz);
     } else if (this.mode === 4) {
       const { x, y } = TABLE.pockets[this.pocket].dropCenter;
       const d = 0.22 / Math.tan(cam.fov * Math.PI / 360);

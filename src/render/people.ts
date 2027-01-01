@@ -102,8 +102,39 @@ export class Figure {
   private phase = 0;
   private weight = 0;
   arms = [(p: T.Vector3) => this.targets[0].copy(p), (p: T.Vector3) => this.targets[1].copy(p)];
-  constructor(private champion = false) {
+  private face?: T.SkinnedMesh;
+  private eyes?: T.SkinnedMesh;
+  private clothes = new T.Group();
+  private shoes: T.Group[] = [];
+  private expression = 0;
+  expressionAt(value: number) {
+    this.expression = T.MathUtils.clamp(value, 0, 1);
+  }
+  constructor(
+    private champion = false,
+    private player = false,
+  ) {
     this.group.add(this.body, this.stage);
+    this.body.add(this.clothes);
+    // The bow and lapel pin follow the chest, including when leaning over a ball.
+    const bow = this.champion ? 0x66162a : 0x111828;
+    for (const side of [-1, 1]) {
+      oval(this.clothes, bow, 0.023 * side, 0.556, 0.107, 0.028, 0.017, 0.012).rotation.z = 0.12 * side;
+    }
+    oval(this.clothes, bow, 0, 0.556, 0.118, 0.011, 0.012, 0.009);
+    block(this.clothes, 0xcc9a53, 0.109, 0.434, 0.107, 0.056, 0.022, 0.004).rotation.z = 0.035;
+    block(this.clothes, 0x18202b, 0.109, 0.434, 0.11, 0.05, 0.016, 0.003);
+    this.clothes.visible = false;
+    for (const side of [-1, 1]) {
+      const shoe = new T.Group();
+      oval(shoe, 0x09090d, 0, 0.045, 0.042, 0.051, 0.043, 0.118);
+      oval(shoe, 0x1c1715, 0, 0.013, 0.041, 0.052, 0.012, 0.12);
+      oval(shoe, 0x131113, 0, 0.078, -0.01, 0.046, 0.052, 0.06);
+      batch(shoe);
+      this.shoes.push(shoe);
+      shoe.rotation.y = side * 0.19;
+      this.stage.add(shoe);
+    }
     this.body.position.y = 0.91;
     this.walk(0, 0);
     this.ready = this.load();
@@ -138,6 +169,19 @@ export class Figure {
         this.bind.set(o.name, o.position.clone());
       }
       if (o instanceof T.SkinnedMesh) {
+        if (this.player) {
+          // Alternate fictional face, differentiated profile, jaw and hairline.
+          const pos = o.geometry.attributes.position;
+          for (let i = 0; i < pos.count; i++) {
+            const y = pos.getY(i),
+              x = pos.getX(i),
+              z = pos.getZ(i);
+            if (y < 1.545) continue;
+            const jaw = 1 - T.MathUtils.smoothstep(y, 1.57, 1.66);
+            pos.setXYZ(i, x * (1.05 + 0.076 * jaw), y + 0.006 * jaw, z - 0.005 * jaw);
+          }
+          o.geometry.computeVertexNormals();
+        }
         const map = byName.get(o.name);
         if (this.champion && o.name === 'skin') {
           const geo = o.geometry as T.BufferGeometry;
@@ -148,16 +192,38 @@ export class Figure {
             if (Math.abs(pos.getX(index.getX(i))) < 0.4)
               keep.push(index.getX(i), index.getX(i + 1), index.getX(i + 2));
           geo.setIndex(keep);
+        }
+        if (o.name === 'skin') {
+          this.face = o;
+          const geo = o.geometry as T.BufferGeometry;
+          const pos = geo.attributes.position;
+          const expression = pos.clone(),
+            lids = pos.clone();
           // Lift the corners of the mouth and the cheeks, retaining the lip seam.
           for (let i = 0; i < pos.count; i++) {
             const x = pos.getX(i),
               y = pos.getY(i),
               z = pos.getZ(i);
+            if (z > 0.116 && y > 1.636 && y < 1.68) {
+              const aperture = Math.exp(
+                -(((Math.abs(x) - 0.031) / 0.019) ** 4 + ((y - 1.66) / 0.016) ** 4),
+              );
+              lids.setY(i, y + (1.657 - y) * 0.96 * aperture);
+            }
             if (z < 0.101 || y > 1.646 || y < 1.55) continue;
             const smile = Math.exp(-(((Math.abs(x) - 0.025) / 0.015) ** 2 + ((y - 1.593) / 0.017) ** 2));
-            pos.setXYZ(i, x + Math.sign(x) * 0.005 * smile, y + 0.009 * smile, z - 0.001 * smile);
+            expression.setXYZ(i, x + Math.sign(x) * 0.006 * smile, y + 0.012 * smile, z + 0.002 * smile);
           }
-          geo.computeVertexNormals();
+          geo.morphAttributes.position = [expression, lids];
+          o.updateMorphTargets();
+        }
+        if (o.name === 'eyes') {
+          this.eyes = o;
+          const g = o.geometry as T.BufferGeometry;
+          const lids = g.attributes.position.clone();
+          for (let i = 0; i < lids.count; i++) lids.setY(i, 1.657);
+          g.morphAttributes.position = [lids];
+          o.updateMorphTargets();
         }
         const hair = o.name === 'hair' || o.name === 'brows';
         o.frustumCulled = false;
@@ -165,12 +231,42 @@ export class Figure {
         const mat = new T.MeshStandardMaterial({
           map,
           roughness: hair ? 0.75 : o.name === 'eyes' ? 0.23 : 0.64,
-          color: o.name === 'formal' ? (this.champion ? 0xb9dfdf : 0xc1c8db) : 0xffffff,
+          color: o.name === 'formal' ? (this.champion ? 0xacc6db : 0xe4e6ff) : 0xffffff,
           alphaTest: hair ? 0.35 : 0,
           side: hair ? T.DoubleSide : T.FrontSide,
-          envMapIntensity: 0.43,
+          envMapIntensity: o.name === 'eyes' ? 1.35 : 0.49,
+          emissive: o.name === 'skin' ? 0x28160f : o.name === 'formal' ? 0x080914 : 0x111111,
+          emissiveMap: map,
         });
-        if (!this.champion && o.name === 'skin') {
+        if (this.player && o.name === 'skin') mat.color.set(0xd7ad91);
+        if (this.player && o.name === 'hair') {
+          mat.color.set(0xb89f89);
+          mat.emissive.set(0x392d27);
+        }
+        if (o.name === 'formal') {
+          mat.customProgramCacheKey = () => (this.champion || this.player ? 'waistcoat' : 'evening');
+          mat.onBeforeCompile = (s) => {
+            s.vertexShader =
+              'varying vec3 suitPoint;\n' +
+              s.vertexShader.replace(
+                '#include <begin_vertex>',
+                '#include <begin_vertex>\n suitPoint=position;',
+              );
+            s.fragmentShader =
+              'varying vec3 suitPoint;\n' +
+              s.fragmentShader.replace(
+                '#include <map_fragment>',
+                `#include <map_fragment>
+              float arm=smoothstep(.173,.22,abs(suitPoint.x));
+              float shirt=arm*smoothstep(.99,1.05,suitPoint.y);
+              float fold=.9+.1*sin(suitPoint.y*205.+suitPoint.z*110.);
+              diffuseColor.rgb=mix(diffuseColor.rgb,vec3(.76,.75,.72)*fold,shirt*${this.champion || this.player ? '1.0' : '0.0'});
+              if(abs(suitPoint.x)<.025 && suitPoint.y>1.26 && suitPoint.y<1.445)diffuseColor.rgb*=vec3(.23,.20,.25);
+            `,
+              );
+          };
+        }
+        if (!this.champion && !this.player && o.name === 'skin') {
           // White cotton gloves only on the wrist islands of the skin mesh.
           mat.onBeforeCompile = (s) => {
             s.vertexShader =
@@ -190,6 +286,7 @@ export class Figure {
         o.material = mat;
       }
     });
+    this.clothes.visible = true;
     this.stage.add(model.scene);
     this.pose();
   }
@@ -204,6 +301,14 @@ export class Figure {
   }
   pose() {
     if (!this.bones.size) return;
+    const seconds = performance.now() * 0.001;
+    const t = (seconds + (this.champion ? 1.24 : this.player ? 2.52 : 0)) % 5.28;
+    const blink = Math.exp(-(((t - 1.6) / 0.061) ** 2)) + Math.exp(-(((t - 4.96) / 0.069) ** 2));
+    if (this.face?.morphTargetInfluences) {
+      this.face.morphTargetInfluences[0] = this.expression;
+      this.face.morphTargetInfluences[1] = blink;
+    }
+    if (this.eyes?.morphTargetInfluences) this.eyes.morphTargetInfluences[0] = blink;
     const base = (k: string) => this.bind.get(k)!.clone();
     const joint = (k: string) => this.bones.get(k)!;
     const torso = this.body.quaternion;
@@ -221,7 +326,14 @@ export class Figure {
     for (const [i, key] of ['Right', 'Left'].entries()) {
       const side = 2 * i - 1;
       const leg = joint(key + 'Leg');
-      leg.rotation.set(side * Math.sin(this.phase) * this.weight * 0.28, 0, side * -0.083);
+      leg.rotation.set(
+        side * (this.player ? 0.22 : Math.sin(this.phase) * this.weight * 0.28),
+        0,
+        side * -0.083,
+      );
+      if (this.player) leg.rotation.z = side * 0.062;
+      const ankle = base(key + 'Leg').add(v(0, -0.9, 0).applyQuaternion(leg.quaternion));
+      this.shoes[i].position.set(ankle.x, Math.max(0, ankle.y - 0.04), ankle.z);
       const arm = key + 'Arm',
         fore = key + 'ForeArm',
         hand = key + 'Hand';
@@ -237,7 +349,7 @@ export class Figure {
       bend.addScaledVector(dir, -bend.dot(dir)).normalize();
       const depth = Math.sqrt(Math.max(0.0003, 0.336 ** 2 - length ** 2 * 0.25));
       const elbow = a.clone().lerp(dest, 0.44).addScaledVector(bend, depth);
-      if (!this.champion && this.body.rotation.x > 0.05) {
+      if (!this.champion && !this.player && this.body.rotation.x > 0.05) {
         // A bent referee rests the free hand on the rail. Keep the elbow
         // above it even when the wrist is close to the shoulder in plan.
         elbow.y = Math.max(elbow.y, 0.16 - this.group.position.y);
@@ -268,7 +380,7 @@ export class Figure {
       const palm = joint(hand);
       palm.position.copy(wrist);
       const fingers = lower.clone();
-      if (!this.champion && this.body.rotation.x > 0.05) {
+      if (!this.champion && !this.player && this.body.rotation.x > 0.05) {
         fingers.y = Math.max(fingers.y, -0.32);
         fingers.z = Math.max(0.52, fingers.z);
       }
