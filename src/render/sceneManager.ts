@@ -27,6 +27,8 @@ import type {
 } from '../core/types';
 import { Solver } from '../simulation/solver';
 import { ClothPile } from './clothPile';
+import { FirstPerson } from './firstPerson';
+import { Referee, returnsFor } from './referee';
 import type { Pace } from '../physics/cloth';
 import {
   SnookerCameraDirector,
@@ -83,6 +85,27 @@ export class SnookerSceneManager {
   private composer: EffectComposer;
   private bloomPass: UnrealBloomPass;
   private cueStick: THREE.Group;
+  readonly hands: FirstPerson;
+  private official?: Referee;
+  private staff=false;
+  private reviewing=false;
+
+  showStaff(enabled:boolean) {
+    const staff=enabled && !isEight;
+    if(!staff && this.staff) this.official?.reset();
+    this.staff=staff;
+    if(this.staff && this.venue.staffed && !this.official) this.official=new Referee(this.scene);
+  }
+
+  prepareReturn(result:ShotSimulationResult, next?:readonly BallState[]) {
+    this.official?.reset(this.venue.staffed && this.staff && next ? returnsFor(result,next) : []);
+  }
+
+  returning(time:number,ready:boolean) {
+    if(!this.official?.active) return false;
+    if(!this.venue.staffed || !this.staff) {this.official.reset();return false}
+    return this.official.advance(time,ready,this.ballMeshes,this.ballShadows);
+  }
   private cueSightline!: CueSightline;
   private shaftOpacity = 1;
   private restMesh: THREE.Group;
@@ -129,8 +152,10 @@ export class SnookerSceneManager {
 
   configureCamera(settings: CameraSettings) {
     this.cameraSettings = settings;
+    if (settings.hands) this.hands.load();
     this.camDirector.configure(settings);
     this.venue.setDetail(settings.background);
+    this.showStaff(this.staff);
     this.surround.visible = settings.background !== 'plain';
     this.trim.visible = settings.background === 'full';
   }
@@ -154,6 +179,7 @@ export class SnookerSceneManager {
     const w = container.clientWidth || window.innerWidth;
     const h = container.clientHeight || window.innerHeight;
     this.camera = new THREE.PerspectiveCamera(40, w / h, 0.04, 30);
+    this.hands=new FirstPerson(this.scene,this.camera);
 
     this.renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
     this.renderer.setSize(w, h);
@@ -310,13 +336,13 @@ export class SnookerSceneManager {
   }
 
   private setupLighting(): void {
-    const hemi = new THREE.HemisphereLight(0xdce6f5, 0x947767, 0.21);
+    const hemi = new THREE.HemisphereLight(0xfff6ec, isEight ? 0x5883a9 : 0x588567, 0.38);
     this.scene.add(hemi);
 
     // Three warm overhead arena spotlights with soft shadows across the full 12ft table
     const lightXs = [-1.06, 0, 1.06];
     for (const lx of lightXs) {
-      const spot = new THREE.SpotLight(0xffe9c8, 5.4, 7.8, Math.PI * 0.36, 0.72, 1.65);
+      const spot = new THREE.SpotLight(0xfff5e6, 5.35, 7.8, Math.PI * 0.36, 0.66, 1.65);
       spot.position.set(lx, 1.70, 0);
       spot.target.position.set(lx, 0, 0);
       spot.castShadow = true;
@@ -746,6 +772,7 @@ export class SnookerSceneManager {
   }
 
   clearPocketAnimations(): void {
+    this.official?.reset();
     this.pile.reset(true);
     this.pocketAnimator.clear(this.ballMeshes, this.ballShadows);
   }
@@ -754,6 +781,7 @@ export class SnookerSceneManager {
   private readonly shadowMap = createBallContactShadowTexture();
 
   syncBallsInitial(balls: readonly BallState[]): void {
+    this.official?.reset();
     this.renderer.shadowMap.needsUpdate = true;
     this.clearPocketAnimations();
 
@@ -772,7 +800,7 @@ export class SnookerSceneManager {
     this.ballShadows.clear();
 
     const sphereGeo = new THREE.SphereGeometry(BALL_RADIUS, 48, 36);
-    const shadowGeo = new THREE.PlaneGeometry(BALL_RADIUS * 2.34, BALL_RADIUS * 2.34);
+    const shadowGeo = new THREE.PlaneGeometry(BALL_RADIUS * 2.94, BALL_RADIUS * 2.94);
     const shadowTex = this.shadowMap;
     const { cueMap, colorMaps, roughnessMap } = this.ballMaps;
 
@@ -782,12 +810,12 @@ export class SnookerSceneManager {
         map: b.color === 'cue' ? cueMap : isEight ? numberTexture(numberOf(b)) : colorMaps[b.color],
         roughnessMap: b.color === 'cue' && !isEight ? null : roughnessMap,
         ior: 1.54,
-        roughness: b.color === 'cue' && !isEight ? 0.18 : 0.22,
+        roughness: b.color === 'cue' && !isEight ? 0.14 : 0.17,
         metalness: 0.0,
-        clearcoat: 0.64,
-        clearcoatRoughness: 0.115,
+        clearcoat: 0.76,
+        clearcoatRoughness: 0.075,
         reflectivity: 0.58,
-        envMapIntensity: 1.26,
+        envMapIntensity: 1.1,
         sheen: 0.03,
       });
       const mesh = new THREE.Mesh(sphereGeo, mat);
@@ -962,6 +990,7 @@ export class SnookerSceneManager {
       z: cueBall.pos.z + cosE * aim.tipOffsetY + sinE * cDepth,
     };
     const pitch = shaftPitch(TABLE, contact, ux, uy, aim.elevation);
+    if (this.cameraSettings.hands) this.hands.place(balls,contact,aim.aimAngle,pitch);
     const dirThree = new THREE.Vector3(ux * Math.cos(pitch), -Math.sin(pitch), -uy * Math.cos(pitch));
     physToThree(contact, this.cueStick.position);
     this.cueStick.position.addScaledVector(dirThree, -(0.008 + aim.cuePullback));
@@ -1197,6 +1226,7 @@ export class SnookerSceneManager {
     isPlacingCueBall = false,
     fullTable = false,
   ): void {
+    this.reviewing=false;
     const cue = balls.find((b) => b.id === 'cue' && b.status === 'on_table');
     let inspectFocus: Vec3 | null = null;
     if (this.cameraMode === 'object_inspect' && cue) {
@@ -1228,9 +1258,14 @@ export class SnookerSceneManager {
       dt,
     );
 
+    this.hands.update(this.cueStick,this.cameraSettings.hands && this.cameraMode==='aim' &&
+      !isOpponentTurn && !isPlacingCueBall && !fullTable && !this.isIntroPlaying(),
+      isSimulating,dt,isSelectingTip);
+    if(this.hands.chalking)this.aimGroup.visible=false;
     if (this.cueStick.visible && cue) {
       const aiming = !isOpponentTurn && this.cameraMode === 'aim' && !fullTable;
       const blocked = aiming && this.cueSightline.blocked(this.camera, cue.pos, balls, aimAngle);
+      if(this.cameraSettings.hands)this.hands.occlusion(blocked);
       const target = blocked ? 0.1 : 1;
       const opacity = !aiming || Math.abs(this.shaftOpacity - target) < 0.005
         ? target
@@ -1279,11 +1314,15 @@ export class SnookerSceneManager {
   }
 
   hideEquipment(){
+    this.reviewing=true;
+    this.hands.hide();
     this.cueStick.visible=this.restMesh.visible=this.aimGroup.visible=this.placementGroup.visible=false;
     if(this.lightCanopy)this.lightCanopy.visible=false;
   }
 
   render(): void {
+    this.venue.tick(performance.now()/1000);
+    this.official?.frame(this.camera,this.staff && this.venue.staffed && !this.reviewing);
     this.pile.update(performance.now());
     // Lighting is fixed in world space. Camera-only changes reuse the shadow atlas.
     const pose = this.cueStick.visible

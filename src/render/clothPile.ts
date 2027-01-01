@@ -29,7 +29,12 @@ export class ClothPile {
           float comb = dot(eye, viewMatrix[0].xyz);
           float grazing = 1.0 - abs(dot(eye, viewMatrix[1].xyz));
           float tracks = texture2D(pile, vMapUv).r;
-          diffuseColor.rgb *= 1.0 + napStrength * (comb * grazing - tracks * (0.52 + 0.48 * comb));
+          // A second, small-scale fibre sample, mip-filtered away at low angles.
+          vec2 threadUv = vMapUv * vec2(2.23, 3.67);
+          float nearWeight = 1.0 - smoothstep(.32,1.65,length(vViewPosition));
+          float grain = texture2D( normalMap, fract(threadUv) ).r - .5;
+          diffuseColor.rgb *= 1.0 + napStrength * (comb * grazing - tracks * (0.52 + 0.48 * comb))
+            + grain * nearWeight * 0.24;
         `);
     };
   }

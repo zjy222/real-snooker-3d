@@ -1,0 +1,371 @@
+import * as T from 'three';
+import { Figure, line, v } from '../render/people';
+import { grandstand } from '../render/grandstand';
+import { Audience } from '../audio/audience';
+import './ceremony.css';
+
+const smooth = T.MathUtils.smoothstep;
+function trophy() {
+  const g = new T.Group();
+  const gold = new T.MeshStandardMaterial({
+    color: 0xffc667,
+    metalness: 0.84,
+    roughness: 0.2,
+    side: T.DoubleSide,
+  });
+  const enamel = new T.MeshStandardMaterial({ color: 0x102327, metalness: 0.47, roughness: 0.29 });
+  function turn(points: number[][], material = gold) {
+    g.add(
+      new T.Mesh(
+        new T.LatheGeometry(
+          points.map(([r, y]) => new T.Vector2(r, y)),
+          64,
+        ),
+        material,
+      ),
+    );
+  }
+  turn(
+    [
+      [0.005, -0.212],
+      [0.096, -0.212],
+      [0.1, -0.204],
+      [0.098, -0.165],
+      [0.079, -0.158],
+      [0.045, -0.155],
+    ],
+    enamel,
+  );
+  turn([
+    [0.094, -0.199],
+    [0.102, -0.198],
+    [0.102, -0.191],
+    [0.094, -0.19],
+  ]);
+  turn([
+    [0.096, -0.165],
+    [0.097, -0.157],
+    [0.052, -0.139],
+    [0.032, -0.115],
+    [0.03, -0.09],
+    [0.041, -0.085],
+    [0.038, -0.076],
+    [0.028, -0.072],
+    [0.042, -0.057],
+    [0.084, -0.04],
+    [0.106, -0.004],
+    [0.119, 0.048],
+    [0.128, 0.114],
+    [0.14, 0.132],
+    [0.139, 0.14],
+    [0.13, 0.14],
+    [0.116, 0.1],
+    [0.096, 0.025],
+    [0.002, 0.002],
+  ]);
+  turn([
+    [0.002, 0.139],
+    [0.135, 0.139],
+    [0.134, 0.146],
+    [0.109, 0.153],
+    [0.082, 0.178],
+    [0.032, 0.19],
+    [0.019, 0.209],
+    [0, 0.213],
+  ]);
+  const knob = new T.Mesh(new T.SphereGeometry(0.022, 24, 18), gold);
+  knob.position.y = 0.221;
+  g.add(knob);
+  for (let j = 0; j < 28; j++) {
+    const a = (2 * Math.PI * j) / 28;
+    const rib = new T.Mesh(new T.SphereGeometry(0.005, 8, 8), gold);
+    rib.position.set(0.112 * Math.sin(a), 0.024, 0.112 * Math.cos(a));
+    rib.scale.y = 8.4;
+    rib.quaternion.setFromUnitVectors(v(0, 1, 0), v(0.24 * Math.sin(a), 1, 0.24 * Math.cos(a)).normalize());
+    g.add(rib);
+  }
+  for (const s of [-1, 1]) {
+    const handle = line(g, 0xe7a13b, 0.011, [
+      [0.107 * s, 0.084, 0],
+      [0.189 * s, 0.134, 0],
+      [0.209 * s, 0.104, 0],
+      [0.199 * s, 0.047, 0],
+      [0.17 * s, -0.011, 0],
+      [0.096 * s, -0.046, 0],
+    ]);
+    handle.material.dispose();
+    handle.material = gold;
+  }
+  return g;
+}
+
+function rain(scene: T.Scene) {
+  let seed = 147;
+  const rand = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+  const chips = Array.from({ length: 1250 }, (_, i) => ({
+    x: rand() * 5 - 2.5,
+    z: rand() * 3 - 1.84,
+    s: rand(),
+    a: rand() * 6.28,
+    delay: i < 760 ? rand() * 2.5 : 2.3 + rand() * 4,
+    sign: i % 2 ? 1 : -1,
+  }));
+  const mesh = new T.InstancedMesh(
+    new T.PlaneGeometry(),
+    new T.MeshStandardMaterial({
+      side: T.DoubleSide,
+      roughness: 0.26,
+      metalness: 0.52,
+      emissive: 0x633712,
+    }),
+    chips.length,
+  );
+  mesh.frustumCulled = false;
+  scene.add(mesh);
+  const chip = new T.Object3D();
+  chips.forEach((_, i) => mesh.setColorAt(i, new T.Color(i % 4 ? 0xffc54f : 0xffefa6)));
+  return (time: number) => {
+    let n = 0;
+    for (const p of chips) {
+      const t = time - p.delay;
+      if (t < 0 || t > 4.6) continue;
+      const launch = 1 - Math.exp(-3.5 * t);
+      const y = 0.84 + launch * (2.55 + p.s * 0.6) - t * (0.77 + p.s * 0.23);
+      if (y < 0.06) continue;
+      const x = p.sign * 1.54 * (1 - launch) + p.x * launch + 0.13 * Math.sin(p.a + t * 3.7);
+      const z = p.z + 0.1 * Math.cos(t * 4 + p.a);
+      if (z > 0 && Math.abs(x) < 0.28 && y > 1.37 && y < 1.81) continue;
+      chip.position.set(x, y, z);
+      chip.rotation.set(t * (6 + 7 * p.s), p.a + t * 6, p.a + t * 4);
+      chip.scale.set(0.011 + 0.008 * p.s, 0.026 + 0.016 * p.s, 1);
+      chip.updateMatrix();
+      mesh.setMatrixAt(n++, chip.matrix);
+    }
+    mesh.count = n;
+    mesh.instanceMatrix.needsUpdate = true;
+  };
+}
+
+export async function showCeremony(name: string, title: string, season: string, preview = false) {
+  if (document.querySelector('.fc-podium')) return;
+  const actor = new Figure(true);
+  await actor.ready;
+  const panel = document.createElement('dialog');
+  panel.className = 'fc-podium';
+  panel.innerHTML = `<canvas></canvas><div class="award-caption"><small></small><h2></h2><p></p></div>
+    <div class="award-controls"><button type="button" data-cheer>开启掌声</button><button type="button" data-replay>重播</button>
+    <button type="button" data-done autofocus>返回生涯</button></div>`;
+  panel.querySelector('h2')!.textContent = name;
+  panel.querySelector('small')!.textContent = (preview ? '演出预览　·　' : '') + season + '　 /　 CHAMPION';
+  panel.querySelector('p')!.textContent = title + '　·　冠军';
+  const canvas = panel.querySelector('canvas')!;
+  const renderer = new T.WebGLRenderer({ canvas, antialias: true });
+  document.body.append(panel);
+  panel.showModal();
+  const scene = new T.Scene();
+  scene.background = new T.Color(0x061317);
+  scene.fog = new T.FogExp2(0x061317, 0.115);
+  const camera = new T.PerspectiveCamera(26, 1, 0.05, 22);
+  renderer.toneMapping = T.ACESFilmicToneMapping;
+  renderer.setPixelRatio(Math.min(devicePixelRatio, 1.6));
+  function fit() {
+    renderer.setSize(innerWidth, innerHeight, false);
+    camera.aspect = innerWidth / innerHeight;
+    camera.updateProjectionMatrix();
+  }
+  fit();
+  const env = new T.Scene();
+  env.background = new T.Color(0x342616);
+  for (let i = 0; i < 12; i++) {
+    const a = (i * Math.PI) / 6;
+    const softbox = new T.Mesh(
+      new T.PlaneGeometry(i % 2 ? 0.64 : 1.7, 5),
+      new T.MeshBasicMaterial({
+        color: new T.Color().setRGB(i % 2 ? 4 : 0.82, i % 2 ? 3 : 0.76, i % 2 ? 2 : 0.75),
+      }),
+    );
+    softbox.position.set(4 * Math.sin(a), 0, 4 * Math.cos(a));
+    softbox.lookAt(0, 0, 0);
+    env.add(softbox);
+  }
+  const pmrem = new T.PMREMGenerator(renderer),
+    lightMap = pmrem.fromScene(env, 0.02);
+  scene.environment = lightMap.texture;
+  scene.environmentIntensity = 0.52;
+  pmrem.dispose();
+  const cup = trophy();
+  const hero = new T.Group();
+  hero.add(actor.group, cup);
+  scene.add(hero);
+  // Separate focus plane for the stands. Keep the player's silhouette and cup sharp.
+  const crowdScene = new T.Scene();
+  crowdScene.background = new T.Color(0x081b20);
+  crowdScene.add(new T.HemisphereLight(0xffedcf, 0x688797, 1.45));
+  const rim = new T.DirectionalLight(0xffc992, 1.25);
+  rim.position.set(-2, 4, 1);
+  crowdScene.add(rim);
+  const stands = new T.WebGLRenderTarget(256, 144, { type: T.HalfFloatType });
+  const backdrop = new T.Mesh(
+    new T.PlaneGeometry(2, 2),
+    new T.ShaderMaterial({
+      uniforms: { crowdImage: { value: stands.texture }, texel: { value: new T.Vector2() } },
+      depthWrite: false,
+      depthTest: false,
+      vertexShader: `varying vec2 at;
+      void main(){at=uv;gl_Position=vec4(position.xy,1.,1.);}`,
+      fragmentShader: `varying vec2 at; uniform sampler2D crowdImage; uniform vec2 texel;
+      void main(){
+        vec3 rgb=texture2D(crowdImage,at).rgb*4.;
+        for(int i=0;i<10;i++){
+          float a=float(i)*2.4;
+          rgb+=texture2D(crowdImage,at+texel*sqrt(float(i))*.72*vec2(cos(a),sin(a))).rgb;
+        }
+        float edge=length(at-.5);
+        gl_FragColor=vec4(rgb*(1.-.64*edge)/14.+vec3(.002,.008,.009),1.);
+        #include <tonemapping_fragment>
+        #include <colorspace_fragment>
+      }`,
+    }),
+  );
+  backdrop.frustumCulled = false;
+  backdrop.renderOrder = -100;
+  scene.add(backdrop);
+  const audience = new T.Group();
+  crowdScene.add(audience);
+  audience.position.y = 1.08;
+  const applaud = grandstand(audience, true);
+  const wall = new T.Mesh(new T.BoxGeometry(10, 1.15, 0.16), new T.MeshStandardMaterial({ color: 0x113632 }));
+  wall.position.set(0, 0.49, -2.87);
+  crowdScene.add(wall);
+  scene.add(new T.HemisphereLight(0xffedd4, 0x567070, 1.05));
+  for (const [x, y, z, c, power] of [
+    [-2, 3, 3, 0xfff4df, 1.85],
+    [2, 2, -2, 0xffca61, 3],
+    [1, 2, 2, 0xa3dafa, 0.56],
+  ]) {
+    const light = new T.DirectionalLight(c, power);
+    light.position.set(x, y, z);
+    scene.add(light);
+  }
+  for (let j = 0; j < 2; j++) {
+    const rail = new T.Mesh(new T.BoxGeometry(9, 0.018, 0.03), new T.MeshBasicMaterial({ color: 0xba9054 }));
+    rail.position.set(0, 1.05 + j * 1.57, -3.01);
+    crowdScene.add(rail);
+  }
+  for (let i = -13; i <= 13; i++) {
+    const spot = new T.Mesh(new T.SphereGeometry(0.031, 10, 8), new T.MeshBasicMaterial({ color: 0xffdea3 }));
+    spot.position.set(i * 0.33, 2.75, -2.95);
+    crowdScene.add(spot);
+  }
+  const burst = rain(scene);
+  const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const cheer = panel.querySelector<HTMLButtonElement>('[data-cheer]')!;
+  let ctx: AudioContext | undefined, bus: GainNode | undefined;
+  const crowd = new Audience();
+  let volume = 1;
+  try {
+    volume = Number(localStorage.getItem('fc.crowdVolume') ?? 100) / 100;
+  } catch {}
+  crowd.volume(volume);
+  function sound() {
+    if (!ctx || ctx.state !== 'running' || !volume) return;
+    void crowd.play(ctx, bus!, 'maximum', () => {});
+  }
+  function enable() {
+    if (!window.AudioContext) return;
+    if (!ctx) {
+      ctx = new AudioContext();
+      bus = ctx.createGain();
+      bus.connect(ctx.destination);
+    }
+    void crowd.load(ctx);
+    if (ctx.state !== 'running') void ctx.resume().catch(() => {});
+    ctx.onstatechange = () => {
+      cheer.hidden = ctx?.state === 'running';
+      if (cheer.hidden) sound();
+    };
+    cheer.hidden = ctx.state === 'running';
+    if (cheer.hidden) sound();
+  }
+  if (volume) enable();
+  else cheer.hidden = true;
+  cheer.onclick = enable;
+  let start = performance.now(),
+    frame = 0,
+    played = false;
+  function draw(now: number) {
+    const t = reduced ? 5.4 : Math.min(11, (now - start) / 1000);
+    const lift = smooth(t, 1.38, 3.06),
+      settle = smooth(t, 3.06, 3.55);
+    const high = lift - 0.026 * settle;
+    if (lift > 0.67 && !played) {
+      played = true;
+      sound();
+    }
+    const angle = 0.18 * Math.sin(t * 0.71) - 0.06;
+    hero.rotation.y = angle;
+    actor.head.rotation.x = 0.035 - 0.06 * lift + 0.042 * Math.sin(t * 2.4);
+    actor.head.rotation.y = 0.13 * Math.sin(t * 1.32);
+    cup.position.set(0.018 * Math.sin(t * 1.72), 1.18 + 0.828 * high, 0.455 - 0.15 * lift);
+    cup.rotation.z = 0.052 * Math.sin(t * 2.2);
+    for (const i of [0, 1]) {
+      const hand = v((2 * i - 1) * 0.201, 0.051, 0)
+        .applyQuaternion(cup.quaternion)
+        .add(cup.position);
+      hand.y -= actor.body.position.y;
+      actor.arms[i](hand);
+    }
+    actor.pose();
+    const a = 0.38 - 0.47 * smooth(t, 0, 4) - 0.22 * smooth(t, 4, 10);
+    const distance = (3.27 + 0.79 * lift - 0.39 * smooth(t, 4, 9)) * Math.max(1, 0.79 / camera.aspect);
+    camera.position.set(distance * Math.sin(a), 1.52 - 0.095 * lift, distance * Math.cos(a));
+    camera.lookAt(0, 1.373 + 0.265 * lift, 0);
+    applaud(t, smooth(t, 0, 0.5), lift);
+    burst(t - 2.2);
+    stands.setSize(Math.max(96, Math.round(280 * camera.aspect)), 280);
+    backdrop.material.uniforms.texel.value.set(1 / stands.width, 1 / stands.height);
+    renderer.setRenderTarget(stands);
+    renderer.render(crowdScene, camera);
+    renderer.setRenderTarget(null);
+    renderer.render(scene, camera);
+    if (!reduced && t < 11) frame = requestAnimationFrame(draw);
+  }
+  const resize = () => {
+    fit();
+    cancelAnimationFrame(frame);
+    draw(performance.now());
+  };
+  window.addEventListener('resize', resize);
+  panel.querySelector<HTMLButtonElement>('[data-replay]')!.onclick = () => {
+    cancelAnimationFrame(frame);
+    start = performance.now();
+    played = false;
+    draw(start);
+  };
+  panel.querySelector<HTMLButtonElement>('[data-done]')!.onclick = () => panel.close();
+  panel.onclose = () => {
+    cancelAnimationFrame(frame);
+    window.removeEventListener('resize', resize);
+    crowd.stop();
+    if (ctx) {
+      ctx.onstatechange = null;
+      void ctx.close();
+    }
+    for (const root of [scene, env, crowdScene])
+      root.traverse((obj) => {
+        if (obj instanceof T.SkinnedMesh) obj.skeleton.dispose();
+        if (obj instanceof T.Mesh) {
+          obj.geometry.dispose();
+          obj.material.map?.dispose();
+          obj.material.dispose();
+        }
+        if (obj instanceof T.InstancedMesh) obj.dispose();
+      });
+    stands.dispose();
+    lightMap.dispose();
+    renderer.dispose();
+    renderer.forceContextLoss();
+    panel.remove();
+  };
+  draw(start);
+}

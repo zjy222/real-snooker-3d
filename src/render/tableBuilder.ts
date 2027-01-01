@@ -31,13 +31,13 @@ export function createSnookerEnvironment(renderer: THREE.WebGLRenderer): THREE.T
   const envScene = new THREE.Scene();
   envScene.background = new THREE.Color(0x020305);
 
-  // Three overhead tournament louver bays made of crisp bright slats separated by dark baffles
-  const slatColor = new THREE.Color().setRGB(3.1, 2.85, 2.45);
+  // Long diffusers read as a pair of continuous curves on polished resin.
+  const slatColor = new THREE.Color().setRGB(5.4, 5.32, 5.12);
   const slatMat = new THREE.MeshBasicMaterial({ color: slatColor, side: THREE.DoubleSide });
-  for (const bx of [-1.55, 0, 1.55]) {
-    for (const zOff of [-0.63, -0.21, 0.21, 0.63]) {
-      const slat = new THREE.Mesh(new THREE.PlaneGeometry(1.25, 0.26), slatMat);
-      slat.position.set(bx, 2.15, zOff);
+  for (const side of [-1, 1]) {
+    for (const offset of [-0.126, 0.126]) {
+      const slat = new THREE.Mesh(new THREE.PlaneGeometry(3.35, 0.155), slatMat);
+      slat.position.set(0, 1.9, side * 0.56 + offset);
       slat.rotation.x = Math.PI / 2;
       envScene.add(slat);
     }
@@ -123,9 +123,9 @@ function createBaizeMaps(): {
     height * 0.5,
     width * 0.60,
   );
-  baseGrad.addColorStop(0, isEight ? '#146895' : '#105e30');
-  baseGrad.addColorStop(0.55, isEight ? '#115f89' : '#0d562b');
-  baseGrad.addColorStop(1, isEight ? '#0d4b70' : '#0b4624');
+  baseGrad.addColorStop(0, isEight ? '#126897' : '#055530');
+  baseGrad.addColorStop(0.55, isEight ? '#105e8b' : '#044e2a');
+  baseGrad.addColorStop(1, isEight ? '#0c527a' : '#044124');
   ctx.fillStyle = baseGrad;
   ctx.fillRect(0, 0, width, height);
 
@@ -163,7 +163,7 @@ function createBaizeMaps(): {
         + fy * (next[j] * (1 - fx) + next[j + 1] * fx);
       weft = (isEight ? 0.48 : 0.72) * weft + noise();
       warp[x] = 0.36 * warp[x] + noise();
-      const grain = 1 + 0.068 * weft + 0.037 * warp[x] + 0.034 * noise() + 0.043 * nap;
+      const grain = 1 + 0.047 * weft + 0.032 * warp[x] + 0.028 * noise() + 0.031 * nap;
       const offset = (y * width + x) * 4;
       for (let k = 0; k < 3; k++) wool.data[offset + k] *= grain;
     }
@@ -621,9 +621,9 @@ export function createBallContactShadowTexture(): THREE.CanvasTexture {
   const ctx = canvas.getContext('2d')!;
   const g = ctx.createRadialGradient(size / 2, size / 2, 2, size / 2, size / 2, size / 2);
   g.addColorStop(0, 'rgba(0, 4, 2, 0.96)');
-  g.addColorStop(0.28, 'rgba(0, 4, 2, 0.88)');
-  g.addColorStop(0.50, 'rgba(0, 4, 2, 0.48)');
-  g.addColorStop(0.78, 'rgba(0, 4, 2, 0.12)');
+  g.addColorStop(0.19, 'rgba(0, 4, 2, 0.91)');
+  g.addColorStop(0.42, 'rgba(0, 5, 4, 0.52)');
+  g.addColorStop(0.72, 'rgba(0, 7, 5, 0.16)');
   g.addColorStop(1, 'rgba(0, 0, 0, 0)');
   ctx.fillStyle = g;
   ctx.fillRect(0, 0, size, size);
@@ -853,12 +853,12 @@ export function buildSnookerTableGroup(): THREE.Group {
   const baizeMat = new THREE.MeshPhysicalMaterial({
     map: baizeMap,
     normalMap: baizeNormal,
-    normalScale: new THREE.Vector2(0.52, 0.52),
+    normalScale: new THREE.Vector2(0.34, 0.28),
     roughnessMap: baizeRough,
     roughness: 0.93,
     metalness: 0.0,
     envMapIntensity: 0.12,
-    sheen: 0.25,
+    sheen: 0.12,
     sheenRoughness: 0.85,
     sheenColor: new THREE.Color(isEight ? 0x337aa2 : 0x277442),
   });
@@ -885,7 +885,7 @@ export function buildSnookerTableGroup(): THREE.Group {
     emissive: 0x64594c,
     bumpMap: woodBump,
     bumpScale: 0.0022,
-    roughness: 0.24,
+    roughness: 0.29,
     metalness: 0.02,
     clearcoat: 0.92,
     clearcoatRoughness: 0.08,
@@ -917,9 +917,9 @@ export function buildSnookerTableGroup(): THREE.Group {
     bumpMap: nap,
     bumpScale: 0.00028,
     emissive: 0x100804,
-    roughness: 0.46,
-    metalness: 0.04,
-    clearcoat: 0.22,
+    roughness: 0.54,
+    metalness: 0.0,
+    clearcoat: 0.1,
     clearcoatRoughness: 0.42,
   });
 
@@ -1351,7 +1351,8 @@ export function buildSnookerTableGroup(): THREE.Group {
 
   const carpet = new THREE.Mesh(
     new THREE.PlaneGeometry(L + 2.78, W + 2.38),
-    new THREE.MeshStandardMaterial({ color: 0x0a0d14, roughness: 0.96 }),
+    new THREE.MeshStandardMaterial({ color: isEight ? 0x192b41 : 0x53172a, roughness: 0.96,
+      emissive: isEight ? 0x071220 : 0x280a12, bumpMap: nap, bumpScale: .0015 }),
   );
   carpet.rotation.x = -Math.PI / 2;
   carpet.position.y = floorY + 0.005;
@@ -1403,10 +1404,10 @@ export function buildSnookerTableGroup(): THREE.Group {
   const diffuserMat = new THREE.MeshBasicMaterial({
     color: new THREE.Color().setRGB(1.45, 1.38, 1.24),
   });
-  for (const cxOff of [-0.96, 0, 0.96]) {
-    const cell = new THREE.Mesh(new THREE.PlaneGeometry(0.86, 0.94), diffuserMat);
+  for (const offset of [-0.43, -0.23, 0.23, 0.43]) {
+    const cell = new THREE.Mesh(new THREE.PlaneGeometry(3, 0.145), diffuserMat);
     cell.rotation.x = Math.PI / 2;
-    cell.position.set(cxOff, -0.047, 0);
+    cell.position.set(0, -0.047, offset);
     canopyGroup.add(cell);
   }
 

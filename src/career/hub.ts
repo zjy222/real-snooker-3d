@@ -336,14 +336,14 @@ function archive(c: Career) {
       `<div class="cfacts">${fact('冠军', titles.length)}${fact('三大赛', titles.filter((a) => crown(spec(a.id))).length)}${fact('排名赛冠军', titles.filter((a) => !invitation(spec(a.id))).length)}${fact('实际出战破百', c.centuries)}</div>
  <p>${titles.map((a) => season(a.year) + ' ' + spec(a.id).name).join('　·　') || '赢得首座奖杯后，这里会记录你的冠军赛季。'}</p>
  <p>模拟赛果计入胜负和奖金，最高单杆及破百只记录亲自击球的部分。</p>`,
-      action('export:' + slot!.id, '导出备份'),
+      action('podium', titles.length ? '重温捧杯' : '预览捧杯') + action('export:' + slot!.id, '导出备份'),
     ) +
     card(
       '全部赛果',
       c.history
         .map(
           (a, i) =>
-            `<div class="crow"><div><b>${season(a.year)}　${spec(a.id).name}</b><small>${awards(a)}　·　排名 ${a.before} → ${a.after}</small></div>${action('history:' + i, '查看签表')}</div>`,
+            `<div class="crow"><div><b>${season(a.year)}　${spec(a.id).name}</b><small>${awards(a)}　·　排名 ${a.before} → ${a.after}</small></div>${a.champion === 0 && a.id !== 'school' ? action('podium:' + i, '重温捧杯') : ''}${action('history:' + i, '查看签表')}</div>`,
         )
         .reverse()
         .join('') || '<p>还没有已结束的赛事。</p>',
@@ -413,8 +413,24 @@ function refresh(ev: PageTransitionEvent) {
   if (ev.persisted) location.reload();
 }
 window.addEventListener('pageshow', refresh);
+async function celebrate(c: Career, result?: EventResult) {
+  const {showCeremony}=await import('./ceremony');
+  await showCeremony(c.profile.name,result ? spec(result.id).name : '方寸邀请赛',season(result?.year ?? c.year),!result);
+}
+
+function checkTitle(c:Career,last:number) {
+  const a=c.history.at(-1);
+  if(c.history.length>last && a && a.id!=='school' && a.champion===0)
+    void celebrate(c,a).catch(()=>message('赛果已保存，可从生涯档案重试捧杯演出。'));
+}
+
 async function dispatch(command: string) {
   const [cmd, arg] = command.split(':');
+  if(cmd==='podium' && slot){
+    const c=slot.career;
+    const title=arg===undefined ? c.history.filter(a=>a.id!=='school' && a.champion===0).at(-1) : c.history[+arg];
+    await celebrate(c,title);return;
+  }
   notice = '';
   if (cmd === 'new') {
     create();
@@ -473,6 +489,7 @@ async function dispatch(command: string) {
       const done = complete(saved);
       if (done) settle(c, result);
       slot = await save(c, slot, done ? undefined : result);
+      checkTitle(c,last);
       notice = (rest ? '余赛模拟完成　·　' + (saved.winner === 0 ? '本场获胜' : '本场失利') :
         '第 ' + (w[0] + w[1]) + ' 局模拟' + (saved.winner === 0 ? '胜' : '负') +
         '　' + saved.scores.join(' – ') + (saved.tour!.blue ? '　点蓝 ' + saved.tour!.blue.join(' – ') : '')) +
@@ -497,6 +514,7 @@ async function dispatch(command: string) {
     } else if (cmd === 'next') rollover(c);
     else return;
     slot = await save(c, slot);
+    checkTitle(c,last);
     tab = 0;
     historyIndex = selectedRound = -1;
     if (c.history.length > last) notice = resultText(c.history.at(-1)!);
@@ -543,6 +561,7 @@ async function init() {
     const last = c.history.length;
     settle(c, snapshot);
     slot = await save(c, slot);
+    checkTitle(c,last);
     const scores = wins(snapshot.saved);
     notice =
       (scores[0] > scores[1] ? '胜' : '负') +

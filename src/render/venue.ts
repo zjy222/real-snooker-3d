@@ -1,4 +1,5 @@
 import * as T from 'three';
+import { grandstand, broadcastCamera } from './grandstand';
 import type { Backdrop } from './cameraSettings';
 export const venues = ['锦标赛', '小剧院', '胡桃木会所', '训练馆'];
 // A soft, low-contrast audience with separate rows and edge lighting.
@@ -110,6 +111,20 @@ function stand(theatre: boolean, soft: boolean) {
 }
 
 export class Venue {
+  private animate?: ReturnType<typeof grandstand>;
+  private applauseEnd=0;
+  private applauseStart=0;
+  private standing=false;
+  get staffed(){ return this.detail==='full' && this.index<2; }
+  react(big:boolean){
+    this.applauseStart=performance.now()/1000;
+    this.applauseEnd=this.applauseStart+(big?5:2.6);
+    this.standing=big;
+  }
+  tick(now:number){
+    const intensity=Math.min(1,Math.max(0,(this.applauseEnd-now)*1.6),Math.max(0,(now-this.applauseStart)*3));
+    this.animate?.(now,intensity,this.standing?intensity:0);
+  }
   private detail: Backdrop = 'full';
   private index = 0;
   private backdrop?: T.CanvasTexture;
@@ -149,6 +164,7 @@ export class Venue {
     this.set(this.index);
   }
   set(index: number) {
+    this.animate=undefined;
     this.index = index;
     this.backdrop?.dispose();
     this.backdrop = undefined;
@@ -189,6 +205,15 @@ export class Venue {
       return;
     }
     const soft = this.detail === 'soft';
+    if (this.staffed) {
+      this.animate=grandstand(this.group);
+      for(const sign of [-1,1]){
+        const camera=broadcastCamera();
+        camera.position.set(2.68*sign,-.87,1.76*sign);
+        camera.rotation.y=Math.atan2(-camera.position.x,-camera.position.z);
+        this.group.add(camera);
+      }
+    }
     this.audience = index < 2 ? stand(theatre, soft) : undefined;
     const geometry = new T.BoxGeometry(1, 1, 1);
     const boxes: number[][] = [];

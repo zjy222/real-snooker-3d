@@ -1,6 +1,8 @@
 export const backgrounds = { plain: '静态', full: '常规', soft: '柔和' } as const;
 export type Backdrop = keyof typeof backgrounds;
 export interface CameraSettings {
+  hands: boolean;
+  immersive: boolean;
   background: Backdrop;
   sensitivity: number;
   fov: number;
@@ -18,6 +20,8 @@ export function cameraSettings(data: unknown, reduceMotion: boolean): CameraSett
   // Retain the backdrop, but don't carry those presets into the new broadcast camera.
   const oldPreset = saved.style === 'comfort' || saved.style === 'realistic';
   const config: CameraSettings = {
+    hands: typeof saved.hands === 'boolean' ? saved.hands : !reduceMotion,
+    immersive: saved.immersive === true,
     background: reduceMotion ? 'plain' : 'soft',
     sensitivity: 1,
     fov: 38,

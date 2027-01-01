@@ -186,7 +186,8 @@ export class SnookerCameraDirector {
         this.heldTime = 0;
         this.heldLift =
           ctx.playerView === 'aim' && !ctx.isOpponentTurn
-            ? Math.min(this.settings.lift / 100, this.actionCamPos.distanceTo(this.actionFocus) * 0.19)
+            ? this.settings.immersive && this.settings.follow ? .51
+              : Math.min(this.settings.lift / 100, this.actionCamPos.distanceTo(this.actionFocus) * 0.19)
             : 0;
         this.transitionActive = false;
       }
@@ -218,6 +219,9 @@ export class SnookerCameraDirector {
       this.desiredLook.copy(this.actionFocus);
       const p = THREE.MathUtils.clamp((this.heldTime - 0.32) / 0.92, 0, 1);
       this.desiredPos.y += this.heldLift * p * p * (3 - 2 * p);
+      if (this.settings.immersive && this.settings.follow) {
+        this.desiredPos.addScaledVector(this.tmpVec.subVectors(this.actionCamPos,this.actionFocus),.34*p*p*(3-2*p));
+      }
       desiredFov = this.heldFov;
     } else if (logicalMode === 'shot_follow') {
       desiredFov = 42;
@@ -319,6 +323,7 @@ export class SnookerCameraDirector {
   private resolveLogicalMode(ctx: CameraContext): string {
     if (ctx.isSimulating) {
       if (ctx.playerView === 'overhead') return 'overhead';
+      if (this.settings.immersive && !ctx.isOpponentTurn && ctx.playerView === 'aim') return 'shot_static';
       if (this.settings.follow) return 'shot_follow';
       if (ctx.isOpponentTurn && ctx.spectatorView === 'tv_baulk') return 'opponent_tv_baulk';
       return 'shot_static';
@@ -361,10 +366,11 @@ export class SnookerCameraDirector {
     const ux = Math.cos(aimAngle);
     const uy = Math.sin(aimAngle);
     const standFactor = Math.max(0, Math.min(1, (aimPitch - 0.16) / 0.85));
-    const organicDist = aimDistance * (0.88 + standFactor * 0.48);
+    const close = this.settings.immersive ? 1-THREE.MathUtils.smoothstep(aimPitch,.24,.62) : 0;
+    const organicDist = aimDistance * (0.88 + standFactor * 0.48 - .21*close);
 
     const horizBack = Math.cos(aimPitch) * organicDist;
-    const eyeHeight = Math.max(0.095, cuePos.z + Math.sin(aimPitch) * organicDist);
+    const eyeHeight = Math.max(0.095, cuePos.z + Math.sin(aimPitch) * organicDist*(1-.12*close));
 
     physToThree(
       {

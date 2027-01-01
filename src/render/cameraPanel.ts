@@ -9,6 +9,9 @@ export const cameraPanel = `
         .join('')}
     </div>
     <p id="cameraHint"></p>
+    <small>常规背景 · 锦标赛与小剧院有现场观众，斯诺克对局配裁判。</small>
+    <label class="setting-row">手架与擦粉动作 · C<input type="checkbox" id="showHands"></label>
+    <label class="setting-row">沉浸视角 · 俯身与起身<input type="checkbox" id="immersive"></label>
     <details>
       <summary>镜头与舒适度</summary>
       <label class="setting-row">转向灵敏度 <b id="sensitivityValue"></b>
@@ -42,6 +45,8 @@ export function bindCameraPanel(
     fov = input('cameraFov');
   let config = { ...initial };
   function sync() {
+    input('showHands').checked = config.hands;
+    input('immersive').checked = config.immersive;
     choices.forEach((btn) =>
       btn.setAttribute('aria-pressed', String(btn.dataset.background === config.background)),
     );
@@ -58,7 +63,7 @@ export function bindCameraPanel(
     label('sensitivityValue').textContent = speed.value + '%';
     label('cameraHint').textContent = [
       config.follow ? '跟随球路' : config.lift ? '出杆后轻抬视线' : '出杆后固定视角',
-      '转播运镜',
+      config.immersive ? '贴杆视角' : '转播运镜',
       config.dynamicFov ? '动态变焦' : '固定视野',
     ].join(' · ');
     apply(config);
@@ -71,10 +76,12 @@ export function bindCameraPanel(
   choices.forEach((btn) => {
     btn.onclick = () => update({ ...config, background: btn.dataset.background as Backdrop });
   });
-  for (const control of [speed, lift, fov, follow, zoom, intro]) {
+  for (const control of [speed, lift, fov, follow, zoom, intro, input('showHands'), input('immersive')]) {
     control.oninput = () =>
       update({
         ...config,
+        hands: input('showHands').checked,
+        immersive: input('immersive').checked,
         sensitivity: Number(speed.value) / 100,
         lift: Number(lift.value),
         fov: Number(fov.value),

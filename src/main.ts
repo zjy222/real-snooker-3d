@@ -680,6 +680,8 @@ class SnookerApp {
           this.cycleCameraMode();
         }
       } else if (e.key === 'c' || e.key === 'C') {
+        if (!e.repeat && this.canLocalPlayerAct() && this.sceneMgr.cameraOptions.hands)
+          this.sceneMgr.hands.chalk();
         this.strokeCtrl.chalkLevel = 1.0;
         this.showToast('已擦巧粉 (100%)');
       } else if (e.key === 'b' || e.key === 'B') {
@@ -1250,6 +1252,7 @@ class SnookerApp {
 
     root.querySelector('#btnChalk')!.addEventListener('click', () => {
       this.strokeCtrl.chalkLevel = 1.0;
+      if (this.canLocalPlayerAct() && this.sceneMgr.cameraOptions.hands) this.sceneMgr.hands.chalk();
       this.showToast('已擦巧粉 (100%)');
     });
 
@@ -2830,6 +2833,7 @@ class SnookerApp {
       this.appMode === 'ai' || this.appMode === 'local_1v1' ? evaluateShot(this.matchState, result) : null;
     if (this.localEvaluation) this.saveProgress();
     const after = this.localEvaluation?.nextState ?? this.onlinePendingAuthoritative?.state;
+    this.sceneMgr.prepareReturn(result, this.localEvaluation && after?.tour?.format !== 0 ? after?.balls : undefined);
     this.crowd =
       this.isMatchMode() && after && (isEight || this.desk.venue !== 3)
         ? reaction(this.matchState, after, result)
@@ -3041,6 +3045,7 @@ class SnookerApp {
       this.playbackTime += elapsed;
       this.sound.scheduleShot(this.playbackTime, res.shot);
       if (this.crowd && this.playbackTime >= this.crowd.at) {
+        this.sceneMgr.venue.react(['frame','maximum','century'].includes(this.crowd.moment));
         this.sound.playApplause(this.crowd.moment);
         this.crowd = undefined;
       }
@@ -3116,7 +3121,9 @@ class SnookerApp {
 
       advanceDrops(this.playbackTime);
 
-      if (this.playbackTime >= res.duration && !this.sceneMgr.hasActivePocketAnimations()) {
+      const settled=this.playbackTime >= res.duration && !this.sceneMgr.hasActivePocketAnimations();
+      const returning=this.sceneMgr.returning(this.playbackTime,settled);
+      if (settled && !returning) {
         this.isPlayingShot = false;
         this.sound.updateRollingSound(this.balls, false);
         if (this.appMode === 'online_1v1' && this.onlinePendingAuthoritative) {
@@ -3285,6 +3292,7 @@ class SnookerApp {
       lateralErrorRad: aiActive ? this.aiPendingAction!.shot.lateralErrorRad : readout.lateralErrorRad,
       visible: !viewingTable && !this.isPlayingShot && !this.isPlacingCueBall && !this.studio.editing,
     });
+    this.sceneMgr.showStaff(this.isMatchMode());
     this.sceneMgr.updateCamera(
       this.balls,
       activeAngle,

@@ -1,0 +1,74 @@
+.fc-podium {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  inset: 0;
+  width: 100vw;
+  height: 100dvh;
+  max-width: none;
+  max-height: none;
+  background: #081617;
+  color: #fcf5de;
+  overflow: hidden;
+}
+.fc-podium canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+.award-caption {
+  position: absolute;
+  bottom: 0;
+  left: 0;
+  right: 0;
+  padding: 12vh 5vw 6vh;
+  background: linear-gradient(transparent, #020b10e0 71%);
+  text-shadow: 0 1px 8px #000;
+}
+.award-caption h2 {
+  font:
+    600 clamp(26px, 5vw, 58px) / 1.2 Georgia,
+    'Microsoft Yahei',
+    serif;
+  letter-spacing: 0.05em;
+  margin: 0.18em 0;
+}
+.award-caption small {
+  font:
+    600 12px/1.6 Georgia,
+    serif;
+  color: #f3c678;
+  letter-spacing: 0.18em;
+}
+.award-caption p {
+  margin: 0;
+  font-size: clamp(14px, 2vw, 21px);
+  color: #e7ca94;
+}
+.award-controls {
+  position: absolute;
+  right: 4vw;
+  top: 4vh;
+  display: flex;
+  gap: 8px;
+}
+.award-controls button {
+  border: 1px solid #f9e6b960;
+  background: #07151bd9;
+  color: #fcf5de;
+  border-radius: 6px;
+  cursor: pointer;
+  padding: 9px 15px;
+}
+.award-controls button:hover,
+.award-controls button:focus-visible {
+  color: #121a17;
+  background: #f2cf8d;
+}
+@media (max-width: 600px) {
+  .award-caption {
+    text-align: center;
+    padding-bottom: 10vh;
+  }
+}
