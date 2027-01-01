@@ -2,6 +2,7 @@ import * as T from 'three';
 import type { BallState, ShotSimulationResult } from '../core/types';
 import { TABLE } from './tableProfile';
 import { runnerPoint, slotDistance } from './pocketRunner';
+import { Footpath } from './footwork';
 import { Figure, v } from './people';
 
 interface Job {
@@ -42,8 +43,10 @@ export class Referee {
   readonly person = new Figure();
   private jobs: Job[] = [];
   private elapsed = 0;
-  private walked = 0;
-  private footfall = 0;
+  private path?: Footpath;
+  private contacts = 0;
+  private pathTime = 0;
+  private carryPath?: Footpath;
   notify?: (event: 'pickup' | 'replace' | 'step', at: T.Vector3) => void;
   private atPocket = false;
   private target = v();
@@ -58,6 +61,7 @@ export class Referee {
     const p = this.person.group;
     p.position.set(1.19, -0.87, -1.58);
     p.name = 'official';
+    p.rotation.y = Math.atan2(-p.position.x, -p.position.z);
     void this.person.ready
       .then(() => {
         this.loaded = true;
@@ -73,44 +77,39 @@ export class Referee {
     this.elapsed = this.waiting = 0;
     this.last = -1;
     this.atPocket = false;
-    this.person.body.rotation.x = 0;
-    this.person.body.position.z = 0;
-    this.person.walk(0, 0);
+    this.path = this.carryPath = undefined;
+    this.contacts = this.pathTime = 0;
+    this.person.stand();
   }
-  private approach(x: number, z: number, dt: number) {
-    const p = this.person.group.position;
-    const sign = Math.sign(z);
-    const d = TABLE.halfLength + 0.38;
-    // Change long sides by walking around a short rail.
-    const detour = p.z * z < 0 || Math.abs(p.z) < TABLE.halfWidth + 0.26;
-    if (p.z * z < 0 && Math.abs(p.x) < d - 0.01) {
-      x = Math.sign(x + p.x || 1) * d;
-      z = Math.sign(p.z) * (TABLE.halfWidth + 0.38);
-    } else if (detour) {
-      x = Math.sign(p.x || 1) * d;
-      z = sign * (TABLE.halfWidth + 0.38);
+  private route(x: number, z: number) {
+    const group = this.person.group;
+    const p = group.position;
+    const path = new Footpath({ x: p.x, z: p.z, yaw: group.rotation.y });
+    const d = TABLE.halfLength + 0.41;
+    const side = Math.sign(p.x + x || 1);
+    if (p.z * z < 0 || Math.abs(p.z) < TABLE.halfWidth + 0.26) {
+      // Keep both the body's centre and the inside shoe clear of the apron.
+      if (Math.abs(p.x) < d - 0.01) path.walkTo(side * d, Math.sign(p.z) * (TABLE.halfWidth + 0.39));
+      path.walkTo((Math.abs(p.x) >= d - 0.01 ? Math.sign(p.x) : side) * d, z);
     }
-    this.target.set(x, p.y, z);
-    const length = this.target.distanceTo(p),
-      travel = Math.min(dt * 1.86, length);
-    if (length > 0) p.lerp(this.target, travel / length);
-    this.walked += travel;
-    if (this.walked - this.footfall > 0.666) {
-      this.footfall = this.walked;
-      if (this.loaded) this.notify?.('step', p);
-    }
-    this.person.walk(this.walked, Math.min(1, length * 6));
-    const yaw = Math.atan2(x - p.x, -sign * 0.45);
-    const turn = this.person.group.rotation;
-    turn.y += Math.atan2(Math.sin(yaw - turn.y), Math.cos(yaw - turn.y)) * Math.min(1, dt * 9);
-    return !detour && length < 0.016;
+    return path.walkTo(x, z).face(z > 0 ? Math.PI : 0);
+  }
+  private follow(path: Footpath, time: number) {
+    const step = path.sample(time);
+    this.person.step(step);
+    if (this.contacts < step.contacts && this.loaded) this.notify?.('step', this.person.group.position);
+    this.contacts = step.contacts;
+    // Look through turns shortly before the torso follows.
+    const lead = path.sample(time + 0.18).yaw - step.yaw;
+    this.person.head.rotation.y = 0.34 * Math.sin(lead);
+    this.person.head.rotation.x = 0.15;
   }
   advance(t: number, ready: boolean, meshes: Map<string, T.Mesh>, shadows: Map<string, T.Mesh>) {
     if (!this.loaded && ready) {
       this.reset();
       return false;
     }
-    const delta = this.last < 0 ? 0 : Math.min(0.12, t - this.last);
+    const delta = this.last < 0 ? 0 : Math.max(0, Math.min(0.12, t - this.last));
     this.last = t;
     for (const job of this.done) this.place(job, job.spot, meshes, shadows);
     const job = this.jobs[0];
@@ -124,51 +123,63 @@ export class Referee {
     const sign = Math.sign(job.pickup.z),
       rail = sign * (TABLE.halfWidth + 0.305);
     const group = this.person.group;
+    const toX = job.spot.x + sign * 0.18;
     if (!this.atPocket) {
-      this.atPocket = this.approach(job.pickup.x + sign * 0.18, rail, delta);
-      if (!this.atPocket || !ready) return true;
+      this.path ??= this.route(job.pickup.x + sign * 0.18, rail);
+      this.pathTime += delta;
+      this.follow(this.path, this.pathTime);
+      if (this.pathTime < this.path.duration) return true;
+      this.atPocket = true;
+      this.contacts = 0;
+      this.carryPath = this.route(toX, rail);
     }
     if (!ready) return true;
-    const t0 = this.elapsed;
-    const toX = job.spot.x + sign * 0.18;
-    const duration = 0.46 + Math.abs(toX - job.pickup.x - sign * 0.18) / 1.77;
-    const t1 = 0.77 + duration;
-    const move = ease(t0, 0.77, t1);
-    const x = job.pickup.x + sign * 0.18;
-    const prev = group.position.x;
-    group.position.x = T.MathUtils.lerp(x, toX, move);
-    this.walked += Math.abs(group.position.x - prev);
-    this.person.walk(this.walked, Math.sin(move * Math.PI));
-    group.rotation.y = sign > 0 ? Math.PI : 0;
-    const grab = ease(t0, 0, 0.32) - ease(t0, 0.34, 0.8);
-    const reach = ease(t0, t1 - 0.16, t1 + 0.42) - ease(t0, t1 + 0.5, t1 + 0.96);
-    this.person.body.rotation.x = grab * 0.79 + reach * 0.9;
-    this.person.body.position.z = 0.15 * reach;
-    this.person.head.rotation.x = 0.3 - 0.24 * reach;
-    const carry = v(group.position.x - sign * 0.18, 0.257, rail - sign * 0.23);
-    const ball = carry.clone().lerp(job.pickup, grab);
-    // Clear the cushion first, then reach over the baize and set the ball down.
-    ball.lerp(job.spot, reach);
+
+    const t0 = this.elapsed,
+      path = this.carryPath!;
+    const start = 0.78,
+      end = start + path.duration;
+    this.follow(path, Math.max(0, t0 - start));
+    const grab = ease(t0, 0, 0.36) - ease(t0, 0.39, start);
+    const reach = ease(t0, end, end + 0.54) - ease(t0, end + 0.63, end + 1.08);
+    const lean = grab + reach;
+    this.person.body.rotation.x += grab * 0.82 + reach * 1.09;
+    this.person.body.position.z += 0.052 * reach - 0.12 * grab;
+    this.person.body.position.y -= 0.103 * grab - 0.046 * reach;
+    this.person.head.rotation.x = 0.15 + 0.23 * grab - 0.27 * reach;
+    // During the walk the ball follows a gloved hand in chest space, even
+    // round corners. At either end interpolate to a fixed world-space contact.
+    const carry = this.person.body.localToWorld(v(0.18, 0.195, 0.265));
+    const ball = carry.clone().lerp(job.pickup, grab).lerp(job.spot, reach);
     ball.y += 0.115 * Math.sin(reach * Math.PI);
-    const glove = ball.clone().add(v(0, 0.059, sign * 0.021));
-    this.person.arms[1](this.person.body.worldToLocal(glove));
-    if (reach > 0.01 || grab > 0.01)
-      this.person.arms[0](
-        this.person.body.worldToLocal(
-          v(group.position.x + sign * 0.24, 0.105, sign * (TABLE.halfWidth + 0.065)),
-        ),
+    if (grab > 0) {
+      // Withdraw from the wire runner outwards before lifting past the timber.
+      const clear = ease(grab, 0, 0.22) * (1 - ease(grab, 0.77, 1));
+      ball.z = T.MathUtils.lerp(ball.z, rail - sign * 0.042, clear);
+    }
+    const hand = this.person.body.worldToLocal(ball.clone());
+    const take = ease(t0, 0, 0.33) - ease(t0, end + 0.63, end + 1.08);
+    this.person.gloveTurn[1] = take;
+    this.person.gloveTurn[0] = ease(lean, 0, 0.75);
+    this.person.gloveClose = ease(t0, 0.27, 0.36) - ease(t0, end + 0.54, end + 0.65);
+    this.person.arms[1](v(0.236, -0.09, 0.053).lerp(hand, take));
+    if (lean > 0) {
+      const rest = this.person.body.worldToLocal(
+        v(group.position.x + sign * 0.24, 0.105, sign * (TABLE.halfWidth + 0.065)),
       );
-    this.place(job, t0 < 0.32 ? job.pickup : t0 >= t1 + 0.42 ? job.spot : ball, meshes, shadows);
+      this.person.arms[0](v(-0.236, -0.09, 0.053).lerp(rest, ease(lean, 0, 0.75)));
+    }
+    this.place(job, t0 < 0.36 ? job.pickup : t0 >= end + 0.54 ? job.spot : ball, meshes, shadows);
     this.elapsed += delta;
-    if (t0 < 0.32 && this.elapsed >= 0.32) this.notify?.('pickup', job.pickup);
-    if (t0 < t1 + 0.42 && this.elapsed >= t1 + 0.42) this.notify?.('replace', job.spot);
-    if (this.elapsed >= t1 + 0.96) {
+    if (t0 < 0.36 && this.elapsed >= 0.36) this.notify?.('pickup', job.pickup);
+    if (t0 < end + 0.54 && this.elapsed >= end + 0.54) this.notify?.('replace', job.spot);
+    if (this.elapsed >= end + 1.08) {
       this.done.push(this.jobs.shift()!);
       this.elapsed = 0;
       this.atPocket = false;
-      this.person.body.rotation.x = 0;
-      this.person.body.position.z = 0;
-      this.person.walk(0, 0);
+      this.path = this.carryPath = undefined;
+      this.pathTime = this.contacts = 0;
+      this.person.stand();
     }
     return this.active;
   }
@@ -189,6 +200,7 @@ export class Referee {
     // Keep the official out of the camera-to-table corridor.
     p.visible =
       active &&
+      this.loaded &&
       (distance < 0 ||
         head.addScaledVector(dir, -distance).length() > 0.52 ||
         p.position.x * camera.position.x + p.position.z * camera.position.z < 0);
@@ -197,7 +209,9 @@ export class Referee {
       this.person.body.position.y = 0.91 + 0.003 * Math.sin(performance.now() * 0.0018);
       this.person.body.rotation.z = 0.009 * Math.cos(performance.now() * 0.0011);
       this.person.head.rotation.x = 0.2;
-      p.rotation.y = Math.atan2(-p.position.x, -p.position.z);
+      // Preserve the last stance. Only the gaze returns to the centre of play.
+      const yaw = Math.atan2(-p.position.x, -p.position.z) - p.rotation.y;
+      this.person.head.rotation.y += 0.48 * Math.sin(yaw);
     }
     if (p.visible) this.person.pose();
   }

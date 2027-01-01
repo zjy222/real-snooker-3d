@@ -145,6 +145,7 @@ export async function tailoredSleeve() {
     mesh.geometry.setAttribute('uv', new T.BufferAttribute(uv, 2));
     if (m === shirt || m === leather) relief(mesh, 0.00022, m === shirt);
     if (m === shirt || m === silk || m === wrist) mesh.name = 'linen';
+    if (m === wrist) mesh.userData.wrist = true;
     mesh.castShadow = m !== glass;
     mesh.receiveShadow = true;
     mesh.userData.alpha = m === glass ? 0.087 : 1;
@@ -161,18 +162,29 @@ export function dressHand(hand: T.Mesh, skin: T.MeshStandardMaterial) {
   skin.roughness = 0.56;
   skin.emissive.set(0x281308);
   const support = hand.name === 'Bridge';
+  const saddle = new T.Vector3();
   skin.customProgramCacheKey = () => (support ? 'tableBridge' : 'chalkGrip');
   skin.onBeforeCompile = (s) => {
     if (support) {
+      s.uniforms.saddle = { value: saddle };
+      s.fragmentShader = s.fragmentShader.replace(
+        '#include <color_fragment>',
+        `#include <color_fragment>
+        #ifndef OPAQUE
+          float sight = abs(vViewPosition.x) / max(.001, vViewPosition.z);
+          diffuseColor.a *= mix(.1, 1., smoothstep(.037, .078, sight));
+        #endif`,
+      );
       // Blend the heel onto the cushion even when only the outside fingers
       // straddle the rail. The cue and the physics surface stay fixed.
       s.uniforms.halfDesk = { value: new T.Vector2(TABLE.halfLength, TABLE.halfWidth) };
       s.vertexShader =
-        'uniform vec2 halfDesk;\n' +
+        'uniform vec2 halfDesk; uniform vec3 saddle;\n' +
         s.vertexShader.replace(
           '#include <morphtarget_vertex>',
           `
       #include <morphtarget_vertex>
+      transformed += saddle * (1. - smoothstep(.014, .074, length(position.xz)));
       vec3 supportPoint=(modelMatrix*vec4(transformed,1.)).xyz;
       vec2 excess=abs(supportPoint.xz)-halfDesk;
       float edge=max(excess.x,excess.y);
@@ -201,6 +213,7 @@ export function dressHand(hand: T.Mesh, skin: T.MeshStandardMaterial) {
   };
   hand.castShadow = true;
   hand.receiveShadow = true;
+  return saddle;
 }
 
 // A soft contact footprint reaches the cloth even on the no-shadow quality preset.

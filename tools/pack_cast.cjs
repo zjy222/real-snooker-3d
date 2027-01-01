@@ -8,13 +8,23 @@ const { chromium } = require('playwright-core');
       path = require('path'),
       root = process.argv[2],
       out = path.resolve(__dirname, '../src/render/models') + path.sep;
-    for (const [file, name, size] of [
-      ['skins/young_asian_male/young_lightskinned_male_diffuse3.png', 'complexion', 2048],
-      ['clothes/male_elegantsuit01/male_elegantsuit01_diffuse.png', 'formal', 1024],
-      ['eyes/materials/brown_eye.png', 'eyes', 256],
-      ['eyebrows/eyebrow003/eyebrow003.png', 'brows', 256],
-      ['hair/short01/short01_diffuse.png', 'hair', 768],
-    ]) {
+    for (const [file, name, size] of process.argv.includes('--official')
+      ? [
+          ['skins/middleage_caucasian_male/middleage_lightskinned_male_diffuse.png', 'officialSkin', 2048],
+          ['hair/short04/short04_diffuse.png', 'officialHair', 768],
+        ]
+      : process.argv.includes('--visitor')
+        ? [
+            ['skins/young_caucasian_male/young_lightskinned_male_diffuse.png', 'visitorSkin', 2048],
+            ['hair/short02/short02_diffuse.png', 'visitorHair', 768],
+          ]
+        : [
+            ['skins/young_asian_male/young_lightskinned_male_diffuse3.png', 'complexion', 2048],
+            ['clothes/male_elegantsuit01/male_elegantsuit01_diffuse.png', 'formal', 1024],
+            ['eyes/materials/brown_eye.png', 'eyes', 256],
+            ['eyebrows/eyebrow003/eyebrow003.png', 'brows', 256],
+            ['hair/short01/short01_diffuse.png', 'hair', 768],
+          ]) {
       const data = await p.evaluate(
         async ({ src, uv, size }) => {
           const img = new Image();
@@ -49,7 +59,10 @@ const { chromium } = require('playwright-core');
         },
         {
           src: 'data:image/png;base64,' + fs.readFileSync(path.join(root, file)).toString('base64'),
-          uv: name === 'complexion' ? JSON.parse(fs.readFileSync(path.join(root, 'visible-uv.json'))) : null,
+          uv:
+            name === 'complexion' || name.endsWith('Skin')
+              ? JSON.parse(fs.readFileSync(path.join(root, 'visible-uv.json')))
+              : null,
           size,
         },
       );

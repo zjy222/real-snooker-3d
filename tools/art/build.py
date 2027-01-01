@@ -116,12 +116,23 @@ def hand(grip=False):
         key=ob.shape_key_add(from_mix=False,name=name)
         for v in key.data:
             x,y,h=v.co*1000
-            finger=1-smooth(-10,68,x+.57*max(0,y-51))
-            if y<1:finger=1
-            w=max(finger,smooth(12,32,h)) if amount<0 else finger
-            w*=smooth(0,18,h) if amount<0 else max(smooth(0,8,h),smooth(23,61,-x))
-            v.co.z=max(.0003,v.co.z+amount*w)
-            if amount>0:v.co.x-=.018*(1-w)*smooth(-10,60,x)
+            # The whole palm lifts as a unit. Bend the lengths of the four
+            # digits down to the bed, never pin the underside of the palm.
+            u=x+.47*max(0,y-44)
+            tip=smooth(0,62,u+7*smooth(84,116,y))
+            if amount<0:
+                w=(1-tip)*smooth(0,24,h)
+                v.co.z=max(.0003,v.co.z+amount*w)
+            else:
+                # A raised bridge pivots onto the fingertip, not the flat
+                # middle pad. Rotate the last joint onto the nail's incline.
+                end=78+9*smooth(18,41,y)-20*smooth(52,87,y)-33*smooth(94,115,y)
+                reach=(x-end+7)
+                joint=smooth(-38,-11,reach)*smooth(0,31,u)
+                pad=max(.35,6+.48*(h-7)-.88*reach)
+                rise=55*(1-smooth(0,1,max(0,u)/(end+.47*max(0,y-44)+3)))
+                v.co.z=.001*((h+rise)*(1-joint)+pad*joint)
+                v.co.x+=.001*(-12*tip+.58*(h-10)*sin(pi*tip)*(1-joint)+(.81*(h-7)-.49*reach-3)*joint)
     key=ob.shape_key_add(from_mix=False,name='Heel')
     for v in key.data:
         x,y,h=v.co*1000
@@ -133,6 +144,43 @@ def hand(grip=False):
             w=smooth(tip-52,tip,x)*exp(-((y-spread)/16)**2)
             v.co.z+=.013*w
             v.co.y+=.003*w*(i-1)
+    # Local digit paths are defined on the dorsal side in millimetres. Bend the
+    # intermediate joints, keep the pads down and leave the shaft saddle fixed.
+    for name in ('Fan','Cushion','Tripod','Steep','Release'):
+        key=ob.shape_key_add(from_mix=False,name=name)
+        for v in key.data:
+            x,y,h=v.co*1000
+            palm=smooth(-85,-12,x)
+            finger=smooth(-12,38,x)
+            thumb=(1-smooth(-3,4,y))*smooth(-46,-4,x)
+            saddle=max(smooth(4,22,abs(y)),smooth(4,30,x))
+            arc=sin(pi*smooth(-8,74,x))*smooth(2,17,y)
+            index=(1-smooth(17,31,y))*smooth(-6,8,y)*smooth(4,72,x)
+            outside=smooth(39,88,y)
+            dx=dy=dz=0
+            if name=='Fan':
+                dy=finger*(y-37)*.206
+                dx=4*index-7*outside*finger
+                dz=-.18*h*finger*smooth(2,13,h)
+            if name=='Cushion':
+                # Forefinger hooks lightly over the shaft and the other digits
+                # bear against the bevel. Rotate around the proximal joint.
+                dx=-9*index-5*outside*finger
+                dy=-9*index-10*outside*finger
+                dz=23*index+15*arc+3*thumb
+            if name=='Tripod':
+                dx=-9*smooth(-5,74,x)-4*outside*palm
+                dy=10*outside*finger-5*index
+                dz=3*arc*(1-smooth(38,64,x+.47*max(0,y-44)))+3*thumb
+            if name=='Steep':
+                dx=-21*smooth(2,76,x)-5*outside*palm
+                dy=14*smooth(-3,24,x)+7*outside*finger
+                dz=5*arc*(1-smooth(38,64,x+.47*max(0,y-44)))+4*thumb
+            if name=='Release':
+                dx=-10*finger
+                dy=-(y-38)*.17*finger-10*thumb
+                dz=-8*finger+7*arc+4*thumb
+            v.co+=Vector((dx,dy,dz))*.001*saddle
     # Nail beds use the hand UVs.
     ob.data.update()
 
@@ -191,6 +239,7 @@ def leg(pool):
     loft('Adjuster',[(.001,.001),(.001,.068),(.01,.069),(.012,.066)],lambda p,a:(p[1]*cos(a),p[0],p[1]*sin(a)),48)
 
 for name,fn in [('bridgeHD',hand),('pinchHD',lambda:hand(True)),('atelier',tailor),('caromLeg',lambda:leg(True)),('theatreLeg',lambda:leg(False))]:
+    if '--bridge-only' in sys.argv and name!='bridgeHD':continue
     start()
     fn()
     save(name)

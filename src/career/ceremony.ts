@@ -1,5 +1,6 @@
 import { foley } from '../audio/foley';
 import * as T from 'three';
+import { Footpath } from '../render/footwork';
 import { Figure, line, v } from '../render/people';
 import { grandstand } from '../render/grandstand';
 import { Audience } from '../audio/audience';
@@ -187,8 +188,8 @@ function rain(scene: T.Scene) {
 
 export async function showCeremony(name: string, title: string, season: string, preview = false) {
   if (document.querySelector('.fc-podium')) return;
-  const actor = new Figure(true);
-  const rival = new Figure(false, true);
+  const actor = new Figure(true, false, true);
+  const rival = new Figure(false, true, true);
   await Promise.all([actor.ready, rival.ready]);
   if (document.querySelector('.fc-podium')) return;
   const panel = document.createElement('dialog');
@@ -288,10 +289,7 @@ export async function showCeremony(name: string, title: string, season: string, 
   crowdScene.add(audience);
   audience.position.y = 1.08;
   const applaud = grandstand(audience, true);
-  const wall = new T.Mesh(
-    new T.BoxGeometry(10, 1.15, 0.16),
-    new T.MeshStandardMaterial({ color: 0x113632 }),
-  );
+  const wall = new T.Mesh(new T.BoxGeometry(10, 1.15, 0.16), new T.MeshStandardMaterial({ color: 0x113632 }));
   wall.position.set(0, 0.49, -2.87);
   crowdScene.add(wall);
   scene.add(new T.HemisphereLight(0xffedd4, 0x567070, 1.05));
@@ -305,18 +303,12 @@ export async function showCeremony(name: string, title: string, season: string, 
     scene.add(light);
   }
   for (let j = 0; j < 2; j++) {
-    const rail = new T.Mesh(
-      new T.BoxGeometry(9, 0.018, 0.03),
-      new T.MeshBasicMaterial({ color: 0xba9054 }),
-    );
+    const rail = new T.Mesh(new T.BoxGeometry(9, 0.018, 0.03), new T.MeshBasicMaterial({ color: 0xba9054 }));
     rail.position.set(0, 1.05 + j * 1.57, -3.01);
     crowdScene.add(rail);
   }
   for (let i = -13; i <= 13; i++) {
-    const spot = new T.Mesh(
-      new T.SphereGeometry(0.031, 10, 8),
-      new T.MeshBasicMaterial({ color: 0xffdea3 }),
-    );
+    const spot = new T.Mesh(new T.SphereGeometry(0.031, 10, 8), new T.MeshBasicMaterial({ color: 0xffdea3 }));
     spot.position.set(i * 0.33, 2.75, -2.95);
     crowdScene.add(spot);
   }
@@ -354,18 +346,22 @@ export async function showCeremony(name: string, title: string, season: string, 
   else cheer.hidden = true;
   cheer.onclick = enable;
   let touched = false;
+  const arrival = [
+    new Footpath({ x: -0.68, z: 0, yaw: 1.15 }).walkTo(-0.51, 0),
+    new Footpath({ x: 0.68, z: 0, yaw: -1.15 }).walkTo(0.51, 0),
+  ];
+  const departure = new Footpath({ x: 0.51, z: 0, yaw: -1.15 }).walkTo(0.75, 0).walkTo(0.99, 0);
   function exchange(t: number) {
     const wave = smooth(t, 0.15, 0.74) - smooth(t, 1.46, 2.07);
     const release = smooth(t, 1.38, 2.2);
     const approach = smooth(t, 0, 0.55);
-    hero.rotation.y = 1.15;
-    hero.position.x = -0.51 - (1 - approach) * 0.17;
-    rival.group.rotation.y = -1.15;
+    hero.rotation.y = 0;
     rival.group.scale.set(1.03, 0.952, 1.03);
-    rival.group.position.x = 0.51 + (1 - approach) * 0.17 + release * 0.66;
     const handshake = v(0, 1.08 + 0.027 * Math.sin(12 * t), 0.23);
     for (const f of [actor, rival]) {
-      f.walk(t * 0.64, 1 - approach);
+      const path = f === rival && release > 0 ? departure : arrival[f === actor ? 0 : 1];
+      f.handshake = wave;
+      f.step(path.sample(path.duration * (path === departure ? release : approach)));
       f.head.rotation.y = (f === actor ? 1 : -1) * 0.26;
       f.head.rotation.x = 0.05 + 0.14 * Math.sin(Math.PI * wave);
       f.body.rotation.x = 0.09 * wave;
@@ -400,8 +396,9 @@ export async function showCeremony(name: string, title: string, season: string, 
         touched = true;
         if (ctx && bus && !reduced) foley(ctx, bus, 'metal', 0.04, 0.76 * volume);
       }
-      hero.position.x = 0;
-      actor.walk(0, 0);
+      actor.group.position.x = actor.group.position.z = actor.group.rotation.y = 0;
+      actor.handshake = undefined;
+      actor.stand();
       actor.body.rotation.x = 0.042 * dip;
       actor.body.position.y -= 0.033 * dip;
       const lift = smooth(t, 1.38, 3.06),

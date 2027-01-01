@@ -31,6 +31,11 @@ it('Blender assets load in Three with independent, bounded contact shapes', asyn
         'Pad1',
         'Pad2',
         'Pad3',
+        'Fan',
+        'Cushion',
+        'Tripod',
+        'Steep',
+        'Release',
       ]);
       for (const morph of hand.geometry.morphAttributes.position) {
         for (const delta of morph.array)

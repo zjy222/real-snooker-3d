@@ -1,4 +1,5 @@
 import * as T from 'three';
+import type { Stride } from './footwork';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 
 export const v = (x = 0, y = 0, z = 0) => new T.Vector3(x, y, z);
@@ -98,14 +99,19 @@ export class Figure {
   private stage = new T.Group();
   private targets = [v(), v()];
   private grips: T.Mesh[] = [];
+  private greetingHands: T.Mesh[] = [];
+  handshake?: number;
   private wrists: T.Mesh[] = [];
-  private phase = 0;
-  private weight = 0;
+  gloveClose = 0;
+  gloveTurn = [0, 0];
+  private feet = [v(), v()];
+  private footYaw = [0, 0];
   arms = [(p: T.Vector3) => this.targets[0].copy(p), (p: T.Vector3) => this.targets[1].copy(p)];
   private face?: T.SkinnedMesh;
   private eyes?: T.SkinnedMesh;
   private clothes = new T.Group();
   private shoes: T.Group[] = [];
+  private contact: T.Mesh<T.CircleGeometry, T.MeshBasicMaterial>[] = [];
   private expression = 0;
   expressionAt(value: number) {
     this.expression = T.MathUtils.clamp(value, 0, 1);
@@ -113,6 +119,7 @@ export class Figure {
   constructor(
     private champion = false,
     private player = false,
+    private podium = false,
   ) {
     this.group.add(this.body, this.stage);
     this.body.add(this.clothes);
@@ -134,17 +141,49 @@ export class Figure {
       this.shoes.push(shoe);
       shoe.rotation.y = side * 0.19;
       this.stage.add(shoe);
+      if (!champion && !player) {
+        const disc = new T.CircleGeometry(1, 24);
+        const rgb = new Float32Array(disc.attributes.position.count * 4);
+        rgb[3] = 1;
+        disc.setAttribute('color', new T.BufferAttribute(rgb, 4));
+        const shadow = new T.Mesh(
+          disc,
+          new T.MeshBasicMaterial({ vertexColors: true, transparent: true, depthWrite: false }),
+        );
+        shadow.scale.set(0.138, 0.228, 1);
+        this.contact.push(shadow);
+        this.stage.add(shadow);
+      }
     }
     this.body.position.y = 0.91;
-    this.walk(0, 0);
+    this.stand();
     this.ready = this.load();
   }
   private async load() {
     const loader = new T.TextureLoader();
-    const [model, textures, fist] = await Promise.all([
-      new GLTFLoader().loadAsync(new URL('./models/cast.glb', import.meta.url).href),
+    const official = !this.champion && !this.player;
+    const rig = official
+      ? new URL('./models/official.glb', import.meta.url)
+      : this.player
+        ? new URL('./models/visitor.glb', import.meta.url)
+        : new URL('./models/cast.glb', import.meta.url);
+    const palette = official
+      ? {
+          ...maps,
+          skin: new URL('./models/officialSkin.webp', import.meta.url).href,
+          hair: new URL('./models/officialHair.webp', import.meta.url).href,
+        }
+      : this.player
+        ? {
+            ...maps,
+            skin: new URL('./models/visitorSkin.webp', import.meta.url).href,
+            hair: new URL('./models/visitorHair.webp', import.meta.url).href,
+          }
+        : maps;
+    const [model, textures, fist, palms] = await Promise.all([
+      new GLTFLoader().loadAsync(rig.href),
       Promise.all(
-        Object.entries(maps).map(async ([key, url]) => {
+        Object.entries(palette).map(async ([key, url]) => {
           const map = await loader.loadAsync(url);
           map.flipY = false;
           map.colorSpace = T.SRGBColorSpace;
@@ -152,16 +191,38 @@ export class Figure {
           return [key, map] as const;
         }),
       ),
-      this.champion ? new GLTFLoader().loadAsync(new URL('./models/grip.glb', import.meta.url).href) : null,
+      official
+        ? new GLTFLoader().loadAsync(new URL('./models/glove.glb', import.meta.url).href)
+        : this.champion
+          ? new GLTFLoader().loadAsync(new URL('./models/grip.glb', import.meta.url).href)
+          : null,
+      this.podium ? new GLTFLoader().loadAsync(new URL('./models/glove.glb', import.meta.url).href) : null,
     ]);
     const byName = new Map(textures);
+    if (palms) {
+      const palm = palms.scene.children[0] as T.Mesh;
+      palm.material = new T.MeshStandardMaterial({
+        map: byName.get('skin'),
+        roughness: 0.68,
+        side: T.DoubleSide,
+      });
+      this.greetingHands = [palm.clone(), palm];
+      this.stage.add(...this.greetingHands);
+      if (!fist)
+        for (let i = 0; i < 2; i++)
+          this.wrists.push(part(this.stage, new T.CylinderGeometry(0.026, 0.032, 1, 16), 0xd79979));
+    }
     if (fist) {
       const left = fist.scene.children[0] as T.Mesh;
-      left.material = new T.MeshStandardMaterial({ map: byName.get('skin'), roughness: 0.62 });
+      left.material = official
+        ? new T.MeshStandardMaterial({ color: 0xebeae5, roughness: 0.85, side: T.DoubleSide })
+        : new T.MeshStandardMaterial({ map: byName.get('skin'), roughness: 0.62 });
       this.grips = [left.clone(), left];
       this.stage.add(...this.grips);
       for (let i = 0; i < 2; i++)
-        this.wrists.push(part(this.stage, new T.CylinderGeometry(0.026, 0.032, 1, 16), 0xbd896d));
+        this.wrists.push(
+          part(this.stage, new T.CylinderGeometry(0.026, 0.032, 1, 16), official ? 0xebeae5 : 0xbd896d),
+        );
     }
     model.scene.traverse((o) => {
       if (o instanceof T.Bone) {
@@ -169,21 +230,8 @@ export class Figure {
         this.bind.set(o.name, o.position.clone());
       }
       if (o instanceof T.SkinnedMesh) {
-        if (this.player) {
-          // Alternate fictional face, differentiated profile, jaw and hairline.
-          const pos = o.geometry.attributes.position;
-          for (let i = 0; i < pos.count; i++) {
-            const y = pos.getY(i),
-              x = pos.getX(i),
-              z = pos.getZ(i);
-            if (y < 1.545) continue;
-            const jaw = 1 - T.MathUtils.smoothstep(y, 1.57, 1.66);
-            pos.setXYZ(i, x * (1.05 + 0.076 * jaw), y + 0.006 * jaw, z - 0.005 * jaw);
-          }
-          o.geometry.computeVertexNormals();
-        }
         const map = byName.get(o.name);
-        if (this.champion && o.name === 'skin') {
+        if ((official || this.champion || this.podium) && o.name === 'skin') {
           const geo = o.geometry as T.BufferGeometry;
           const pos = geo.attributes.position;
           const index = geo.index!;
@@ -205,9 +253,7 @@ export class Figure {
               y = pos.getY(i),
               z = pos.getZ(i);
             if (z > 0.116 && y > 1.636 && y < 1.68) {
-              const aperture = Math.exp(
-                -(((Math.abs(x) - 0.031) / 0.019) ** 4 + ((y - 1.66) / 0.016) ** 4),
-              );
+              const aperture = Math.exp(-(((Math.abs(x) - 0.031) / 0.019) ** 4 + ((y - 1.66) / 0.016) ** 4));
               lids.setY(i, y + (1.657 - y) * 0.96 * aperture);
             }
             if (z < 0.101 || y > 1.646 || y < 1.55) continue;
@@ -238,9 +284,13 @@ export class Figure {
           emissive: o.name === 'skin' ? 0x28160f : o.name === 'formal' ? 0x080914 : 0x111111,
           emissiveMap: map,
         });
-        if (this.player && o.name === 'skin') mat.color.set(0xd7ad91);
+        if (official && o.name === 'hair') {
+          mat.emissive.setHex(0x212025);
+          mat.color.multiplyScalar(1.65);
+        }
+        if (this.player && o.name === 'skin') mat.color.set(0xfcece6);
         if (this.player && o.name === 'hair') {
-          mat.color.set(0xb89f89);
+          mat.color.set(0xf9ead5);
           mat.emissive.set(0x392d27);
         }
         if (o.name === 'formal') {
@@ -266,22 +316,10 @@ export class Figure {
               );
           };
         }
-        if (!this.champion && !this.player && o.name === 'skin') {
-          // White cotton gloves only on the wrist islands of the skin mesh.
-          mat.onBeforeCompile = (s) => {
-            s.vertexShader =
-              'varying float glove;\n' +
-              s.vertexShader.replace(
-                '#include <begin_vertex>',
-                '#include <begin_vertex>\n glove=step(.395,abs(position.x));',
-              );
-            s.fragmentShader =
-              'varying float glove;\n' +
-              s.fragmentShader.replace(
-                '#include <map_fragment>',
-                '#include <map_fragment>\n diffuseColor.rgb=mix(diffuseColor.rgb,vec3(.91,.895,.84),glove);',
-              );
-          };
+        if (official && o.name === 'skin') {
+          mat.roughness = 0.82;
+          mat.color.set(0xfff3ee);
+          mat.emissive.set(0x403437);
         }
         o.material = mat;
       }
@@ -290,14 +328,76 @@ export class Figure {
     this.stage.add(model.scene);
     this.pose();
   }
-  walk(distance: number, weight: number) {
-    this.phase = distance * 4.8;
-    this.weight = weight;
-    this.body.position.y = 0.91 + Math.sin(this.phase * 2) * weight * 0.009;
+  stand(wide = this.player) {
+    this.gloveClose = this.gloveTurn[0] = this.gloveTurn[1] = 0;
+    this.body.position.set(0, 0.91, 0);
+    this.body.rotation.set(0, 0, 0);
     for (const i of [0, 1]) {
-      const sign = 2 * i - 1;
-      this.targets[i].set(sign * 0.26, -0.067, 0.074 + sign * Math.sin(this.phase) * weight * 0.17);
+      const side = 2 * i - 1;
+      this.feet[i].set(side * (wide ? 0.166 : 0.108), 0, wide ? -side * 0.185 : 0);
+      this.footYaw[i] = side * (wide ? 0.24 : 0.095);
+      this.targets[i].set(0.236 * side, -0.09, 0.053);
     }
+  }
+  step(stride: Stride) {
+    const { x, z, yaw, swing, sway, feet } = stride;
+    this.group.position.x = x;
+    this.group.position.z = z;
+    this.group.rotation.y = yaw;
+    this.body.position.set(0.018 * sway, 0.908 - 0.043 * swing * swing, 0);
+    this.body.rotation.set(0.035 * Math.abs(swing), 0.061 * swing, -0.015 * sway);
+    for (const i of [0, 1]) {
+      const f = feet[i],
+        side = 2 * i - 1;
+      this.feet[i].set(f.x - x, f.lift, f.z - z).applyAxisAngle(Y, -yaw);
+      this.footYaw[i] = f.yaw - yaw;
+      this.targets[i].set(0.236 * side, -0.09 + 0.023 * Math.abs(swing), 0.053 - side * swing * 0.156);
+    }
+  }
+  private solveLeg(i: number, key: string) {
+    const get = (name: string) => this.bind.get(key + name)!.clone();
+    const bone = (name: string) => this.bones.get(key + name)!;
+    const shoe = this.shoes[i];
+    shoe.position.copy(this.feet[i]);
+    shoe.rotation.y = this.footYaw[i];
+    const shadow = this.contact[i];
+    if (shadow) {
+      shadow.rotation.set(-Math.PI / 2, shoe.rotation.y, 0, 'YXZ');
+      shadow.position.copy(shoe.position);
+      shadow.position.y = 0.007;
+      shadow.translateY(-0.038);
+      shadow.material.opacity = 0.83 - shoe.position.y * 7;
+    }
+    const thigh = get('Leg'),
+      shin = get('Shin'),
+      foot = get('Ankle');
+    const hip = thigh
+      .clone()
+      .add(this.body.position)
+      .sub(v(0, 0.91, 0));
+    const ankle = shoe.position.clone().add(v(0, foot.y, 0));
+    const axis = ankle.clone().sub(hip);
+    const d = axis.length(),
+      upper = thigh.distanceTo(shin),
+      lower = shin.distanceTo(foot);
+    const ratio = T.MathUtils.clamp((d * d + upper * upper - lower * lower) / (2 * d * upper), 0, 1);
+    axis.normalize();
+    const forward = v(0, 0, 1).applyAxisAngle(Y, shoe.rotation.y * 0.6);
+    forward.addScaledVector(axis, -forward.dot(axis)).normalize();
+    const knee = hip
+      .clone()
+      .addScaledVector(axis, Math.max(upper * ratio, (d * upper) / (upper + lower)))
+      .addScaledVector(forward, upper * Math.sqrt(1 - ratio * ratio));
+    for (const [name, origin, direction, target] of [
+      ['Leg', hip, shin.clone().sub(thigh), knee.clone().sub(hip)],
+      ['Shin', knee, foot.clone().sub(shin), ankle.clone().sub(knee)],
+    ] as const) {
+      const b = bone(name);
+      b.position.copy(origin);
+      b.quaternion.setFromUnitVectors(direction.normalize(), target.normalize());
+    }
+    bone('Ankle').position.copy(ankle);
+    bone('Ankle').quaternion.copy(shoe.quaternion);
   }
   pose() {
     if (!this.bones.size) return;
@@ -317,6 +417,10 @@ export class Figure {
         .sub(v(0, 0.91, 0))
         .applyQuaternion(torso)
         .add(this.body.position);
+    joint('Hip')
+      .position.copy(base('Hip'))
+      .add(this.body.position)
+      .sub(v(0, 0.91, 0));
     for (const k of ['Chest', 'Skull']) {
       const b = joint(k);
       b.position.copy(spine(base(k)));
@@ -325,15 +429,7 @@ export class Figure {
     }
     for (const [i, key] of ['Right', 'Left'].entries()) {
       const side = 2 * i - 1;
-      const leg = joint(key + 'Leg');
-      leg.rotation.set(
-        side * (this.player ? 0.22 : Math.sin(this.phase) * this.weight * 0.28),
-        0,
-        side * -0.083,
-      );
-      if (this.player) leg.rotation.z = side * 0.062;
-      const ankle = base(key + 'Leg').add(v(0, -0.9, 0).applyQuaternion(leg.quaternion));
-      this.shoes[i].position.set(ankle.x, Math.max(0, ankle.y - 0.04), ankle.z);
+      this.solveLeg(i, key);
       const arm = key + 'Arm',
         fore = key + 'ForeArm',
         hand = key + 'Hand';
@@ -341,6 +437,67 @@ export class Figure {
         b = base(fore),
         c = base(hand);
       const dest = this.targets[i].clone().applyQuaternion(torso).add(this.body.position);
+      const greeting = this.handshake !== undefined && this.podium;
+      if (this.podium) {
+        this.greetingHands[i].visible = greeting;
+        if (this.champion) this.grips[i].visible = !greeting;
+      }
+      if (greeting || (!this.player && !this.champion)) {
+        const glove = greeting ? this.greetingHands[i] : this.grips[i];
+        const weight = this.gloveTurn[i];
+        glove.scale.set(1, 1, side);
+        const rest = new T.Quaternion().setFromEuler(new T.Euler(1.52, -Math.PI / 2, 0, 'XYZ'));
+        const flat = new T.Quaternion().setFromEuler(
+          new T.Euler(0, -Math.PI / 2, (side * Math.PI) / 2, 'ZYX'),
+        );
+        glove.quaternion.copy(rest).slerp(flat, weight);
+        glove.morphTargetInfluences![0] = i === 1 ? this.gloveClose : 0;
+        if (greeting && i === 0) {
+          const clasp = new T.Quaternion().setFromAxisAngle(Y, -Math.PI / 2 + (this.champion ? 0.32 : -0.32));
+          glove.quaternion.copy(rest).slerp(clasp, this.handshake!);
+          glove.morphTargetInfluences![0] = 0.66 * T.MathUtils.smoothstep(this.handshake!, 0.9, 1);
+        }
+        glove.position.copy(dest);
+        const wrist = dest.clone().add(v(-0.087, 0, -0.034 * side).applyQuaternion(glove.quaternion));
+        const delta = wrist.clone().sub(a),
+          d = delta.length();
+        delta.normalize();
+        const pole = v(side * 0.49, -1, -0.82);
+        pole.addScaledVector(delta, -pole.dot(delta)).normalize();
+        const upper = base(arm).distanceTo(b),
+          foreLength = b.distanceTo(c);
+        const elbow = a
+          .clone()
+          .lerp(wrist, upper / (upper + foreLength))
+          .addScaledVector(pole, Math.sqrt(Math.max(0.0001, upper ** 2 - (d * 0.5) ** 2)));
+        // Stretch along the bind axis only, keeping the sleeve radius at the cuff.
+        const aim = (bone: T.Bone, origin: T.Vector3, bind: T.Vector3, to: T.Vector3) => {
+          const length = bind.length();
+          const target = to.clone().sub(origin);
+          const scale = target.length() / length;
+          const align = new T.Quaternion().setFromUnitVectors(Y, bind.normalize());
+          const rotate = new T.Quaternion().setFromUnitVectors(bind, target.normalize());
+          bone.matrixAutoUpdate = false;
+          bone.matrix
+            .compose(origin, rotate.multiply(align), v(1, scale, 1))
+            .multiply(new T.Matrix4().makeRotationFromQuaternion(align.invert()));
+          bone.matrixWorldNeedsUpdate = true;
+        };
+        aim(joint(arm), a, b.clone().sub(base(arm)), elbow);
+        aim(joint(fore), elbow, c.clone().sub(b), wrist);
+        const palm = joint(hand);
+        palm.position.copy(wrist);
+        palm.quaternion.setFromUnitVectors(
+          c.clone().sub(b).normalize(),
+          wrist.clone().sub(elbow).normalize(),
+        );
+        span(
+          this.wrists[i],
+          elbow.clone().lerp(wrist, 0.76),
+          dest.clone().add(v(-0.035, 0, -0.032 * side).applyQuaternion(glove.quaternion)),
+        );
+        continue;
+      }
       const dir = dest.clone().sub(a),
         length = dir.length();
       dir.normalize();
@@ -349,12 +506,7 @@ export class Figure {
       bend.addScaledVector(dir, -bend.dot(dir)).normalize();
       const depth = Math.sqrt(Math.max(0.0003, 0.336 ** 2 - length ** 2 * 0.25));
       const elbow = a.clone().lerp(dest, 0.44).addScaledVector(bend, depth);
-      if (!this.champion && !this.player && this.body.rotation.x > 0.05) {
-        // A bent referee rests the free hand on the rail. Keep the elbow
-        // above it even when the wrist is close to the shoulder in plan.
-        elbow.y = Math.max(elbow.y, 0.16 - this.group.position.y);
-        elbow.x += side * 0.074;
-      }
+
       const lower = dest.clone().sub(elbow).normalize();
       const wrist = dest.clone().addScaledVector(lower, -0.085);
       if (this.champion) {
@@ -372,6 +524,7 @@ export class Figure {
       }
       const point = (k: string, pos: T.Vector3, from: T.Vector3, to: T.Vector3) => {
         const bone = joint(k);
+        bone.matrixAutoUpdate = true;
         bone.position.copy(pos);
         bone.quaternion.setFromUnitVectors(from.normalize(), to.normalize());
       };
@@ -380,10 +533,7 @@ export class Figure {
       const palm = joint(hand);
       palm.position.copy(wrist);
       const fingers = lower.clone();
-      if (!this.champion && !this.player && this.body.rotation.x > 0.05) {
-        fingers.y = Math.max(fingers.y, -0.32);
-        fingers.z = Math.max(0.52, fingers.z);
-      }
+
       palm.quaternion.setFromUnitVectors(v(side * 0.391, -0.465, 0.844).normalize(), fingers.normalize());
     }
   }

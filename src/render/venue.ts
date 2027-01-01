@@ -29,7 +29,7 @@ function stand(theatre: boolean, soft: boolean) {
     g.fillStyle = '#fad796';
     g.fillRect(x - 5, 43, 10, 4);
   }
-  for (let row = 0; row < 4; row++) {
+  for (let row = 0; row < (soft ? 4 : 0); row++) {
     const y = 106 + row * 74;
     for (let n = -1; n <= 24; n++) {
       const x = (n + (row % 2) * 0.46) * 88;
@@ -198,6 +198,7 @@ export class Venue {
     this.group.traverse((obj) => {
       if (obj instanceof T.Mesh) {
         obj.geometry.dispose();
+        if (obj instanceof T.InstancedMesh) obj.material.map?.dispose();
         obj.material.dispose();
         if (obj instanceof T.InstancedMesh) obj.dispose();
       }
@@ -276,7 +277,7 @@ export class Venue {
         this.group.add(board);
       }
       if (!this.audience) continue;
-      const d = flip ? 3.6 : 4.62;
+      const d = flip ? 4.036 : 5.036;
       const wall = new T.Mesh(
         new T.PlaneGeometry(flip ? 9.36 : 7.35, 1.52),
         new T.MeshBasicMaterial({ map: this.audience, color: soft ? 0xacb6bd : 0xffffff }),

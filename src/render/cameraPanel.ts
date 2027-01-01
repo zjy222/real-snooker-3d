@@ -10,8 +10,8 @@ export const cameraPanel = `
     </div>
     <p id="cameraHint"></p>
     <small>常规背景 · 锦标赛与小剧院有现场观众，斯诺克对局配裁判。</small>
-    <label class="setting-row">手架与擦粉动作 · C<input type="checkbox" id="showHands"></label>
-    <label class="setting-row">沉浸视角 · 俯身与起身<input type="checkbox" id="immersive"></label>
+    <label class="setting-row">动态手架 · 擦粉 C · 好球 T · 致意 G<input type="checkbox" id="showHands"></label>
+    <label class="setting-row">沉浸视角 · 贴杆瞄准，起身后原地观察<input type="checkbox" id="immersive"></label>
     <details>
       <summary>镜头与舒适度</summary>
       <label class="setting-row">转向灵敏度 <b id="sensitivityValue"></b>
@@ -57,12 +57,26 @@ export function bindCameraPanel(
     fov.value = String(config.fov);
     fov.disabled = config.dynamicFov;
     lift.value = String(config.lift);
-    lift.disabled = config.follow;
-    label('liftValue').textContent = config.follow ? '跟拍中' : config.lift ? config.lift + ' cm' : '关闭';
+    lift.disabled = config.follow || config.immersive;
+    label('liftValue').textContent = config.immersive
+      ? '随起身'
+      : config.follow
+        ? '跟拍中'
+        : config.lift
+          ? config.lift + ' cm'
+          : '关闭';
     label('fovValue').textContent = config.dynamicFov ? '自动' : config.fov + '°';
     label('sensitivityValue').textContent = speed.value + '%';
     label('cameraHint').textContent = [
-      config.follow ? '跟随球路' : config.lift ? '出杆后轻抬视线' : '出杆后固定视角',
+      config.immersive
+        ? '起身观察'
+        : config.follow
+          ? config.hands
+            ? '留杆起身后跟拍'
+            : '跟随球路'
+          : config.lift
+            ? '出杆后轻抬视线'
+            : '出杆后固定视角',
       config.immersive ? '贴杆视角' : '转播运镜',
       config.dynamicFov ? '动态变焦' : '固定视野',
     ].join(' · ');

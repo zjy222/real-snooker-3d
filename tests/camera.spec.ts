@@ -136,6 +136,23 @@ describe('Broadcast camera and independent backgrounds', () => {
     expect(paths[1]).toEqual(paths[0]);
     expect(paths[2]).toEqual(paths[0]);
   });
+  it('holds through delivery, stands in place in immersive mode, then returns to address', () => {
+    const { camera, ctx, step } = rig({ hands: true, immersive: true, follow: false });
+    const start = camera.position.clone();
+    ctx.isSimulating = true;
+    for (let i = 0; i < 20; i++) step();
+    expect(camera.position.distanceTo(start)).toBeLessThan(1e-6);
+    for (let i = 0; i < 100; i++) step();
+    expect(camera.position.y).toBeCloseTo(0.83);
+    const standing = camera.position.clone();
+    for (let i = 0; i < 45; i++) step();
+    expect(camera.position.distanceTo(standing)).toBeLessThan(1e-6);
+    ctx.isSimulating = false;
+    step();
+    expect(camera.position.distanceTo(standing)).toBeLessThan(0.005);
+    for (let i = 0; i < 48; i++) step();
+    expect(camera.position.distanceTo(start)).toBeLessThan(1e-6);
+  });
   it('keeps the default broadcast follow, zoom and flyover', () => {
     const { director, camera, ctx, step } = rig({});
     const start = camera.position.clone();

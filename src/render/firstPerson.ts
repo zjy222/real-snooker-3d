@@ -1,3 +1,4 @@
+import { bridgeWeights, deliveryAt } from './strokePose';
 import { bridgeContact, dressHand, tailoredSleeve } from './atelier';
 import * as T from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
@@ -7,6 +8,7 @@ import { findBridge } from './bridge';
 import { complexion } from './people';
 
 const blend = (v: number, a: number, b: number) => T.MathUtils.smoothstep(v, a, b);
+const UP = new T.Vector3(0, 1, 0);
 const skin = new T.MeshStandardMaterial({ roughness: 0.61, emissive: 0x1d0e07 });
 const shirt = new T.MeshStandardMaterial({ color: 0xf1f2ee, roughness: 0.84, emissive: 0x292821 });
 const silver = new T.MeshStandardMaterial({ color: 0xd2cabc, metalness: 0.89, roughness: 0.21 });
@@ -105,7 +107,17 @@ export class FirstPerson {
   private palm?: T.Mesh;
   private pads = bridgeContact();
   private cuff?: T.Group;
-  private fitting = false;
+  private atTable = false;
+  private hadCue = false;
+  private entry = 0;
+  private previousAnchor = new T.Vector3();
+  private planted = new T.Vector3();
+  private plantedYaw = 0;
+  private saddle = new T.Vector3();
+  private plantedKind?: NonNullable<ReturnType<typeof findBridge>>['kind'];
+  private replant = 0;
+  private readonly side = new T.Vector3();
+  private readonly shotRotation = new T.Quaternion();
   private heel = 0;
   private settling = 0;
   private pitch = 0;
@@ -122,7 +134,7 @@ export class FirstPerson {
   get chalking() {
     return this.dust.visible;
   }
-  private release = 1;
+  private release = 0;
   private anchor = new T.Vector3();
   private origin = new T.Vector3();
   private dir = new T.Vector3();
@@ -163,7 +175,7 @@ export class FirstPerson {
       .catch(() => loader.loadAsync(new URL('./models/bridge.glb', import.meta.url).href))
       .then((asset) => {
         const mesh = asset.scene.children[0] as T.Mesh;
-        dressHand(mesh, skin.clone());
+        this.saddle = dressHand(mesh, skin.clone());
         this.palm = mesh;
         this.bridge.add(mesh);
         this.handReady = true;
@@ -236,35 +248,44 @@ export class FirstPerson {
   place(balls: readonly BallState[], contact: Vec3, angle: number, pitch: number) {
     this.pose = findBridge(TABLE, balls, contact, angle, pitch);
     const p = this.pose;
-    if (!p) return;
+    this.side.set(Math.sin(angle), 0, Math.cos(angle));
+    this.origin.set(contact.x, contact.z, -contact.y);
+    this.dir.set(Math.cos(angle) * Math.cos(pitch), -Math.sin(pitch), -Math.sin(angle) * Math.cos(pitch));
     this.pitch = pitch;
-    this.bridge.rotation.set(0, p.angle, 0);
+    if (!p) return;
+
     this.anchor.set(p.x, p.base, p.z);
-    this.pads.visible = p.kind !== 'rail' && this.heel < 0.05;
+
     const heelX = p.x - 0.106 * Math.cos(p.angle) - 0.108 * Math.sin(p.angle);
     const heelZ = p.z + 0.106 * Math.sin(p.angle) - 0.108 * Math.cos(p.angle);
     const over = Math.max(Math.abs(heelX) - TABLE.halfLength, Math.abs(heelZ) - TABLE.halfWidth);
     this.heel = p.kind === 'rail' ? 0 : blend(over, -0.054, 0.006);
     this.wrist.position.y = 0.024 + Math.max(-0.008, p.lift * 0.88) + 0.044 * this.heel;
     this.wrist.rotation.z = -0.058 + Math.max(0, p.lift) * 1.3 - 0.21 * this.heel;
-    this.wrist.rotation.y = -0.91;
-    this.fitting = p.kind === 'rail';
-    this.articulate(0);
-    this.origin.set(contact.x, contact.z, -contact.y);
-    this.dir.set(Math.cos(angle) * Math.cos(pitch), -Math.sin(pitch), -Math.sin(angle) * Math.cos(pitch));
+    this.wrist.rotation.y = p.kind === 'rail' ? -0.66 : p.kind === 'masse' ? -1.14 : -0.91;
+    this.pads.visible = p.kind !== 'rail' && this.heel < 0.05;
   }
 
   private articulate(settle: number) {
     const morph = this.palm?.morphTargetInfluences;
     if (!morph || !this.pose) return;
-    const h = this.pose.lift;
-    morph[0] = Math.min(1.2, Math.max(0, -h / 0.02));
-    morph[1] = Math.min(1.95, Math.max(0, h / 0.055));
-    morph[2] = this.heel;
-    for (let i = 0; i < 4; i++) morph[3 + i] = settle * (0.52 + 0.14 * i);
+    const weights = bridgeWeights(this.pose, this.heel, settle);
+    const dict = this.palm!.morphTargetDictionary!;
+    for (const [key, value] of Object.entries(weights)) {
+      if (dict[key] !== undefined) morph[dict[key]] = value;
+    }
   }
 
-  update(cue: T.Group, allowed: boolean, playing: boolean, dt: number, abort: boolean) {
+  update(
+    cue: T.Group,
+    allowed: boolean,
+    playing: boolean,
+    dt: number,
+    abort: boolean,
+    shotAge?: number,
+    stand = false,
+    stroking = false,
+  ) {
     if (!allowed || abort || playing) this.chalkTime = 3;
     const t = this.chalkTime;
     this.chalkTime += dt;
@@ -302,61 +323,111 @@ export class FirstPerson {
       this.right.rotation.set(-0.21, 3.52, -0.41 + 0.08 * Math.sin(t * 23), 'YXZ');
       this.right.position.set(0.027, 0.014, 0.009).applyQuaternion(this.right.quaternion).negate().add(pos);
     }
-    if (!allowed || abort) this.release = 1;
-    if (!playing) {
-      this.bridge.visible = allowed && cue.visible && !!this.pose && this.handReady;
-      if (!abort && this.bridge.visible && this.release > 0) {
-        this.settling = 0.18;
-        if (this.pitch > 0) this.foley?.('sleeve');
-      }
-      this.settling = Math.max(0, this.settling - dt);
-      const up = blend(this.settling, 0, 0.18);
-      this.articulate(up);
-      this.bridge.position.copy(this.anchor);
-      this.bridge.position.y += up * 0.016;
-      this.pads.material.opacity = 0.81 * (1 - up);
-      this.address = Math.max(0, this.origin.distanceTo(cue.position) - 0.008);
-      this.release = this.bridge.visible ? 0 : 1;
+    if (!allowed) {
+      this.bridge.visible = this.hadCue = this.atTable = false;
       return;
     }
-    this.release += dt;
-    const r = this.release;
-    this.bridge.visible = allowed && r < 0.46;
-    if (!this.bridge.visible) return;
-    const lift = blend(r, 0.21, 0.46);
-    this.articulate(lift);
-    this.pads.visible = !this.fitting && r < 0.21;
-    const delivery =
-      (0.054 + Math.min(0.044, this.address * 0.33)) *
-      Math.cos(this.pitch) *
-      blend(r, 0, 0.064) *
-      (1 - blend(r, 0.103, 0.26));
-    cue.visible = r < 0.39;
-    cue.position.copy(this.origin).addScaledVector(this.dir, delivery - 0.42 * lift);
-    cue.position.y += lift * 0.19;
-    cue.position.y = Math.max(0.006, cue.position.y);
-    this.bridge.position.copy(this.anchor).addScaledVector(this.dir, -0.49 * lift);
-    this.bridge.position.y += 0.09 * lift;
+    if (!playing) {
+      const returning = this.release > 0;
+      this.hadCue = cue.visible;
+      this.bridge.visible = cue.visible && !!this.pose && this.handReady;
+      if (this.bridge.visible && this.pose) {
+        const entering = !this.atTable || returning;
+        const change =
+          this.plantedKind !== this.pose.kind || this.anchor.distanceTo(this.previousAnchor) > 0.038;
+        if (entering) {
+          this.entry = returning ? 0.54 : 0.29;
+          this.settling = this.entry;
+          this.replant = 0;
+          if (this.pitch > 0) this.foley?.('sleeve');
+        } else if (change) {
+          this.replant = 0.17;
+        }
+        this.previousAnchor.copy(this.anchor);
+        this.replant = stroking || abort ? 0 : Math.max(0, this.replant - dt);
+        this.settling = stroking || abort ? 0 : Math.max(0, this.settling - dt);
+        const up = blend(this.settling, 0, this.entry);
+        const adjust = blend(this.replant, 0, 0.17);
+        const free = Math.max(up, adjust * 0.48);
+        this.articulate(free);
+        // Let the V follow fine adjustments while the supporting fingers stay on the cloth.
+        const yaw = this.pose.angle;
+        if (entering || change || Math.cos(yaw - this.plantedYaw) < 0.9982) {
+          this.planted.copy(this.anchor);
+          this.plantedYaw = yaw;
+          this.plantedKind = this.pose.kind;
+        }
+        this.saddle.subVectors(this.anchor, this.planted).clampLength(0, 0.008);
+        this.planted.copy(this.anchor).sub(this.saddle);
+        this.bridge.rotation.set(0, this.plantedYaw, 0);
+        this.saddle.applyAxisAngle(UP, -this.plantedYaw);
+        this.bridge.position
+          .copy(this.planted)
+          .addScaledVector(this.dir, -0.115 * up)
+          .addScaledVector(this.side, -0.09 * up);
+        this.bridge.position.y += 0.074 * up + 0.022 * adjust;
+        this.pads.material.opacity = 0.81 * (1 - free);
+        this.address = Math.max(0, this.origin.distanceTo(cue.position) - 0.008);
+        this.shotRotation.copy(cue.quaternion);
+        if (up > 0) {
+          cue.position.addScaledVector(this.side, 0.21 * up).addScaledVector(this.dir, -0.22 * up);
+          cue.position.y += 0.165 * up;
+        }
+      } else if (cue.visible) this.shotRotation.copy(cue.quaternion);
+      this.atTable = this.bridge.visible;
+      this.release = 0;
+      return;
+    }
+    if (!this.hadCue || shotAge === -1) {
+      this.bridge.visible = false;
+      this.atTable = this.hadCue = false;
+      return;
+    }
+    const age = (this.release = shotAge ?? this.release + dt);
+    const k = deliveryAt(age);
+    const visible = this.atTable && age < 0.94;
+    this.bridge.visible = visible;
+    if (visible) {
+      this.articulate(k.release);
+      this.pads.material.opacity = 0.81 * (1 - k.release);
+      this.bridge.position
+        .copy(this.planted)
+        .addScaledVector(this.dir, -0.33 * k.withdraw)
+        .addScaledVector(this.side, -0.32 * k.withdraw);
+      this.bridge.position.y += 0.044 * k.release + 0.107 * k.withdraw;
+      this.bridge.rotation.z = 0.18 * k.withdraw;
+    } else this.atTable = false;
+    // Carry the same full-size cue away from the bridge rather than despawning it.
+    const retreat = stand ? 0 : blend(age, 0.71, 1.24);
+    cue.visible = stand || age < 1.24;
+    if (!cue.visible) return;
+    const through = (0.054 + Math.min(0.044, this.address * 0.33)) * Math.cos(this.pitch) * k.through;
+    cue.position
+      .copy(this.origin)
+      .addScaledVector(this.dir, through - 0.23 * k.shoulder - 0.59 * retreat)
+      .addScaledVector(this.side, 0.31 * k.shoulder + 0.32 * retreat);
+    cue.position.y = Math.max(0.006, cue.position.y + 0.088 * k.release + 0.186 * k.stand);
+    const carry = new T.Vector3(this.dir.x, 0.045, this.dir.z)
+      .normalize()
+      .addScaledVector(this.side, -0.24)
+      .normalize();
+    cue.quaternion
+      .copy(this.shotRotation)
+      .slerp(new T.Quaternion().setFromUnitVectors(new T.Vector3(1, 0, 0), carry), k.shoulder);
   }
   hide() {
-    this.dust.visible = this.bridge.visible = false;
-    this.release = 1;
+    this.dust.visible = this.bridge.visible = this.atTable = this.hadCue = false;
+    this.release = 0;
     this.chalkTime = 3;
   }
   occlusion(blocked: boolean) {
     if (!this.bridge.visible && blocked) return;
-    const hidden = blocked && this.pose?.kind === 'masse';
-    if (this.pads.userData.hidden === hidden) return;
-    this.pads.userData.hidden = hidden;
-    this.bridge.traverse((obj) => {
-      if (!(obj instanceof T.Mesh) || obj === this.pads || obj.userData.alpha < 1) return;
-      const m = obj.material;
-      if (m.transparent !== hidden) {
-        m.transparent = hidden;
-        m.depthWrite = !hidden;
-        m.opacity = hidden ? 0.105 : 1;
-        m.needsUpdate = true;
-      }
-    });
+    const hidden =
+      blocked && (this.pose?.kind === 'masse' || this.pose?.kind === 'raised' || this.pose?.kind === 'rail');
+    const material = this.palm?.material;
+    if (material instanceof T.MeshStandardMaterial && material.transparent !== hidden) {
+      material.transparent = hidden;
+      material.needsUpdate = true;
+    }
   }
 }

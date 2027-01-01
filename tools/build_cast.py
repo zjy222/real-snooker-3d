@@ -23,8 +23,12 @@ def obj(path):
         if key=='f':groups.setdefault(group,[]).append([(int(p.split('/')[0])-1,int(p.split('/')[1])-1) for p in args])
     return np.array(pts),np.array(uv),groups
 mesh,uv,groups=obj(src/'3dobjs/base.obj')
-for sex,weight in [('asian',.74),('caucasian',.26)]:
-    for l in gzip.open(src/('targets/macrodetails/'+sex+'-male-young.target.gz'),'rt'):
+official='--official' in sys.argv
+visitor='--visitor' in sys.argv
+profile=[('caucasian','young',.6),('caucasian','old',.4)] if official else [('asian','young',.74),('caucasian','young',.26)]
+if visitor:profile=[('caucasian','young',1.)]
+for sex,age,weight in profile:
+    for l in gzip.open(src/('targets/macrodetails/'+sex+'-male-'+age+'.target.gz'),'rt'):
         if l[0].isdigit():
             i,x,y,z=l.split()
             mesh[int(i)]+=np.array([x,y,z],float)*weight
@@ -42,7 +46,7 @@ def fit(folder):
             key,a,b,d=l.split()
             i='xyz'.index(key[0])
             scale[i]=abs(mesh[int(a),i]-mesh[int(b),i])/float(d)
-    maps=np.array([l.split() for l in text.split('verts 0')[1].strip().splitlines()[:len(base)]],float)
+    maps=np.array([l.split() for l in text.split('verts 0')[1].splitlines() if len(l.split())==9][:len(base)],float)
     ids=maps[:,:3].astype(int)
     bary=maps[:,3:6]
     pts=(mesh[ids]*bary[:,:,None]).sum(1)+maps[:,6:]*scale
@@ -107,7 +111,7 @@ class Model:
 
 rig={'Chest':np.array([0.,.25,0.]),'Skull':joint('head'),'Hip':np.array([0.,.25,0.])}
 for side,s in [('Left','l'),('Right','r')]:
-    for key,j in [('Arm','shoulder'),('ForeArm','elbow'),('Hand','hand'),('Leg','upper-leg')]:
+    for key,j in [('Arm','shoulder'),('ForeArm','elbow'),('Hand','hand'),('Leg','upper-leg'),('Shin','knee'),('Ankle','ankle')]:
         rig[side+key]=joint(s+'-'+j)
 weights=np.zeros((len(mesh),len(rig)))
 source=json.load(open(src/'rigs/standard/weights.mixamo.json'))['weights']
@@ -116,10 +120,19 @@ for name,items in source.items():
     if key=='Head':key='Skull'
     if key=='Hips':key='Hip'
     if 'Hand' in key:key=key.split('Hand')[0]+'Hand'
-    if any(x in key for x in ['Leg','Foot','Toe']):key=('Left' if 'Left' in key else 'Right')+'Leg'
+    if key.endswith('UpLeg'):key=key.replace('UpLeg','Leg')
+    elif key.endswith('Leg'):key=key.replace('Leg','Shin')
+    elif 'Foot' in key or 'Toe' in key:key=('Left' if 'Left' in key else 'Right')+'Ankle'
     i=list(rig).index(key) if key in rig else 0
     for a,b in items:weights[int(a),i]+=float(b)
-def world(pts):return (pts+[0,8.1851,-.08])*.107
+def world(pts):
+    result=(pts+[0,8.1851,-.08])*.107
+    if official or visitor:
+        # Keep the wrist, shoulder and eye landmarks in the common actor space.
+        y=result[...,1]
+        anchors=[0,.075,.988,1.49,2.0] if official else [0,.078,1.0,1.498,2.0]
+        result[...,1]=np.interp(y,anchors,[0,.073,.935,1.407,3.407-anchors[3]])
+    return result
 m=Model()
 joints=[m.node(name=k,translation=world(p).tolist()) for k,p in rig.items()]
 ibm=np.tile(np.eye(4),(len(rig),1,1))
@@ -127,14 +140,23 @@ ibm[:,3,:3]=-world(np.array(list(rig.values())))
 m.doc['skins']=[dict(joints=joints,inverseBindMatrices=m.array(ibm.reshape(-1,16),kind='MAT4'))]
 face=[f for f in body if all(mesh[i,1]>5.64 and abs(mesh[i,0])<1.04 for i,_ in f)]
 def hands(sign):
+    if official and sign==1:
+        # Cut perpendicular to the forearm, behind the wrist. An axis-aligned
+        # crop through this sloping hand would sever the base of the thumb.
+        a=joint('l-hand')
+        axis=a-joint('l-elbow')
+        depth=(mesh-a)@(axis/np.linalg.norm(axis))
+        return [f for f in body if all(depth[i]>-.42 and mesh[i,0]>3.6 and mesh[i,1]<3.45 for i,_ in f)]
     return [f for f in body if all(mesh[i,0]*sign>4.06 and mesh[i,1]<2.55 for i,_ in f)]
 m.add('skin',world(mesh),uv,face+hands(1)+hands(-1),weights)
-for name,folder in [('formal','clothes/male_elegantsuit01'),('hair','hair/short01'),
+for name,folder in [('formal','clothes/male_elegantsuit01'),('hair','hair/short04' if official else 'hair/short02' if visitor else 'hair/short01'),
                     ('brows','eyebrows/eyebrow003'),('eyes','eyes/high-poly')]:
     pts,st,fs,w=fit(folder)
     if name!='formal':w[:]=0;w[:,1]=1
     m.add(name,world(pts),st,fs,w)
-m.write('cast')
+m.write('official' if official else 'visitor' if visitor else 'cast')
+if visitor:sys.exit(0)
+
 
 # Pose the hand from the anatomical joint markers. Preserve the normal thickness
 # at each knuckle using off-axis anchors rather than flattening the mesh.
@@ -152,6 +174,29 @@ def pose(grip):
         for i in range(4):
             y=27-18*i
             digits.append([(-4-i*2,y,-17),(26-i*2,y,-14),(36-i*2,y,8),(13-i*2,y,17)])
+    if official:
+        # Local X along the fingers, Y towards the thumb and Z into the palm.
+        # Grip centre is also the centre of a 52.5 mm ball.
+        target=[[-87,0,-34],[-342,0,-37]]
+        digits=[[(-57,22,-18),(-40,34,-3),(-19,31,13),(-3,22,26)]]
+        for k in range(4):
+            y=27-k*18
+            offset=[5,0,1,10][k]
+            digits.append([(-11-offset,y,-34),(24-offset,y,-27),(34-offset,y,-3),(25-offset,y,18)])
+        if grip==1:
+            digits=[[(-57,22,-18),(-38,37,-7),(-16,44,2),(2,39,7)]]
+            for k in range(4):
+                y=27-k*18
+                offset=[4,0,5,15][k]
+                digits.append([(-10-offset,y,-34),(29-offset,y,-29),(50-offset,y,-17),(65-offset,y,-6)])
+    if grip==3:
+        # Spread greeting hand: palm faces away, thumb extends from the thenar.
+        target=[[-87,0,-34],[-342,0,-37]]
+        digits=[[(-60,27,-24),(-40,48,-20),(-21,63,-19),(-5,72,-16)]]
+        for k in range(4):
+            y=29-k*19
+            offset=[6,0,6,21][k]
+            digits.append([(-9-offset*.3,y,-34),(29-offset*.5,y*1.14,-34),(54-offset*.8,y*1.27,-32),(75-offset,y*1.36,-29)])
     for i,chain in enumerate(digits):
         for j,d in enumerate(chain):
             a=joint('l-finger-%d-%d'%(i+1,j+1))
@@ -162,6 +207,7 @@ def pose(grip):
                 target.append(np.array(d)+[1,12,0])
     source.append(joint('l-hand')+[.25,.08,0])
     target.append([-74,0,-29] if grip else [-77,48,-88])
+    if official:target[-1]=[-87,0,-60]
     fs=hands(1)
     ids=np.unique([a for f in fs for a,b in f])
     pts=mesh.copy()
@@ -200,27 +246,47 @@ def pose(grip):
     if not grip:pts[ids,1]=np.maximum(.2,pts[ids,1])
     h=Model()
     h.add('palm',pts/1000,uv,fs)
+    if official:
+        # Regularise the proximal end and tuck the open edge inside the cuff.
+        a=joint('l-hand')
+        axis=a-joint('l-elbow')
+        axis/=np.linalg.norm(axis)
+        side=joint('l-finger-2-1')-joint('l-finger-5-1')
+        side-=axis*(axis@side)
+        side/=np.linalg.norm(side)
+        normal=np.cross(axis,side)
+        local=(mesh[ids]-a)@np.stack((axis,side,normal)).T
+        weight=np.clip((.5-local[:,0])/.49,0,1)[:,None]
+        aligned=local*np.array([72.,104.,92.])+np.array([-84.,0.,-34.])
+        pts[ids]+=weight*(aligned-pts[ids])
+        if grip==1:
+            # The same hand at a lower tessellation for the upper rows.
+            _,ix=np.unique(np.rint(pts[ids]/8),axis=0,return_inverse=True)
+            ix=ix.reshape(-1)
+            p=np.zeros((max(ix)+1,3))
+            np.add.at(p,ix,pts[ids])
+            p/=np.bincount(ix)[:,None]
+            tri=np.array([(f[0][0],f[j][0],f[j+1][0]) for f in fs for j in range(1,len(f)-1)])
+            tri=ix[np.searchsorted(ids,tri)]
+            tri=tri[(tri[:,0]!=tri[:,1])&(tri[:,1]!=tri[:,2])&(tri[:,0]!=tri[:,2])]
+            (out/'clap.json').write_text(json.dumps([p.round().astype(int).flatten().tolist(),tri.flatten().tolist()],separators=(',',':')))
+        return pts/1000
     h.write('grip' if grip else 'bridge')
 source_weights=source
-pose(0)
-pose(1)
-
-# Mesh clustering for distant spectators. Preserve small facial landmarks and garment folds.
-def cluster(points,faces,grid):
-    tris=np.array([(f[0][0],f[j][0],f[j+1][0]) for f in faces for j in range(1,len(f)-1)])
-    indices=np.unique(tris)
-    _,mapping=np.unique(np.rint(points[indices]/grid),axis=0,return_inverse=True)
-    mapping=mapping.flatten()
-    averages=np.zeros((max(mapping)+1,3))
-    np.add.at(averages,mapping,points[indices])
-    averages/=np.bincount(mapping)[:,None]
-    tri=mapping[np.searchsorted(indices,tris)]
-    tri=tri[(tri[:,0]!=tri[:,1])&(tri[:,1]!=tri[:,2])&(tri[:,0]!=tri[:,2])]
-    return [np.rint(averages*1000).astype(int).flatten().tolist(),tri.flatten().tolist()]
-head=world(mesh)-[0,1.645,.057]
-cap,_,cap_faces,_=fit('hair/short01')
-coat,_,coat_faces,_=fit('clothes/male_elegantsuit01')
-torso=world(coat)-[0,.935,0]
-coat_faces=[f for f in coat_faces if all(torso[i,1]>-.03 and abs(torso[i,0])<.245 for i,_ in f)]
-gallery=[cluster(head,face,.022),cluster(world(cap)-[0,1.645,.057],cap_faces,.025),cluster(torso,coat_faces,.048)]
-(out/'gallery.json').write_text(json.dumps(gallery,separators=(',',':')))
+if official:
+    open_hand=pose(1)
+    hold=pose(2)
+    glove=Model()
+    fs=hands(1)
+    glove.add('glove',open_hand,uv,fs)
+    iv=np.array(list(dict.fromkeys(pair for f in fs for pair in f)))[:,0]
+    glove.doc['meshes'][0]['primitives'][0]['targets']=[dict(POSITION=glove.array((hold-open_hand)[iv]))]
+    glove.write('glove')
+    fingers=pose(3)
+    salute=Model()
+    salute.add('Acknowledgement',fingers,uv,fs)
+    salute.doc['meshes'][0]['primitives'][0]['targets']=[dict(POSITION=salute.array((open_hand-fingers)[iv]))]
+    salute.write('salute')
+else:
+    pose(0)
+    pose(1)

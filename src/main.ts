@@ -1793,8 +1793,12 @@ class SnookerApp {
     if (!this.isMatchMode() || Date.now() - this.lastSalute < 1400) return;
     this.lastSalute = Date.now();
     this.sound.unlock();
-    if (kind === 'tap') this.sound.knock();
+    const { isStroking, isSelectingTip } = this.strokeCtrl.getReadout();
+    const animated = !isStroking && !isSelectingTip && !this.review.active &&
+      this.sceneMgr.acknowledge(kind, () => this.sound.knock());
+    if (kind === 'tap' && !animated) this.sound.knock();
     if (this.appMode === 'online_1v1') this.onlineClient.salute(kind);
+    if(animated)return;
     this.desk.salute(
       this.appMode === 'local_1v1'
         ? this.getPlayerLabel(
@@ -3308,6 +3312,7 @@ class SnookerApp {
       dt,
       this.isPlacingCueBall,
       viewingTable || (this.isPlacingCueBall && !!this.matchState.tour?.anywhere),
+      readout.isStroking && !aiActive && !onlineRemoteActive,
     );
     const cam = this.sceneMgr.camera;
     const camElems = cam.matrixWorld.elements;

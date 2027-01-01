@@ -30,6 +30,7 @@ import type {
 import { Solver } from '../simulation/solver';
 import { ClothPile } from './clothPile';
 import { FirstPerson } from './firstPerson';
+import { Courtesy } from './courtesy';
 import { Referee, returnsFor } from './referee';
 import type { Pace } from '../physics/cloth';
 import {
@@ -88,6 +89,13 @@ export class SnookerSceneManager {
   private bloomPass: UnrealBloomPass;
   private cueStick: THREE.Group;
   readonly hands: FirstPerson;
+  private courtesy: Courtesy;
+
+  acknowledge(kind:'tap'|'sorry',knock:()=>void) {
+    if (!this.cameraSettings.hands || this.hands.chalking || this.reviewing ||
+        this.isIntroPlaying() || this.cameraMode !== 'aim') return false;
+    return this.courtesy.play(kind,knock);
+  }
   private visitor?:Striker;
   private official?: Referee;
   private staff=false;
@@ -159,7 +167,10 @@ export class SnookerSceneManager {
 
   configureCamera(settings: CameraSettings) {
     this.cameraSettings = settings;
-    if (settings.hands) this.hands.load();
+    if (settings.hands) {
+      this.hands.load();
+      this.courtesy.load();
+    } else this.courtesy.cancel();
     this.camDirector.configure(settings);
     this.venue.setDetail(settings.background);
     this.showStaff(this.staff);
@@ -211,7 +222,6 @@ export class SnookerSceneManager {
     this.trim = tableGroup.getObjectByName('arena_trim')!;
     this.venue = new Venue(this.scene, this.cameraSettings.background);
     if (!this.cameraSettings.follow) this.spectatorMode = 'tv_baulk';
-    this.configureCamera(this.cameraSettings);
 
     for (const p of TABLE.pockets) {
       const hood = tableGroup.getObjectByName(`pocket_hood_${p.id}`);
@@ -239,6 +249,8 @@ export class SnookerSceneManager {
 
     this.cueStick = this.buildCueStick();
     this.scene.add(this.cueStick);
+    this.courtesy=new Courtesy(this.scene,this.camera,this.cueStick);
+    this.configureCamera(this.cameraSettings);
 
     this.restMesh = this.buildBrassRest();
     this.restMesh.visible = false;
@@ -1252,6 +1264,7 @@ export class SnookerSceneManager {
     dt: number,
     isPlacingCueBall = false,
     fullTable = false,
+    stroking = false,
   ): void {
     this.reviewing=false;
     const cue = balls.find((b) => b.id === 'cue' && b.status === 'on_table');
@@ -1290,10 +1303,17 @@ export class SnookerSceneManager {
       !isPlacingCueBall&&!fullTable&&!this.isIntroPlaying()&&!this.restMesh.visible&&this.cameraSettings.hands;
     if(visiting&&!this.visitor)this.visitor=new Striker(this.scene);
     this.visitor?.frame(visiting,this.camera,this.cueStick,isSimulating,this.hands.support,aimAngle,dt);
-    this.hands.update(this.cueStick,!this.restMesh.visible&&this.cameraSettings.hands && this.cameraMode==='aim' &&
-      !isOpponentTurn && !isPlacingCueBall && !fullTable && !this.isIntroPlaying(),
-      isSimulating,dt,isSelectingTip);
-    if(this.hands.chalking)this.aimGroup.visible=false;
+    const cancelGesture=stroking || isSelectingTip || this.cameraMode!=='aim' || fullTable ||
+      this.hands.rubbing || this.isIntroPlaying() || !this.cameraSettings.hands;
+    if(this.courtesy.update(dt,cancelGesture) && !isOpponentTurn){
+      this.hands.hide();
+      this.cueStick.visible=this.restMesh.visible=this.aimGroup.visible=false;
+    } else {
+      this.hands.update(this.cueStick,!this.restMesh.visible&&this.cameraSettings.hands && this.cameraMode==='aim' &&
+        !isOpponentTurn && !isPlacingCueBall && !fullTable && !this.isIntroPlaying(),
+        isSimulating,dt,isSelectingTip,this.camDirector.deliveryTime,this.cameraSettings.immersive,stroking);
+      if(this.hands.chalking)this.aimGroup.visible=false;
+    }
     if (this.cueStick.visible && cue) {
       const aiming = !isOpponentTurn && this.cameraMode === 'aim' && !fullTable;
       const blocked = aiming && this.cueSightline.blocked(this.camera, cue.pos, balls, aimAngle);
@@ -1351,6 +1371,7 @@ export class SnookerSceneManager {
 
   hideEquipment(){
     this.reviewing=true;
+    this.courtesy.cancel();
     this.visitor?.hide();
     this.hands.hide();
     this.cueStick.visible=this.restMesh.visible=this.aimGroup.visible=this.placementGroup.visible=false;

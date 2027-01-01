@@ -1,3 +1,4 @@
+import { deliveryAt } from './strokePose';
 import * as THREE from 'three';
 import { cameraSettings, type CameraSettings } from './cameraSettings';
 import { isEight, BALL_RADIUS, BAULK_LINE_X, HALF_LENGTH, HALF_WIDTH } from './tableProfile';
@@ -38,11 +39,20 @@ function easeOutCubic(t: number): number {
 export class SnookerCameraDirector {
   private settings = cameraSettings(null, false);
   private heldTime = 0;
+  private strikeEye = new THREE.Vector3();
+  private strikeAim = new THREE.Vector3();
+  private strikeAge = -1;
+  get deliveryTime() {
+    return this.strikeAge;
+  }
+  private get firstPersonRise() {
+    return this.settings.immersive || (this.settings.hands && this.settings.follow);
+  }
   private heldLift = 0;
   private heldFov = 38;
 
   configure(settings: CameraSettings) {
-    if (this.lastLogicalMode === 'shot_static' && !settings.lift && this.heldLift) {
+    if (this.lastLogicalMode === 'shot_static' && !settings.lift && this.heldLift && !settings.immersive) {
       this.actionCamPos.copy(this.currentPos);
       this.heldLift = 0;
     }
@@ -162,9 +172,18 @@ export class SnookerCameraDirector {
 
     // 2. Determine current logical camera mode
     const logicalMode = this.resolveLogicalMode(ctx);
+    if (!ctx.isSimulating || ctx.isOpponentTurn || ctx.playerView !== 'aim') this.strikeAge = -1;
+    else if (this.strikeAge >= 0) this.strikeAge += safeDt;
+    else if (this.lastLogicalMode === 'player_aim' && this.initialized) {
+      this.strikeAge = 0;
+      this.strikeEye.copy(this.currentPos);
+      this.strikeAim.copy(this.currentLook);
+      this.heldFov = this.currentFov;
+    }
     if (logicalMode !== this.lastLogicalMode || !this.initialized) {
       this.beginTransition(this.getTransitionDuration(this.lastLogicalMode, logicalMode));
       if (logicalMode === 'shot_follow') {
+        if (this.strikeAge >= 0 && this.firstPersonRise) this.transitionActive = false;
         physToThree(cuePos, this.actionFocus);
         this.actionCamPos.copy(this.currentPos);
       } else if (logicalMode === 'shot_static') {
@@ -186,8 +205,7 @@ export class SnookerCameraDirector {
         this.heldTime = 0;
         this.heldLift =
           ctx.playerView === 'aim' && !ctx.isOpponentTurn
-            ? this.settings.immersive && this.settings.follow ? .51
-              : Math.min(this.settings.lift / 100, this.actionCamPos.distanceTo(this.actionFocus) * 0.19)
+            ? Math.min(this.settings.lift / 100, this.actionCamPos.distanceTo(this.actionFocus) * 0.19)
             : 0;
         this.transitionActive = false;
       }
@@ -217,11 +235,8 @@ export class SnookerCameraDirector {
       this.heldTime += safeDt;
       this.desiredPos.copy(this.actionCamPos);
       this.desiredLook.copy(this.actionFocus);
-      const p = THREE.MathUtils.clamp((this.heldTime - (this.settings.immersive?.43:.32)) / (this.settings.immersive?1.06:.92), 0, 1);
-      this.desiredPos.y += this.heldLift * p * p * (3 - 2 * p);
-      if (this.settings.immersive && this.settings.follow) {
-        this.desiredPos.addScaledVector(this.tmpVec.subVectors(this.actionCamPos,this.actionFocus),.34*p*p*(3-2*p));
-      }
+      const p = THREE.MathUtils.smoothstep(this.heldTime, 0.32, 1.24);
+      this.desiredPos.y += this.heldLift * p;
       desiredFov = this.heldFov;
     } else if (logicalMode === 'shot_follow') {
       desiredFov = 42;
@@ -264,6 +279,25 @@ export class SnookerCameraDirector {
       );
     }
 
+    // Hold the chin on the shot. As the back straightens, the eyes rise
+    // first and the shoulders move back. Only then hand off to the director.
+    if (this.strikeAge >= 0 && this.firstPersonRise) {
+      const k = deliveryAt(this.strikeAge);
+      const track = logicalMode === 'shot_follow' ? k.follow : 0;
+      const axis = this.tmpVec.subVectors(this.strikeAim, this.strikeEye);
+      axis.y = 0;
+      axis.normalize();
+      const eye = this.strikeEye.clone().addScaledVector(axis, -0.34 * k.stand);
+      eye.y += Math.max(0, (isEight ? 0.88 : 0.83) - eye.y) * (0.35 * k.eyes + 0.65 * k.stand);
+      const look = this.strikeAim.clone().addScaledVector(axis, 0.44 * k.eyes);
+      this.desiredPos.lerp(eye, 1 - track);
+      this.desiredLook.lerp(look, 1 - track);
+      desiredFov = THREE.MathUtils.lerp(
+        this.heldFov,
+        logicalMode === 'shot_follow' ? desiredFov : this.heldFov + 2,
+        k.stand,
+      );
+    }
     if (!this.settings.dynamicFov) desiredFov = this.settings.fov;
 
     // 4. Apply either cubic transition, smooth broadcast tracking, or zero-lag aim lock
@@ -288,7 +322,9 @@ export class SnookerCameraDirector {
       const alpha = 1 - Math.exp(-safeDt * 4.5);
       this.currentPos.lerp(this.desiredPos, alpha);
       this.currentLook.lerp(this.desiredLook, alpha);
-      this.currentFov += (desiredFov - this.currentFov) * alpha;
+      // The rise already has a timed zoom curve shared with the body motion.
+      if (this.strikeAge >= 0 && this.firstPersonRise) this.currentFov = desiredFov;
+      else this.currentFov += (desiredFov - this.currentFov) * alpha;
     } else {
       // Zero-lag lock for rock-solid aiming where the cue ball NEVER drifts!
       this.currentPos.copy(this.desiredPos);
@@ -342,6 +378,7 @@ export class SnookerCameraDirector {
   }
 
   private getTransitionDuration(fromMode: string, toMode: string): number {
+    if (this.firstPersonRise && toMode === 'player_aim' && fromMode.startsWith('shot_')) return 0.76;
     if (toMode === 'ball_placement' || fromMode === 'ball_placement') return 0.42;
     if (toMode === 'tip_closeup' || fromMode === 'tip_closeup') return 0.22;
     if (toMode === 'overhead' || fromMode === 'overhead') return 0.38;
@@ -366,11 +403,11 @@ export class SnookerCameraDirector {
     const ux = Math.cos(aimAngle);
     const uy = Math.sin(aimAngle);
     const standFactor = Math.max(0, Math.min(1, (aimPitch - 0.16) / 0.85));
-    const close = this.settings.immersive ? 1-THREE.MathUtils.smoothstep(aimPitch,.24,.62) : 0;
-    const organicDist = aimDistance * (0.88 + standFactor * 0.48 - .245*close);
+    const close = this.settings.immersive ? 1 - THREE.MathUtils.smoothstep(aimPitch, 0.24, 0.62) : 0;
+    const organicDist = aimDistance * (0.88 + standFactor * 0.48 - 0.245 * close);
 
     const horizBack = Math.cos(aimPitch) * organicDist;
-    const eyeHeight = Math.max(0.095, cuePos.z + Math.sin(aimPitch) * organicDist*(1-.12*close));
+    const eyeHeight = Math.max(0.095, cuePos.z + Math.sin(aimPitch) * organicDist * (1 - 0.12 * close));
 
     physToThree(
       {
